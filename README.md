@@ -171,3 +171,11 @@ Where things come from:
 
 The icon is `assets/icon.png`. `assets/windows` is built into the app. `assets/android/res` is where the
 Android app's adaptive and themed icons come from.
+
+## Licence
+
+SubCast may be used, changed, forked and shared for any noncommercial purpose, under the
+[PolyForm Noncommercial License 1.0.0](LICENSE.md). Commercial use is not allowed. Whoever passes on SubCast
+or a changed version has to include the licence and the line in [NOTICE](NOTICE).
+
+The libraries SubCast uses keep their own licences.

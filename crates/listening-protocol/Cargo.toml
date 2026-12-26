@@ -2,6 +2,7 @@
 name = "listening-protocol"
 description = "What SubCast and a listening-progress server say to each other"
 version.workspace = true
+license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
