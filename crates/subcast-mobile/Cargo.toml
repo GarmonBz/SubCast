@@ -1,0 +1,28 @@
+[package]
+name = "subcast-mobile"
+description = "What the Android app needs from minuspod-core, in a form that Kotlin can call."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "subcast_mobile"
+
+[[bin]]
+name = "uniffi-bindgen"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+minuspod-core = { path = "../minuspod-core" }
+thiserror.workspace = true
+tokio.workspace = true
+uniffi = { version = "0.33", features = ["tokio"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3"
+wiremock = "0.6"

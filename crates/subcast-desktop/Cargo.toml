@@ -1,0 +1,32 @@
+[package]
+name = "subcast-desktop"
+description = "SubCast for Windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "subcast"
+path = "src/main.rs"
+
+[dependencies]
+dirs = "6"
+html-escape = "0.3.1"
+iced = { version = "0.14", features = ["advanced", "image", "svg", "tokio"] }
+image = "0.25"
+keyring = { version = "3", features = ["windows-native"] }
+minuspod-core = { path = "../minuspod-core" }
+open = "5.4.5"
+rfd = { version = "0.15", default-features = false }
+rodio = { version = "0.23", default-features = false, features = ["mp3", "playback"] }
+serde.workspace = true
+serde_json.workspace = true
+souvlaki = "0.9"
+tokio.workspace = true
+
+[dev-dependencies]
+iced_test = "0.14"
+tempfile = "3"
+
+[build-dependencies]
+winresource = "0.1.34"

@@ -1,0 +1,17 @@
+[package]
+name = "subcast-sync"
+description = "Keeps listening progress and Up next the same on every SubCast device"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+getrandom = { version = "0.3", features = ["std"] }
+listening-protocol = { path = "../listening-protocol" }
+rusqlite = { version = "0.40", features = ["bundled"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["net", "signal"] }
+
+[dev-dependencies]
+tempfile = "3"

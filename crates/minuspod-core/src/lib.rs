@@ -1,0 +1,41 @@
+//! Everything SubCast needs from a MinusPod server, with no UI code.
+
+pub mod admin;
+#[cfg(target_os = "android")]
+pub mod android;
+mod client;
+mod delete;
+mod details;
+mod directory;
+mod error;
+mod library;
+mod model;
+mod narration;
+mod remote;
+mod review;
+mod sign_in;
+mod store;
+mod sync;
+mod things;
+mod when;
+mod work;
+
+pub use client::{Client, Token};
+pub use delete::{DeleteReport, DeleteTarget, delete};
+pub use details::{Chapter, Details, Link, Person, Segment, ShowDetails};
+pub use directory::{Directory, GENRES};
+pub use error::{Error, Result};
+pub use library::{
+    Day, FILES, Found, Heard, ListSort, MostHeard, Playlist, Rules, Spoken, Stats, refresh_catalog,
+    rewind_after, wanted_downloads,
+};
+pub use model::*;
+pub use narration::{Passage, passages};
+pub use remote::{Remote, RemoteReader};
+pub use review::{Cut, CutKind, CutPage, Recuts};
+pub use store::{
+    Bookmark, Download, EpisodeInfo, EpisodeKey, Listened, Mark, Store, download_path,
+};
+pub use sync::sync;
+pub use when::{local_time, local_zone};
+pub use work::{Checked, Redo};

@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/listening-protocol",
+    "crates/minuspod-core",
+    "crates/subcast-desktop",
+    "crates/subcast-mobile",
+    "crates/subcast-sync",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "rt-multi-thread", "time"] }
+
+# Only what the Android app loads. Unwinding stays on: a panic becomes an exception in Kotlin.
+[profile.mobile]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+# Audio, image and database code is unusably slow without optimisation.
+[profile.dev.package."*"]
+opt-level = 2

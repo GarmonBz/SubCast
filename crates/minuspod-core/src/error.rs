@@ -1,0 +1,74 @@
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Messages are written for the person using the app. Clone, so UI messages can carry them.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("That is not a valid server address. Try something like http://192.168.1.20:8000")]
+    InvalidAddress,
+    #[error("The server needs a valid API token. {0}")]
+    Unauthorized(String),
+    #[error("The server did not accept that password.")]
+    WrongPassword,
+    #[error(
+        "The server sends this address on to another one. Enter the address you see in the browser when MinusPod is open."
+    )]
+    Moved,
+    #[error("Not found on the server. {0}")]
+    NotFound(String),
+    #[error("The server is limiting requests. Try again in {}.", wait(*.retry_after_secs))]
+    RateLimited { retry_after_secs: Option<u64> },
+    #[error("The server answered with an error ({status}). {message}")]
+    Server { status: u16, message: String },
+    #[error(
+        "The server has no transcript of the original, so ads cannot be marked here. Start this episode over first."
+    )]
+    NoWords,
+    #[error("Too little is said there for the server to learn from. Make the ad longer.")]
+    TooShort,
+    #[error("Could not reach the server. {0}")]
+    Network(String),
+    #[error("The podcast directory did not answer. {0}")]
+    Directory(String),
+    #[error("The server sent something this app does not understand. {0}")]
+    Decode(String),
+    #[error("Could not write to this device. {0}")]
+    Io(String),
+    #[error("The download list could not be read or saved. {0}")]
+    Database(String),
+    #[error("The download stopped early: got {got} of {expected} bytes.")]
+    Truncated { got: u64, expected: u64 },
+}
+
+fn wait(secs: Option<u64>) -> String {
+    secs.map_or_else(|| "a minute".into(), |s| format!("{s} seconds"))
+}
+
+impl From<reqwest::Error> for Error {
+    fn from(e: reqwest::Error) -> Self {
+        if e.is_decode() {
+            return Self::Decode(e.without_url().to_string());
+        }
+        if e.is_timeout() {
+            return Self::Network("It took too long to answer.".into());
+        }
+        // The outer message is only "error sending request"; the cause is what helps.
+        let e = e.without_url();
+        let mut cause: &dyn std::error::Error = &e;
+        while let Some(next) = cause.source() {
+            cause = next;
+        }
+        Self::Network(cause.to_string())
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e.to_string())
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Database(e.to_string())
+    }
+}

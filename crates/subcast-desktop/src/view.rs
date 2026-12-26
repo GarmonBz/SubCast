@@ -1,0 +1,1928 @@
+use iced::{
+    Alignment::Center,
+    Color, ContentFit, Element, Font,
+    Length::Fill,
+    widget::{
+        button, center, checkbox, column, container, image, mouse_area, opaque, pick_list,
+        progress_bar, responsive, rich_text, row, scrollable, space, span, stack, svg, text,
+        text::Wrapping, text_input,
+    },
+};
+use minuspod_core::{
+    Details, Download, Episode, EpisodeKey, Feed, GENRES, Job, Link, Mark, Show, Sort,
+};
+
+use crate::{
+    actions::{Each, From},
+    app::{Active, App, DISCOVER, Event, IN_PODCAST, Message, Page, Popup, Session, feed_id},
+    artwork::Cover,
+    config::Layout,
+    extras::{self, More},
+    format, html,
+    lists::Place,
+    pages, player,
+    pointer::pointer,
+    theme::{self, *},
+};
+
+pub type El<'a> = Element<'a, Message>;
+
+/// An icon by the name of its file.
+macro_rules! icon {
+    ($name:literal, $size:expr, $color:expr) => {
+        svg(svg::Handle::from_memory(
+            include_bytes!(concat!("../icons/", $name, ".svg")).as_slice(),
+        ))
+        .width($size)
+        .height($size)
+        .style(theme::tint($color))
+    };
+}
+
+pub(crate) use icon;
+
+pub fn t<'a>(s: impl text::IntoFragment<'a>, size: u32, color: Color) -> text::Text<'a> {
+    text(s).size(size).style(theme::ink(color))
+}
+
+pub fn b<'a>(s: impl text::IntoFragment<'a>, size: u32) -> text::Text<'a> {
+    t(s, size, TEXT).font(BOLD)
+}
+
+/// One line that is cut off at the edge instead of wrapping.
+pub fn line<'a>(s: impl text::IntoFragment<'a>, size: u32, color: Color, font: Font) -> El<'a> {
+    container(t(s, size, color).font(font).wrapping(Wrapping::None))
+        .width(Fill)
+        .clip(true)
+        .into()
+}
+
+/// An episode title that opens the episode.
+pub fn title<'a>(name: &'a str, key: &EpisodeKey, color: Color) -> El<'a> {
+    let on = Event::Open(Page::Episode(key.clone()));
+    mouse_area(line(name, 14, color, BOLD))
+        .interaction(iced::mouse::Interaction::Pointer)
+        .on_press(Message::Ui(on))
+        .into()
+}
+
+pub fn btn<'a>(label: &'a str, kind: Kind, on: Option<Message>) -> El<'a> {
+    button(text(label).size(14).font(BOLD))
+        .padding([8, 16])
+        .style(theme::btn(kind))
+        .on_press_maybe(on)
+        .into()
+}
+
+pub fn icon_btn<'a>(icon: svg::Svg<'a>, tip: &'a str, on: Event) -> El<'a> {
+    use iced::widget::tooltip;
+    let b = button(icon)
+        .padding(8)
+        .style(theme::btn(Kind::Quiet(false)))
+        .on_press(Message::Ui(on));
+    let tip = container(t(tip, 12, TEXT))
+        .padding([4, 8])
+        .style(theme::panel(RAISED, 4.0));
+    tooltip(b, tip, tooltip::Position::Bottom).into()
+}
+
+/// A search box with a cross at its far right, which empties it.
+pub fn finder<'a>(
+    name: &'static str,
+    hint: &str,
+    text: &str,
+    pad: f32,
+    on: impl Fn(String) -> Message + 'a,
+    enter: Option<Message>,
+    clear: Event,
+) -> El<'a> {
+    let input = text_input(hint, text)
+        .id(name)
+        .on_input(on)
+        .on_submit_maybe(enter)
+        .padding(iced::padding::all(pad).right(38))
+        .size(14);
+    let cross = (!text.is_empty()).then(|| {
+        let cross = icon_btn(icon!("close", 14, TEXT2), "Clear", clear);
+        container(cross)
+            .align_right(Fill)
+            .center_y(Fill)
+            .padding(iced::padding::right(4))
+    });
+    stack![input, cross].into()
+}
+
+pub fn root(app: &App) -> El<'_> {
+    pointer(window(app), Message::Pointer).into()
+}
+
+fn window(app: &App) -> El<'_> {
+    let Some(s) = &app.session else {
+        let page = if app.setup { connect(app) } else { welcome() };
+        let main = container(stack![page, notice(app)])
+            .width(Fill)
+            .height(Fill)
+            .style(theme::panel(SURFACE, 0.0));
+        return row![sidebar(app), main].into();
+    };
+    let now = s.now.as_ref();
+    let page = match (&s.page, now) {
+        (Page::Playing, Some(now)) => player::playing(s, now),
+        (Page::Narration, Some(now)) => player::narration(s, now),
+        // Nothing plays any more.
+        (Page::Podcasts | Page::Playing | Page::Narration, _) => podcasts(app, s),
+        (Page::Podcast(slug), _) => podcast(s, slug),
+        (Page::Episode(key), _) => episode(s, key),
+        (Page::NewReleases, _) => new_releases(s),
+        (Page::UpNext, _) => up_next(s),
+        (Page::InProgress, _) => in_progress(s),
+        (Page::Saved, _) => saved(s),
+        (Page::Discover, _) => discover(s),
+        (Page::Sync, _) => sync(s),
+        (Page::Downloads, _) => downloads(s),
+        (Page::Processing, _) => processing(s),
+        (Page::Review, _) => crate::review::page(s),
+        (Page::Missed, _) => crate::review::missed(s),
+        (Page::Connection, _) => connect(app),
+        (Page::Search, _) => pages::search(s),
+        (Page::Playlists, _) => pages::playlists(s),
+        (Page::Playlist(id), _) => pages::playlist(s, *id),
+        (Page::History, _) => pages::history(s),
+        (Page::Stats, _) => pages::stats(s),
+        (Page::Files, _) => pages::files(s),
+        (Page::Settings, _) => pages::settings(app),
+        (Page::Server(area, tab), _) => crate::server_view::server_page(s, *area, *tab),
+    };
+    let main = container(stack![page, notice(app)])
+        .width(Fill)
+        .height(Fill)
+        .style(theme::panel(SURFACE, 0.0));
+    // Reading along gets the whole width.
+    let reading = s.page == Page::Narration && now.is_some();
+    let side = (!reading).then(|| sidebar(app));
+    let shell = column![
+        row![side, main].height(Fill),
+        now.map(|n| player::bar(app, s, n))
+    ];
+    // Always a stack, so that a page keeps its place when something opens over it.
+    stack![shell, player::popup(app, s)].into()
+}
+
+fn notice(app: &App) -> Option<El<'_>> {
+    let n = app.notice.as_ref()?;
+    let icon = if n.problem {
+        icon!("warning", 18, DANGER_TEXT)
+    } else {
+        icon!("server", 18, OK)
+    };
+    let close = button(icon!("close", 14, TEXT2))
+        .padding(6)
+        .style(theme::btn(Kind::Quiet(false)));
+    let bar = row![
+        icon,
+        t(&n.text, 14, TEXT),
+        n.undo
+            .then(|| btn("Undo", Kind::Secondary, Some(Message::Ui(Event::TakeBack)))),
+        close.on_press(Message::DismissNotice)
+    ];
+    // It floats, so that no row moves under the mouse when it comes and goes.
+    let card = container(bar.spacing(12).align_y(Center))
+        .padding([8, 14])
+        .max_width(760)
+        .style(theme::dialog);
+    Some(
+        container(opaque(card))
+            .center_x(Fill)
+            .align_bottom(Fill)
+            .padding(16)
+            .into(),
+    )
+}
+
+/// The main screen while there is no server.
+fn welcome<'a>() -> El<'a> {
+    let steps = [
+        ("podcasts", "Your podcasts, without their ads"),
+        ("queue", "Pick up where you left off, streaming or offline"),
+        ("compass", "Discover new shows and add them to your server"),
+    ];
+    let steps = steps.map(|(name, text)| {
+        let icon = match name {
+            "podcasts" => icon!("podcasts", 20, place::PODCASTS),
+            "queue" => icon!("queue", 20, place::UP_NEXT),
+            _ => icon!("compass", 20, place::DISCOVER),
+        };
+        row![icon, t(text, 15, TEXT2)]
+            .spacing(14)
+            .align_y(Center)
+            .into()
+    });
+    let body = column![
+        b("Welcome to SubCast", 30),
+        t(
+            "Your podcasts live on your own MinusPod server. Connect it to see them here.",
+            16,
+            TEXT2
+        ),
+        column(steps).spacing(12),
+        btn(
+            "Set up the connection",
+            Kind::Primary,
+            Some(Message::Setup(true))
+        ),
+    ];
+    let page = column![b("Podcasts", 28), center(body.spacing(22).max_width(520))];
+    page.padding([24, 36]).into()
+}
+
+fn connect(app: &App) -> El<'_> {
+    let f = &app.form;
+    let s = app.session.as_ref();
+    let field = |label, hint, value, on: fn(String) -> Message, secure| {
+        let input = text_input(hint, value)
+            .secure(secure)
+            .on_input(on)
+            .on_submit(Message::Connect);
+        column![t(label, 13, TEXT2), input.padding(12).size(15)].spacing(6)
+    };
+    let (title, back) = match s {
+        Some(_) => ("Your MinusPod server", None),
+        None => ("Connect your MinusPod server", Some(Message::Setup(false))),
+    };
+    let state = s.map(|s| {
+        let (text, color) = connection(s);
+        t(text, 14, color)
+    });
+    let label = match (f.busy, s) {
+        (true, _) => "Connecting",
+        (_, Some(_)) => "Save and connect",
+        _ => "Connect",
+    };
+    let secret = if f.by_token {
+        let hint = "Leave empty if the server has no password";
+        field("API token", hint, &f.token, Message::Token, true)
+    } else {
+        let hint = if s.is_some() && !f.token.is_empty() {
+            "Only needed to sign in again"
+        } else {
+            "Leave empty if the server has none"
+        };
+        let name = "MinusPod password";
+        field(name, hint, &f.password, Message::Password, true)
+    };
+    let hint = if f.by_token {
+        "Create a token in MinusPod under Settings, Security."
+    } else if f.address.trim().starts_with("https://") {
+        "Used once to get a token for this PC, and not saved."
+    } else {
+        "Used once to get a token for this PC, and not saved. Without https it is sent \
+         unencrypted, which is fine at home but not over the internet."
+    };
+    let other = if f.by_token {
+        "Use the password instead"
+    } else {
+        "Use an API token instead"
+    };
+    let other = button(t(other, 14, ACCENT))
+        .padding(0)
+        .style(|_, _| button::Style::default())
+        .on_press(Message::ByToken(!f.by_token));
+    let body = column![
+        b(title, 28),
+        state,
+        t(
+            "Podcasts, episodes and ad cuts come straight from your own server.",
+            15,
+            TEXT2
+        ),
+        field(
+            "Server address",
+            "http://192.168.1.20:8000",
+            &f.address,
+            Message::Address,
+            false
+        ),
+        secret,
+        t(hint, 13, TEXT3),
+        other,
+        f.error.as_ref().map(|e| t(e, 14, DANGER_TEXT)),
+        row![
+            btn(label, Kind::Primary, (!f.busy).then_some(Message::Connect)),
+            back.map(|m| btn("Not now", Kind::Secondary, Some(m))),
+            s.map(|_| btn("Disconnect", Kind::Secondary, Some(Message::Disconnect))),
+        ]
+        .spacing(10),
+    ];
+    center(body.spacing(16).max_width(440)).into()
+}
+
+/// How the connection is doing, in a few words.
+fn connection(s: &Session) -> (&'static str, Color) {
+    match (s.refused, s.online, s.feeds_known) {
+        (true, ..) => ("Sign in again", DANGER_TEXT),
+        (_, false, _) => ("Not answering", DANGER_TEXT),
+        (_, _, false) => ("Connecting", TEXT3),
+        _ => ("Connected", TEXT3),
+    }
+}
+
+/// A line of the menu: its icon, colour, name and number, and the page it opens.
+type Entry = (
+    fn(Color) -> svg::Svg<'static>,
+    Color,
+    &'static str,
+    usize,
+    Page,
+);
+
+fn sidebar(app: &App) -> El<'_> {
+    let s = app.session.as_ref();
+    let item = move |(icon, color, label, count, page): Entry, pad: f32| {
+        let on = s.is_some_and(|s| {
+            let within = matches!(
+                (&s.page, &page),
+                (Page::Podcast(_), Page::Podcasts)
+                    | (Page::Playlist(_), Page::Playlists)
+                    | (Page::Server(..), Page::Settings)
+            );
+            s.page == page || within
+        });
+        // Without a server there is only the welcome.
+        let on = on || (s.is_none() && !app.setup && page == Page::Podcasts);
+        let n = (count > 0).then(|| t(count.to_string(), 12, TEXT3));
+        let name = text(label).size(14).width(Fill).wrapping(Wrapping::None);
+        let line = row![icon(color), name, n].spacing(12).align_y(Center);
+        let go = match s {
+            Some(_) => Message::Ui(Event::Open(page)),
+            None => Message::Setup(false),
+        };
+        button(line)
+            .width(Fill)
+            .padding([pad, 12.0])
+            .style(theme::menu_place(color, on))
+            .on_press(go)
+    };
+    let n = |count: fn(&Session) -> usize| s.map_or(0, count);
+    let (name, state, color, go) = match s {
+        Some(s) => {
+            let host = s.client.address().split("://").last().unwrap_or_default();
+            let (state, color) = connection(s);
+            (
+                host,
+                state,
+                color,
+                Message::Ui(Event::Open(Page::Connection)),
+            )
+        }
+        None => (
+            "No server yet",
+            "Set up the connection",
+            ACCENT,
+            Message::Setup(true),
+        ),
+    };
+    let here = app.setup || s.is_some_and(|s| s.page == Page::Connection);
+    let server = row![
+        icon!("server", 20, color),
+        column![line(name, 13, TEXT, BOLD), t(state, 12, color)].width(Fill),
+    ];
+    let server = button(server.spacing(12).align_y(Center))
+        .width(Fill)
+        .padding(12)
+        .style(theme::btn(if here {
+            Kind::Quiet(true)
+        } else {
+            Kind::Secondary
+        }))
+        .on_press(go);
+    let first: [Entry; 2] = [
+        (
+            |c| icon!("podcasts", 18, c),
+            place::PODCASTS,
+            "Podcasts",
+            n(|s| s.feeds.len()),
+            Page::Podcasts,
+        ),
+        (
+            |c| icon!("compass", 18, c),
+            place::DISCOVER,
+            "Discover",
+            0,
+            Page::Discover,
+        ),
+    ];
+    let lists: [Entry; 9] = [
+        (
+            |c| icon!("new", 18, c),
+            place::NEW,
+            "New releases",
+            0,
+            Page::NewReleases,
+        ),
+        (
+            |c| icon!("queue", 18, c),
+            place::UP_NEXT,
+            "Up next",
+            n(|s| s.up_next.len()),
+            Page::UpNext,
+        ),
+        (
+            |c| icon!("progress", 18, c),
+            place::IN_PROGRESS,
+            "In progress",
+            n(|s| s.unfinished.len()),
+            Page::InProgress,
+        ),
+        (
+            |c| icon!("star", 18, c),
+            place::SAVED,
+            "Starred and bookmarks",
+            n(|s| s.starred.len() + s.bookmarks.len()),
+            Page::Saved,
+        ),
+        (
+            |c| icon!("download", 18, c),
+            place::DOWNLOADS,
+            "Downloads",
+            n(|s| s.saved(false).count() + s.active.len()),
+            Page::Downloads,
+        ),
+        (
+            |c| icon!("playlist", 18, c),
+            place::PLAYLISTS,
+            "Playlists",
+            n(|s| s.playlists.len()),
+            Page::Playlists,
+        ),
+        (
+            |c| icon!("history", 18, c),
+            place::HISTORY,
+            "History",
+            0,
+            Page::History,
+        ),
+        (
+            |c| icon!("stats", 18, c),
+            place::STATS,
+            "Statistics",
+            0,
+            Page::Stats,
+        ),
+        (
+            |c| icon!("file", 18, c),
+            place::FILES,
+            "My files",
+            n(|s| s.saved(true).count()),
+            Page::Files,
+        ),
+    ];
+    let server_places: [Entry; 3] = [
+        (
+            |c| icon!("server", 18, c),
+            place::PROCESSING,
+            "Processing",
+            n(|s| s.status.jobs.len() + s.status.queue_length as usize),
+            Page::Processing,
+        ),
+        (
+            |c| icon!("scissors", 18, c),
+            CUT,
+            "Cut review",
+            n(|s| s.review.waiting as usize),
+            Page::Review,
+        ),
+        (|c| icon!("sync", 18, c), place::SYNC, "Sync", 0, Page::Sync),
+    ];
+    let last: Entry = (
+        |c| icon!("settings", 18, c),
+        place::SETTINGS,
+        "Settings",
+        0,
+        Page::Settings,
+    );
+    // The menu never scrolls. In a low window everything moves closer together.
+    let items = responsive(move |room| {
+        // The height with the least space between, and what all the space adds to that.
+        let (least, more) = (331.0, 306.0);
+        let loose = ((room.height - least) / more).clamp(0.0, 1.0);
+        let item = |place: Entry| item(place, 1.0 + 8.0 * loose).into();
+        let gap = || space().height(4.0 + 8.0 * loose).into();
+        let title = container(t("MinusPod server", 12, TEXT3).font(BOLD)).padding(
+            iced::padding::top(4.0 + 12.0 * loose)
+                .bottom(4.0 * loose)
+                .left(12),
+        );
+        let mut all: Vec<El> = first.clone().map(item).into();
+        all.push(gap());
+        all.extend(lists.clone().map(item));
+        all.push(title.into());
+        all.extend(server_places.clone().map(item));
+        all.push(gap());
+        all.push(item(last.clone()));
+        column(all).spacing(2.0 * loose).into()
+    });
+    container(column![s.map(pages::search_box), items, server].spacing(8))
+        .width(244)
+        .height(Fill)
+        .padding(12)
+        .into()
+}
+
+fn sync(s: &Session) -> El<'_> {
+    use crate::sync::{State, SyncEvent};
+    let f = &s.sync;
+    let service = f.service.as_ref();
+    let (title, text) = match (&f.state, service) {
+        (State::Unknown, _) => ("Checking", "Asking who keeps your progress.".to_owned()),
+        (State::Unavailable, _) => (
+            "Only on this PC",
+            "Your MinusPod server does not keep listening progress yet. Run the SubCast sync \
+             service next to it, then enter its address and token below."
+                .into(),
+        ),
+        (State::Failed(e), _) => (
+            "Not syncing right now",
+            format!("{e} Your changes are kept here and sent later."),
+        ),
+        (State::Done, Some(c)) => ("In sync", format!("Through {}.", c.address())),
+        (State::Done, None) => ("In sync", "Your MinusPod server keeps it.".into()),
+    };
+    let color = match f.state {
+        State::Done => OK,
+        State::Failed(_) => DANGER_TEXT,
+        _ => TEXT,
+    };
+    let on = |e| Some(Message::Ui(Event::Sync(e)));
+    let now = btn(
+        "Sync now",
+        Kind::Secondary,
+        on(SyncEvent::Due).filter(|_| !f.busy && f.state != State::Unavailable),
+    );
+    let head = header("Sync", now);
+    let status = column![
+        b(title, 17).color(look(color)),
+        t(text, 14, TEXT2),
+        t(
+            if service.is_some() {
+                "Positions, played marks, Up next, statistics, stars, bookmarks, playlists and history follow \
+                 you to every device that runs SubCast. The archive and downloads stay on this PC. \
+                 Everything keeps working offline."
+            } else {
+                "Positions, played marks and Up next follow you to every device that runs SubCast. With the \
+                 SubCast sync service, so do statistics, stars, bookmarks, playlists and history. \
+                 Everything keeps working offline."
+            },
+            14,
+            TEXT3
+        ),
+    ]
+    .spacing(8);
+    if service.is_some() {
+        let off = btn(
+            "Stop using this service",
+            Kind::Secondary,
+            on(SyncEvent::TurnOff),
+        );
+        return page(head, column![status, off].spacing(24).max_width(560));
+    }
+    if f.state == State::Done {
+        return page(head, status.max_width(560));
+    }
+    let field = |label, hint, value, change: fn(String) -> SyncEvent, secure| {
+        let input = text_input(hint, value)
+            .secure(secure)
+            .on_input(move |v| Message::Ui(Event::Sync(change(v))))
+            .on_submit(Message::Ui(Event::Sync(SyncEvent::Connect)));
+        column![t(label, 13, TEXT2), input.padding(12).size(15)].spacing(6)
+    };
+    let form = column![
+        field(
+            "Sync service address",
+            "http://192.168.1.20:8090",
+            &f.address,
+            SyncEvent::Address,
+            false
+        ),
+        field(
+            "Token",
+            "Printed by: subcast-sync token",
+            &f.token,
+            SyncEvent::Token,
+            true
+        ),
+        f.form_error.as_ref().map(|e| t(e, 14, DANGER_TEXT)),
+        btn(
+            "Turn on sync",
+            Kind::Primary,
+            on(SyncEvent::Connect).filter(|_| !f.busy)
+        ),
+    ];
+    page(
+        head,
+        column![status, form.spacing(16)].spacing(28).max_width(560),
+    )
+}
+
+pub fn header<'a>(title: &'a str, actions: impl Into<El<'a>>) -> El<'a> {
+    row![b(title, 28), space().width(Fill), actions.into()]
+        .align_y(Center)
+        .into()
+}
+
+pub fn page<'a>(head: impl Into<El<'a>>, body: impl Into<El<'a>>) -> El<'a> {
+    let body = container(body)
+        .width(Fill)
+        .padding(iced::padding::horizontal(36).bottom(24));
+    column![
+        container(head).padding([24, 36]),
+        scrollable(body).width(Fill).height(Fill)
+    ]
+    .into()
+}
+
+pub fn empty<'a>(title: &'a str, hint: &'a str) -> El<'a> {
+    container(column![b(title, 17), t(hint, 14, TEXT2)].spacing(6))
+        .padding([24, 0])
+        .into()
+}
+
+/// The episode's own cover, or else its podcast's.
+pub fn episode_cover<'a>(s: &'a Session, key: &EpisodeKey, podcast: &'a str, size: f32) -> El<'a> {
+    match s.artwork.get(&Cover::Episode(key.clone())) {
+        Some(art) => picture(art, size),
+        None => cover(s, &key.slug, podcast, size),
+    }
+}
+
+fn picture<'a>(art: &image::Handle, size: f32) -> El<'a> {
+    image(art.clone())
+        .width(size)
+        .height(size)
+        .content_fit(ContentFit::Cover)
+        .border_radius(6)
+        .into()
+}
+
+pub fn cover<'a>(s: &'a Session, slug: &str, name: &'a str, size: f32) -> El<'a> {
+    match s.artwork.get(&Cover::Feed(slug.into())) {
+        Some(art) => picture(art, size),
+        None => {
+            let small = size < 80.0;
+            let label = if small {
+                name.get(..1).unwrap_or("?")
+            } else {
+                name
+            };
+            center(b(label, if small { 18 } else { 15 }).align_x(Center))
+                .width(size)
+                .height(size)
+                .padding(8)
+                .clip(true)
+                .style(theme::panel(LINE, 6.0))
+                .into()
+        }
+    }
+}
+
+fn podcasts<'a>(app: &'a App, s: &'a Session) -> El<'a> {
+    let layout = app.prefs.layout;
+    let as_ = |icon: fn(Color) -> svg::Svg<'static>, tip, to| {
+        let ink = if layout == to { ACCENT } else { TEXT2 };
+        icon_btn(icon(ink), tip, Event::Layout(to))
+    };
+    let import = (!s.importing).then_some(Message::Ui(Event::Import));
+    let head = header(
+        "Podcasts",
+        row![
+            as_(|c| icon!("tiles", 20, c), "Tiles", Layout::Tiles),
+            as_(|c| icon!("list", 20, c), "List", Layout::List),
+            as_(|c| icon!("details", 20, c), "Details", Layout::Details),
+            space().width(8),
+            btn(
+                if s.importing {
+                    "Importing"
+                } else {
+                    "Import OPML"
+                },
+                Kind::Secondary,
+                import
+            ),
+            btn(
+                "Export OPML",
+                Kind::Secondary,
+                (!s.feeds.is_empty()).then_some(Message::Ui(Event::Export))
+            ),
+            btn(
+                "Add podcast",
+                Kind::Primary,
+                Some(Message::Ui(Event::Open(Page::Discover)))
+            ),
+        ]
+        .spacing(6)
+        .align_y(Center),
+    );
+    let leaving = |f: &&Feed| {
+        let slugs = s.leaving.iter().flat_map(|l| &l.slugs);
+        !slugs.into_iter().any(|slug| *slug == f.slug)
+    };
+    let feeds: Vec<&Feed> = s.feeds.iter().filter(leaving).collect();
+    if feeds.is_empty() {
+        let (title, hint) = if s.refused {
+            (
+                "The server needs you to sign in again",
+                "Open the connection at the bottom left and enter your MinusPod password.",
+            )
+        } else if !s.feeds_known && s.online {
+            ("Loading your podcasts", "")
+        } else if !s.feeds_known {
+            (
+                "Your server is not answering",
+                "Downloads can still be played. The podcasts appear as soon as it is back.",
+            )
+        } else {
+            (
+                "No podcasts yet",
+                "Add one, or import a list from another app. Your server then removes the ads.",
+            )
+        };
+        return page(head, empty(title, hint));
+    }
+    let all = feeds.iter().all(|f| s.picked.contains(&f.slug));
+    let n = s.picked.len();
+    let tick = checkbox(all && n > 0)
+        .label(if n > 0 {
+            format!("{n} selected")
+        } else {
+            "Select all".into()
+        })
+        .text_size(14)
+        .on_toggle(|on| Message::Ui(Event::PickAll(on)));
+    let remove = Event::RemoveFeeds(s.picked.iter().cloned().collect());
+    let bar = row![
+        tick,
+        (n > 0).then(|| btn(
+            "Remove from server",
+            Kind::Danger,
+            Some(Message::Ui(remove))
+        ))
+    ]
+    .spacing(16)
+    .height(36)
+    .align_y(Center);
+    let head = column![head, bar].spacing(10);
+    match layout {
+        Layout::Tiles => {
+            let tiles = responsive(move |size| {
+                const GAP: f32 = 20.0;
+                let width = size.width - 72.0;
+                // As many as fit, and all of them together as wide as the page.
+                let fit = ((width + GAP) / (160.0 + GAP)).floor().max(1.0);
+                let tile = ((width - GAP * (fit - 1.0)) / fit).floor();
+                let rows = feeds.chunks(fit as usize).map(|feeds| {
+                    let tiles = feeds.iter().map(|f| podcast_tile(s, f, tile));
+                    row(tiles).spacing(GAP).into()
+                });
+                let all = container(column(rows).spacing(22))
+                    .width(Fill)
+                    .padding(iced::padding::horizontal(36).bottom(24));
+                scrollable(all).width(Fill).height(Fill).into()
+            });
+            column![container(head).padding([24, 36]), tiles].into()
+        }
+        Layout::List => {
+            let rows = feeds.iter().map(|f| podcast_line(s, f, false));
+            page(head, column(rows).spacing(2))
+        }
+        Layout::Details => {
+            let name = |text, width: f32| t(text, 12, TEXT3).font(BOLD).width(width);
+            let names = row![
+                space().width(16.0 + 14.0 + 34.0),
+                t("Podcast", 12, TEXT3).font(BOLD).width(Fill),
+                name("Author", 170.0),
+                name("Episodes", 70.0),
+                name("Ready", 60.0),
+                name("Latest", 100.0),
+                space().width(38),
+            ];
+            let names = container(names.spacing(14)).padding([0, 12]);
+            let rows = feeds.iter().map(|f| podcast_line(s, f, true));
+            page(head, column![names, column(rows)].spacing(8))
+        }
+    }
+}
+
+fn open_podcast(f: &Feed) -> Message {
+    Message::Ui(Event::Open(Page::Podcast(f.slug.clone())))
+}
+
+fn podcast_tick<'a>(s: &Session, f: &Feed) -> El<'a> {
+    let slug = f.slug.clone();
+    checkbox(s.picked.contains(&f.slug))
+        .on_toggle(move |on| Message::Ui(Event::Pick(slug.clone(), on)))
+        .into()
+}
+
+fn podcast_tile<'a>(s: &'a Session, f: &'a Feed, size: f32) -> El<'a> {
+    let state = match f.last_refresh_error {
+        Some(_) => line("Could not refresh", 13, DANGER_TEXT, FONT),
+        None => line(
+            format!("{} of {} ready", f.processed_count, f.episode_count),
+            13,
+            TEXT3,
+            FONT,
+        ),
+    };
+    let cell = column![
+        cover(s, &f.slug, f.name(), size),
+        line(f.name(), 14, TEXT, BOLD),
+        state
+    ]
+    .spacing(4)
+    .width(size);
+    let cell = button(cell)
+        .padding(0)
+        .style(|_, _| button::Style::default())
+        .on_press(open_podcast(f));
+    let tick = container(podcast_tick(s, f))
+        .padding(5)
+        .style(theme::panel(BG.scale_alpha(0.75), 6.0));
+    let menu = Message::Ui(Event::Popup(Popup::Podcast(f.slug.clone())));
+    mouse_area(stack![cell, container(tick).padding(8)])
+        .on_right_press(menu)
+        .into()
+}
+
+fn podcast_line<'a>(s: &'a Session, f: &'a Feed, details: bool) -> El<'a> {
+    let ready = format!("{} of {} ready", f.processed_count, f.episode_count);
+    let failed = f.last_refresh_error.is_some();
+    let author = f.author.as_deref().unwrap_or_default();
+    let name = mouse_area(line(f.name(), 14, TEXT, BOLD))
+        .interaction(iced::mouse::Interaction::Pointer)
+        .on_press(open_podcast(f));
+    let date = f.last_episode_date.as_deref().and_then(format::date);
+    let cells = if details {
+        let number = |n: u64, width: f32| t(n.to_string(), 13, TEXT2).width(width);
+        let latest = if failed {
+            t("Refresh failed", 13, DANGER_TEXT)
+        } else {
+            t(date.unwrap_or_default(), 13, TEXT2)
+        };
+        row![
+            podcast_tick(s, f),
+            cover(s, &f.slug, f.name(), 34.0),
+            name,
+            container(t(author, 13, TEXT2).wrapping(Wrapping::None))
+                .width(170)
+                .clip(true),
+            number(f.episode_count, 70.0),
+            number(f.processed_count, 60.0),
+            latest.width(100),
+        ]
+    } else {
+        row![
+            podcast_tick(s, f),
+            cover(s, &f.slug, f.name(), 48.0),
+            column![
+                name,
+                (!author.is_empty()).then(|| line(author, 13, TEXT2, FONT))
+            ]
+            .width(Fill),
+            if failed {
+                t("Could not refresh", 13, DANGER_TEXT)
+            } else {
+                t(ready, 13, TEXT2)
+            },
+        ]
+    };
+    let remove = icon_btn(
+        icon!("trash-server", 22, TEXT2),
+        "Remove from server",
+        Event::RemoveFeeds(vec![f.slug.clone()]),
+    );
+    let menu = Message::Ui(Event::Popup(Popup::Podcast(f.slug.clone())));
+    let cells = cells.push(remove).spacing(14).align_y(Center);
+    mouse_area(
+        container(cells)
+            .padding([if details { 4 } else { 7 }, 12])
+            .style(theme::panel(
+                if s.picked.contains(&f.slug) {
+                    RAISED
+                } else {
+                    Color::TRANSPARENT
+                },
+                6.0,
+            )),
+    )
+    .on_right_press(menu)
+    .into()
+}
+
+fn podcast<'a>(s: &'a Session, slug: &'a str) -> El<'a> {
+    let feed = s.feeds.iter().find(|f| f.slug == slug);
+    let name = feed.map_or(slug, Feed::name);
+    let show = EpisodeKey {
+        slug: slug.to_owned(),
+        episode_id: String::new(),
+    };
+    let about = s.details_of(&show).unwrap_or_default();
+    let author = if about.author.is_empty() {
+        feed.and_then(|f| f.author.clone()).unwrap_or_default()
+    } else {
+        about.author.clone()
+    };
+    let mut facts = vec![format::count(s.episode_total as usize, "episode")];
+    facts.extend(about.categories.iter().take(4).cloned());
+    let toggle = if s.show_about {
+        "Hide details"
+    } else {
+        "About this show"
+    };
+    let info = column![
+        b(name, 28),
+        (!author.is_empty()).then(|| t(author, 14, TEXT2)),
+        line(facts.join("  ·  "), 14, TEXT3, FONT),
+        (about != Details::default()).then(|| btn(
+            toggle,
+            Kind::Quiet(true),
+            Some(Message::Ui(Event::ToggleAbout))
+        )),
+    ]
+    .width(Fill);
+    let back = icon_btn(
+        icon!("back", 20, TEXT2),
+        "Back to podcasts",
+        Event::Open(Page::Podcasts),
+    );
+    let title = row![back, cover(s, slug, name, 96.0), info.spacing(4)]
+        .spacing(18)
+        .align_y(Center);
+    let search = finder(
+        IN_PODCAST,
+        "Search episode titles",
+        &s.filter,
+        10.0,
+        |text| Message::Ui(Event::Filter(text)),
+        None,
+        Event::ClearFilter,
+    );
+    let sort = pick_list(Sort::ALL, Some(s.sort), |by| Message::Ui(Event::SortBy(by)))
+        .padding(10)
+        .text_size(14)
+        .width(160);
+    let head = column![
+        title,
+        row![
+            search,
+            check_btn(s, Some(slug)),
+            pages::archived_btn(s),
+            sort
+        ]
+        .spacing(10)
+        .align_y(Center)
+    ]
+    .spacing(18);
+    let listed = s.episodes.iter().filter(|e| !s.is_hidden(e)).count();
+    let list_head = |head| column![head, select_bar(s, listed)].spacing(12);
+    if s.show_about {
+        return page(head, facts_of(about, true));
+    }
+    if s.episodes.is_empty() {
+        let (title, hint) = if s.loading {
+            ("Loading episodes", "")
+        } else if !s.filter.trim().is_empty() {
+            ("No matches", "No episode title contains that.")
+        } else {
+            ("No episodes", "The server has none for this podcast yet.")
+        };
+        return page(head, empty(title, hint));
+    }
+    page(list_head(head), episode_list(s))
+}
+
+/// Has the server look for new episodes now.
+fn check_btn<'a>(s: &Session, slug: Option<&str>) -> El<'a> {
+    let label = if s.checking {
+        "Checking"
+    } else {
+        "Check for episodes"
+    };
+    let go = Event::CheckFeeds(slug.map(str::to_owned));
+    btn(
+        label,
+        Kind::Secondary,
+        (!s.checking).then_some(Message::Ui(go)),
+    )
+}
+
+fn open_link(url: &str) -> Message {
+    Message::Ui(Event::OpenLink(url.to_owned()))
+}
+
+/// Show notes, with links that open in the browser.
+fn notes<'a>(source: &str) -> El<'a> {
+    let all = html::paragraphs(source).into_iter().map(|p| {
+        let pieces = p.into_iter().map(|piece| {
+            let color = if piece.link.is_some() { ACCENT } else { TEXT2 };
+            let font = if piece.bold { BOLD } else { FONT };
+            span(piece.text)
+                .color(look(color))
+                .font(font)
+                .link_maybe(piece.link)
+        });
+        rich_text(pieces.collect::<Vec<_>>())
+            .size(15)
+            .width(Fill)
+            .on_link_click(|url: String| open_link(&url))
+            .into()
+    });
+    column(all).spacing(10).max_width(860).into()
+}
+
+pub fn section<'a>(name: &'a str, body: impl Into<El<'a>>) -> El<'a> {
+    column![b(name, 17), body.into()].spacing(10).into()
+}
+
+/// Everything the publisher says. Tags the app has no place for are listed as they are.
+pub fn facts_of<'a>(d: Details, is_show: bool) -> El<'a> {
+    let link = |l: &Link| -> El<'a> {
+        let name = if l.title.is_empty() { &l.url } else { &l.title };
+        button(t(name.clone(), 14, ACCENT))
+            .padding(0)
+            .style(|_, _| button::Style::default())
+            .on_press(open_link(&l.url))
+            .into()
+    };
+    let mut rows: Vec<(String, El)> = Vec::new();
+    let mut fact = |name: &str, value: String| {
+        if !value.is_empty() {
+            rows.push((name.to_owned(), t(value, 14, TEXT).width(Fill).into()));
+        }
+    };
+    fact("Author", d.author);
+    let number = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
+    fact("Season", number(d.season));
+    fact("Episode", number(d.number));
+    fact("Type", format::stage_or_empty(&d.kind));
+    fact("Categories", d.categories.join(", "));
+    fact("Language", d.language);
+    let explicit = d.explicit.map(|e| if e { "Yes" } else { "No" });
+    fact("Explicit", explicit.unwrap_or_default().into());
+    let done = d.processed_at.as_deref().and_then(format::date);
+    fact("Processed", done.unwrap_or_default());
+    if d.ads_removed > 0 {
+        fact("Ads removed", d.ads_removed.to_string());
+    }
+    fact(
+        "File size",
+        d.file_size.map(format::size).unwrap_or_default(),
+    );
+    fact("Copyright", d.copyright);
+    for (name, value) in d.other {
+        fact(&name, value);
+    }
+    if !d.link.is_empty() {
+        let site = Link {
+            title: String::new(),
+            url: d.link,
+        };
+        rows.insert(0, ("Website".into(), link(&site)));
+    }
+    let people = d.people.iter().map(|p| {
+        let role = if p.role.is_empty() { "Host" } else { &p.role };
+        let name = t(p.name.clone(), 14, TEXT).width(Fill);
+        let web = Link {
+            title: "Profile".into(),
+            url: p.link.clone(),
+        };
+        let web = (!p.link.is_empty()).then(|| link(&web));
+        row![
+            t(format::stage_or_empty(role), 14, TEXT3).width(190),
+            name,
+            web
+        ]
+        .spacing(14)
+        .into()
+    });
+    let people = (!d.people.is_empty()).then(|| section("People", column(people).spacing(6)));
+    let funding = (!d.funding.is_empty())
+        .then(|| section("Support", column(d.funding.iter().map(link)).spacing(6)));
+    let facts = (!rows.is_empty()).then(|| {
+        let rows = rows.into_iter().map(|(name, value)| {
+            row![t(name, 14, TEXT3).width(190), value]
+                .spacing(14)
+                .into()
+        });
+        section("Details", column(rows).spacing(6))
+    });
+    let text = (!d.description.is_empty()).then(|| {
+        section(
+            if is_show { "About" } else { "Show notes" },
+            notes(&d.description),
+        )
+    });
+    column![text, people, funding, facts]
+        .spacing(26)
+        .max_width(980)
+        .into()
+}
+
+fn episode<'a>(s: &'a Session, key: &'a EpisodeKey) -> El<'a> {
+    let mut d = s.details_of(key).unwrap_or_default();
+    let known = s.known.get(key);
+    let listed = s.episodes.first();
+    let name = listed.map(|e| e.title.as_str());
+    let name = name
+        .or(known.map(|k| k.title.as_str()))
+        .unwrap_or("Episode");
+    let podcast = s.podcast_name(&key.slug);
+    let back = icon_btn(
+        icon!("back", 20, TEXT2),
+        "Back",
+        Event::Open(s.back.clone()),
+    );
+    let show = Message::Ui(Event::Open(Page::Podcast(key.slug.clone())));
+    let cover = mouse_area(episode_cover(s, key, podcast, 96.0))
+        .interaction(iced::mouse::Interaction::Pointer)
+        .on_press(show.clone());
+    let from = button(t(podcast, 15, ACCENT))
+        .padding(0)
+        .style(|_, _| button::Style::default())
+        .on_press(show);
+    let head = row![
+        back,
+        cover,
+        column![b(name, 24), from].spacing(6).width(Fill)
+    ]
+    .spacing(18)
+    .align_y(Center);
+    // The same row as in the lists, so every action is here too.
+    let actions: Option<El> = match listed {
+        Some(e) => Some(episode_row(s, "", e)),
+        None => known_row(s, key, vec![play_btn(s, key), played_btn(s, key)]),
+    };
+    let chapters = (!d.chapters.is_empty()).then(|| {
+        let all = std::mem::take(&mut d.chapters);
+        let rows = all.into_iter().map(|c| {
+            let at = t(format::duration(c.start_time), 14, ACCENT).width(70);
+            button(row![at, t(c.title, 14, TEXT).width(Fill)].spacing(8))
+                .padding([6, 8])
+                .width(Fill)
+                .style(theme::btn(Kind::Quiet(false)))
+                .on_press(Message::Ui(Event::PlayFrom(key.clone(), c.start_time)))
+                .into()
+        });
+        section("Chapters", column(rows))
+    });
+    let transcript = (!d.transcript.is_empty()).then(|| {
+        let label = if s.show_transcript {
+            "Hide transcript"
+        } else {
+            "Show transcript"
+        };
+        let words = std::mem::take(&mut d.transcript);
+        let words = if d.segments.is_empty() {
+            words
+        } else {
+            let passages = minuspod_core::passages(&d.segments);
+            let words = passages.iter().map(player::words);
+            words.collect::<Vec<_>>().join("\n\n")
+        };
+        column![
+            btn(
+                label,
+                Kind::Secondary,
+                Some(Message::Ui(Event::ToggleTranscript))
+            ),
+            s.show_transcript.then(|| t(words, 15, TEXT2).width(Fill))
+        ]
+        .spacing(14)
+        .max_width(860)
+    });
+    let marks: Vec<_> = player::bookmarks_of(s, key)
+        .map(|b| player::bookmark_row(b, None))
+        .collect();
+    let marks = (!marks.is_empty()).then(|| section("Bookmarks", column(marks)));
+    let body = column![actions, marks, chapters, facts_of(d, false), transcript];
+    page(head, body.spacing(26))
+}
+
+fn new_releases(s: &Session) -> El<'_> {
+    let head = header("New releases", check_btn(s, None));
+    if s.episodes.is_empty() {
+        let (title, hint) = if s.loading {
+            ("Loading new releases", "")
+        } else {
+            ("Nothing new", "New episodes of your podcasts show up here.")
+        };
+        return page(head, empty(title, hint));
+    }
+    let bar = select_bar(s, s.visible_episodes().len());
+    page(column![head, bar].spacing(10), episode_list(s))
+}
+
+/// Ticks everything on the page, and does things with all that is ticked.
+pub fn select_bar(s: &Session, listed: usize) -> El<'_> {
+    let n = s.selected.len();
+    let label = if n > 0 {
+        format!("{n} selected")
+    } else {
+        "Select all".into()
+    };
+    let tick = checkbox(n > 0 && n >= listed)
+        .label(label)
+        .text_size(14)
+        .on_toggle(|on| Message::Ui(Event::SelectAll(on)));
+    let act = |label, kind, each| btn(label, kind, Some(Message::Ui(Event::Selected(each))));
+    let here = s.downloads.iter().any(|d| s.selected.contains(&d.key));
+    let mut all: Vec<El> = vec![container(tick).height(36).align_y(Center).into()];
+    if n > 0 {
+        all.push(act("Play last", Kind::Secondary, Each::Queue));
+        if s.page != Page::Downloads {
+            all.push(act("Download", Kind::Secondary, Each::Download));
+        }
+        // Takes the stars away once everything chosen has one.
+        let starred = s.selected.iter().all(|k| s.starred.contains(k));
+        let label = if starred { "Remove stars" } else { "Star" };
+        all.push(act(label, Kind::Secondary, Each::Star(!starred)));
+        all.push(act("Mark played", Kind::Secondary, Each::Played));
+        if s.page != Page::Downloads {
+            all.push(act("Archive", Kind::Secondary, Each::Archive));
+        }
+        all.push(act("Add to playlist", Kind::Secondary, Each::AddTo));
+        if let Page::Playlist(id) = s.page
+            && s.playlist(id).is_some_and(|p| p.rules.is_none())
+        {
+            let out = More::Put(id, s.selected.iter().cloned().collect(), false);
+            all.push(btn("Take out", Kind::Secondary, Some(extras::more(out))));
+        }
+        if here {
+            let from = Each::Delete(From::ThisPc);
+            all.push(act("Delete from this PC", Kind::Danger, from));
+        }
+        let from = Each::Delete(From::Server);
+        all.push(act("Delete from server", Kind::Danger, from));
+    }
+    row(all)
+        .spacing(8)
+        .align_y(Center)
+        .wrap()
+        .vertical_spacing(8)
+        .into()
+}
+
+pub fn episode_list(s: &Session) -> El<'_> {
+    let shown = s.visible_episodes();
+    let more = (s.episode_total > shown.len() as u64).then(|| {
+        btn(
+            "Show more",
+            Kind::Secondary,
+            (!s.loading).then_some(Message::Ui(Event::MoreEpisodes)),
+        )
+    });
+    let slug = s.list_slug();
+    let rows = shown.iter().filter(|e| !s.is_hidden(e));
+    let rows = column(rows.map(|e| episode_row(s, slug, e))).spacing(2);
+    column![rows, more].spacing(12).into()
+}
+
+/// Keeps the buttons of all rows in line where one has fewer.
+fn gap<'a>() -> El<'a> {
+    space().width(34).into()
+}
+
+/// Adds to Up next, or takes out what is already there.
+pub fn queue_btns<'a>(s: &Session, key: &EpisodeKey) -> [El<'a>; 2] {
+    let next = icon_btn(
+        icon!("next", 18, TEXT2),
+        "Play next",
+        Event::Queue(key.clone(), Place::Next),
+    );
+    let last = if s.up_next.contains(key) {
+        icon_btn(
+            icon!("queue", 18, ACCENT),
+            "Remove from Up next",
+            Event::Unqueue(key.clone()),
+        )
+    } else {
+        icon_btn(
+            icon!("last", 18, TEXT2),
+            "Play last",
+            Event::Queue(key.clone(), Place::Last),
+        )
+    };
+    [next, last]
+}
+
+/// Stars an episode to find it again under Starred, or takes the star away.
+pub fn star_btn<'a>(s: &Session, key: &EpisodeKey) -> El<'a> {
+    let on = s.starred.contains(key);
+    let set = Event::SetMark(key.clone(), Mark::Starred, !on);
+    if on {
+        icon_btn(icon!("star-full", 18, STAR), "Remove star", set)
+    } else {
+        icon_btn(icon!("star", 18, TEXT3), "Star", set)
+    }
+}
+
+pub fn played_btn<'a>(s: &Session, key: &EpisodeKey) -> El<'a> {
+    let played = s.listened.get(key).is_some_and(|l| l.finished);
+    let on = Event::SetPlayed(key.clone(), !played);
+    if played {
+        icon_btn(icon!("check", 18, OK), "Mark as unplayed", on)
+    } else {
+        icon_btn(icon!("check", 18, TEXT2), "Mark as played", on)
+    }
+}
+
+/// One button for each place an episode can be deleted from.
+fn delete_btns<'a>(s: &Session, key: &EpisodeKey, on_server: bool) -> [El<'a>; 2] {
+    let saved = s.downloads.iter().any(|d| d.key == *key);
+    let delete = |from| Event::Delete(vec![key.clone()], from);
+    let busy = s.deleting.contains(key);
+    let pc = if saved && !busy {
+        let icon = icon!("trash", 18, TEXT2);
+        icon_btn(icon, "Delete from this PC", delete(From::ThisPc))
+    } else {
+        gap()
+    };
+    let server = if on_server && !busy {
+        let icon = icon!("trash-server", 22, DANGER_TEXT);
+        icon_btn(icon, "Delete from server", delete(From::Server))
+    } else {
+        gap()
+    };
+    [pc, server]
+}
+
+fn more_btn<'a>(key: &EpisodeKey) -> El<'a> {
+    let menu = Event::Popup(Popup::Episode(key.clone()));
+    icon_btn(icon!("more", 18, TEXT2), "More", menu)
+}
+
+/// Opens the episode's menu on a right click.
+fn with_menu<'a>(row: impl Into<El<'a>>, key: &EpisodeKey) -> El<'a> {
+    let menu = Event::Popup(Popup::Episode(key.clone()));
+    mouse_area(row).on_right_press(Message::Ui(menu)).into()
+}
+
+fn tick<'a>(s: &Session, key: &EpisodeKey) -> El<'a> {
+    let on = s.selected.contains(key);
+    let key = key.clone();
+    checkbox(on)
+        .on_toggle(move |on| Message::Ui(Event::Select(key.clone(), on)))
+        .into()
+}
+
+/// A row of a list kept on this PC.
+pub fn known_row<'a>(s: &'a Session, key: &EpisodeKey, buttons: Vec<El<'a>>) -> Option<El<'a>> {
+    let info = s.known.get(key)?;
+    let current = s.now.as_ref().is_some_and(|n| n.key == *key);
+    let names = column![
+        title(&info.title, key, if current { ACCENT } else { TEXT }),
+        line(&info.podcast, 13, TEXT2, FONT)
+    ]
+    .spacing(2);
+    let state = if let Some(a) = s.active.get(key) {
+        t(format!("Downloading {}", percent(a)), 13, ACCENT)
+    } else {
+        let left = format::remaining(s.listened.get(key).copied(), info.duration);
+        t(left, 13, TEXT2)
+    };
+    let cells = row![
+        episode_cover(s, key, &info.podcast, 44.0),
+        names,
+        star_btn(s, key),
+        state.width(140),
+        row(buttons).push(more_btn(key)).spacing(4)
+    ];
+    let row = container(cells.spacing(12).align_y(Center)).padding([6, 12]);
+    Some(with_menu(row, key))
+}
+
+fn up_next(s: &Session) -> El<'_> {
+    let left: f64 = s.up_next.iter().map(|k| s.time_left(k)).sum();
+    let mut summary = format::count(s.up_next.len(), "episode");
+    if left > 0.0 {
+        summary = format!("{summary}, {} left", format::duration(left));
+    }
+    let clear = (!s.up_next.is_empty()).then_some(Message::Ui(Event::ClearQueue));
+    let head = header(
+        "Up next",
+        row![
+            t(summary, 14, TEXT2),
+            btn(
+                "Shuffle",
+                Kind::Secondary,
+                (s.up_next.len() > 1).then_some(Message::Ui(Event::Shuffle))
+            ),
+            btn(
+                "Save as playlist",
+                Kind::Secondary,
+                (!s.up_next.is_empty()).then_some(extras::more(More::SaveUpNext))
+            ),
+            btn("Clear", Kind::Secondary, clear)
+        ]
+        .spacing(14)
+        .align_y(Center),
+    );
+    if s.up_next.is_empty() {
+        return page(
+            head,
+            empty(
+                "Nothing lined up",
+                "Choose Play next or Play last on an episode. They play one after another.",
+            ),
+        );
+    }
+    let end = s.up_next.len() - 1;
+    let rows = s.up_next.iter().enumerate().filter_map(|(i, key)| {
+        let arrow = |icon, tip, by| icon_btn(icon, tip, Event::MoveInQueue(key.clone(), by));
+        let buttons = vec![
+            play_btn(s, key),
+            if i > 0 {
+                arrow(icon!("up", 18, TEXT2), "Move up", -1)
+            } else {
+                gap()
+            },
+            if i < end {
+                arrow(icon!("down", 18, TEXT2), "Move down", 1)
+            } else {
+                gap()
+            },
+            played_btn(s, key),
+            icon_btn(
+                icon!("close", 18, TEXT2),
+                "Remove",
+                Event::Unqueue(key.clone()),
+            ),
+        ];
+        known_row(s, key, buttons)
+    });
+    page(head, column(rows).spacing(2))
+}
+
+fn in_progress(s: &Session) -> El<'_> {
+    let head = b("In progress", 28);
+    if s.unfinished.is_empty() {
+        return page(
+            head,
+            empty(
+                "Nothing started",
+                "Episodes you stop part way through wait here.",
+            ),
+        );
+    }
+    let rows = s.unfinished.iter().filter_map(|key| {
+        let mut buttons = vec![play_btn(s, key)];
+        buttons.extend(queue_btns(s, key));
+        buttons.push(played_btn(s, key));
+        known_row(s, key, buttons)
+    });
+    page(head, column(rows).spacing(2))
+}
+
+fn saved(s: &Session) -> El<'_> {
+    let head = b("Starred and bookmarks", 28);
+    if s.starred.is_empty() && s.bookmarks.is_empty() {
+        let hint = "Press the star beside an episode to keep it for later, or the bookmark button while one plays.";
+        return page(head, empty("Nothing kept yet", hint));
+    }
+    let starred = s.starred.iter().filter_map(|key| {
+        let mut buttons = vec![play_btn(s, key)];
+        buttons.extend(queue_btns(s, key));
+        known_row(s, key, buttons)
+    });
+    let starred =
+        (!s.starred.is_empty()).then(|| section("Starred episodes", column(starred).spacing(2)));
+    let marks = s.bookmarks.iter().map(|b| {
+        let name = s.known.get(&b.key).map_or("Episode", |k| k.title.as_str());
+        player::bookmark_row(b, Some(name))
+    });
+    let marks = (!s.bookmarks.is_empty()).then(|| section("Bookmarks", column(marks)));
+    page(head, column![starred, marks].spacing(26))
+}
+
+/// Room for seven icon buttons.
+const BUTTONS_WIDTH: f32 = 7.0 * 34.0 + 6.0 * 2.0;
+
+pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> {
+    // Rows of the combined recents feed belong to another feed.
+    let key = e.key(slug);
+    let feed = s.feeds.iter().find(|f| f.slug == key.slug);
+    let art = episode_cover(s, &key, feed.map_or(slug, Feed::name), 40.0);
+    let saved = s.downloads.iter().any(|d| d.key == key);
+    let active = s.active.get(&key);
+    let current = s.now.as_ref().is_some_and(|n| n.key == key);
+    let length = format::remaining(s.listened.get(&key).copied(), s.length_of(&key, e));
+    let job = s
+        .status
+        .jobs
+        .iter()
+        .find(|j| j.slug == key.slug && j.episode_id == key.episode_id);
+
+    let deleting = s.deleting.contains(&key);
+    let (label, color) = match (active, job) {
+        _ if deleting => ("Deleting".into(), DANGER_TEXT),
+        (Some(a), _) => (format!("Downloading {}", percent(a)), ACCENT),
+        (_, Some(j)) => (
+            format!("{} {:.0}%", format::stage(&j.stage), j.progress),
+            CUT,
+        ),
+        _ if e.is_busy() => ("Queued".into(), CUT),
+        _ if saved => ("On this PC".into(), OK),
+        _ if e.is_ready() => ("Ready on server".into(), TEXT2),
+        _ if e.has_failed() => ("Failed".into(), DANGER_TEXT),
+        _ if e.audio_removed => ("Deleted from server".into(), TEXT3),
+        _ => ("Not processed".into(), TEXT3),
+    };
+    let cut = if e.time_saved >= 1.0 {
+        format!("{} cut", format::duration(e.time_saved))
+    } else {
+        String::new()
+    };
+    let playable = saved || (e.is_ready() && active.is_none());
+    let action = if active.is_some() {
+        icon_btn(
+            icon!("close", 18, TEXT2),
+            "Stop download",
+            Event::StopDownload(key.clone()),
+        )
+    } else if e.is_busy() {
+        icon_btn(
+            icon!("close", 18, TEXT2),
+            "Cancel processing",
+            Event::Cancel(key.clone()),
+        )
+    } else if !saved && e.is_ready() {
+        icon_btn(
+            icon!("download", 18, TEXT),
+            "Download",
+            Event::Download(key.clone()),
+        )
+    } else {
+        gap()
+    };
+    let played = played_btn(s, &key);
+    let more = more_btn(&key);
+    let [pc, server] = delete_btns(s, &key, e.is_ready());
+    let buttons = if playable {
+        let [_, last] = queue_btns(s, &key);
+        row![play_btn(s, &key), last, action, played, pc, server, more]
+    } else if active.is_none() && !e.is_busy() {
+        let label = if e.has_failed() { "Retry" } else { "Process" };
+        let go = Some(Message::Ui(Event::Process(key.clone())));
+        let go = btn(label, Kind::Secondary, go);
+        row![space().width(Fill), go, played, gap(), gap(), more]
+    } else {
+        row![space().width(Fill), action, played, gap(), gap(), more]
+    };
+    let buttons = buttons.spacing(2).align_y(Center);
+    let date = e
+        .published
+        .as_deref()
+        .and_then(format::date)
+        .unwrap_or_default();
+    // The page itself says which podcast it is, unless the rows come from many.
+    let from = (key.slug != slug).then(|| s.podcast_name(&key.slug).to_owned());
+    let details = [
+        (from.unwrap_or_default(), TEXT2),
+        (date, TEXT2),
+        (length, TEXT2),
+        (cut, CUT),
+        (
+            if s.archived.contains(&key) {
+                "Archived".into()
+            } else {
+                String::new()
+            },
+            TEXT3,
+        ),
+        (e.error.clone().unwrap_or_default(), DANGER_TEXT),
+    ];
+    let details = details.into_iter().filter(|(text, _)| !text.is_empty());
+    let details = details.map(|(text, color)| t(text, 13, color).wrapping(Wrapping::None).into());
+    let names = column![
+        title(&e.title, &key, if current { ACCENT } else { TEXT }),
+        container(row(details).spacing(14)).width(Fill).clip(true)
+    ]
+    .spacing(2);
+    let cells = row![
+        // Only lists can be ticked. The page of one episode uses this row too.
+        (!matches!(s.page, Page::Episode(_))).then(|| tick(s, &key)),
+        art,
+        names.width(Fill),
+        star_btn(s, &key),
+        t(label, 13, color).width(112),
+        container(buttons).width(BUTTONS_WIDTH),
+    ];
+    let fill = if s.selected.contains(&key) {
+        RAISED
+    } else {
+        Color::TRANSPARENT
+    };
+    let row = container(cells.spacing(12).align_y(Center))
+        .height(56)
+        .align_y(Center)
+        .padding([0, 12])
+        .style(theme::panel(fill, 6.0));
+    with_menu(row, &key)
+}
+
+/// Shows pause while this very episode is playing.
+pub fn play_btn<'a>(s: &Session, key: &EpisodeKey) -> El<'a> {
+    let playing = s.now.as_ref().is_some_and(|n| n.key == *key && n.playing);
+    let on = Event::Play(key.clone());
+    if playing {
+        icon_btn(icon!("pause", 18, ACCENT), "Pause", on)
+    } else {
+        icon_btn(icon!("play", 18, TEXT), "Play", on)
+    }
+}
+
+fn percent(a: &Active) -> String {
+    match a.total {
+        Some(total) if total > 0 => format!("{}%", a.got * 100 / total),
+        _ => format::size(a.got),
+    }
+}
+
+fn downloads(s: &Session) -> El<'_> {
+    let bytes = |keep: &dyn Fn(&Download) -> bool| {
+        s.saved(false).filter(|d| keep(d)).map(|d| d.bytes).sum()
+    };
+    let summary = if s.selected.is_empty() {
+        format!("{} on this PC", format::size(bytes(&|_| true)))
+    } else {
+        format!(
+            "{} selected, {}",
+            s.selected.len(),
+            format::size(bytes(&|d| s.selected.contains(&d.key)))
+        )
+    };
+    let head = header("Downloads", t(summary, 14, TEXT2));
+    let count = s.saved(false).count();
+    if count == 0 && s.active.is_empty() {
+        return page(
+            head,
+            empty(
+                "Nothing downloaded",
+                "Open a podcast and download an episode to keep it on this PC.",
+            ),
+        );
+    }
+    let bar = select_bar(s, count);
+    let head = column![head, bar].spacing(10);
+    let mut active: Vec<_> = s.active.iter().collect();
+    active.sort_by_key(|(key, _)| *key);
+    let active = active.into_iter().map(|(key, a)| {
+        let done = a
+            .total
+            .filter(|t| *t > 0)
+            .map_or(0.0, |t| a.got as f32 / t as f32);
+        let bar = progress_bar(0.0..=1.0, done)
+            .girth(4)
+            .style(theme::bar(ACCENT));
+        let stop = icon_btn(
+            icon!("close", 18, TEXT2),
+            "Stop download",
+            Event::StopDownload(key.clone()),
+        );
+        let body = column![line(&a.title, 14, TEXT, BOLD), bar]
+            .spacing(8)
+            .width(Fill);
+        container(
+            row![body, t(percent(a), 13, ACCENT).width(70), stop]
+                .spacing(16)
+                .align_y(Center),
+        )
+        .padding(12)
+        .into()
+    });
+    let saved = s.saved(false).map(|d| {
+        let on = s.selected.contains(&d.key);
+        let body = column![
+            title(&d.title, &d.key, TEXT),
+            line(&d.podcast, 13, TEXT2, FONT)
+        ]
+        .spacing(2);
+        let cells = row![
+            tick(s, &d.key),
+            episode_cover(s, &d.key, &d.podcast, 44.0),
+            body,
+            star_btn(s, &d.key),
+            t(
+                format::remaining(s.listened.get(&d.key).copied(), None),
+                13,
+                TEXT2
+            ),
+            t(format::size(d.bytes), 13, TEXT2),
+            row![play_btn(s, &d.key)]
+                .extend(delete_btns(s, &d.key, true))
+                .push(more_btn(&d.key))
+                .spacing(2),
+        ];
+        let fill = if on { RAISED } else { Color::TRANSPARENT };
+        let row = container(cells.spacing(16).align_y(Center))
+            .padding(10)
+            .style(theme::panel(fill, 6.0));
+        with_menu(row, &d.key)
+    });
+    page(head, column(active.chain(saved)).spacing(4))
+}
+
+fn processing(s: &Session) -> El<'_> {
+    let (label, next) = if s.paused {
+        ("Resume jobs", false)
+    } else {
+        ("Pause new jobs", true)
+    };
+    let head = header(
+        "Processing",
+        btn(
+            label,
+            Kind::Secondary,
+            Some(Message::Ui(Event::SetPaused(next))),
+        ),
+    );
+    if s.status.jobs.is_empty() && s.status.queued_episodes.is_empty() {
+        let hint = if s.paused {
+            "New jobs are paused."
+        } else {
+            "New episodes show up here while their ads are removed."
+        };
+        return page(head, empty("The server is idle", hint));
+    }
+    let cancel = |j: &Job| {
+        let key = EpisodeKey {
+            slug: j.slug.clone(),
+            episode_id: j.episode_id.clone(),
+        };
+        icon_btn(icon!("close", 18, TEXT2), "Cancel", Event::Cancel(key))
+    };
+    let running = s.status.jobs.iter().map(|j| {
+        let names = column![b(&j.title, 17), t(&j.podcast_name, 14, TEXT2)]
+            .spacing(2)
+            .width(Fill);
+        let top = row![
+            episode_cover(s, &j.key(), &j.podcast_name, 60.0),
+            names,
+            t(format!("{:.0}%", j.progress), 26, CUT).font(BOLD),
+            cancel(j)
+        ];
+        let bar = progress_bar(0.0..=100.0, j.progress)
+            .girth(4)
+            .style(theme::bar(CUT));
+        container(
+            column![
+                top.spacing(16).align_y(Center),
+                bar,
+                t(format::stage(&j.stage), 13, TEXT2)
+            ]
+            .spacing(12),
+        )
+        .padding(20)
+        .style(theme::panel(RAISED, 10.0))
+        .into()
+    });
+    let waiting = s.status.queued_episodes.iter().map(|j| {
+        let names = column![
+            title(&j.title, &j.key(), TEXT),
+            line(&j.podcast_name, 13, TEXT2, FONT)
+        ]
+        .spacing(2);
+        let to = |first| Event::MoveInLine(j.key(), first);
+        let known = j.priority.is_some();
+        let first = known.then(|| icon_btn(icon!("up", 18, TEXT2), "Do this next", to(true)));
+        let last = known.then(|| icon_btn(icon!("down", 18, TEXT2), "Do this last", to(false)));
+        container(
+            row![
+                episode_cover(s, &j.key(), &j.podcast_name, 44.0),
+                names.width(Fill),
+                first,
+                last,
+                cancel(j)
+            ]
+            .spacing(16)
+            .align_y(Center),
+        )
+        .padding(8)
+        .into()
+    });
+    let title = (!s.status.queued_episodes.is_empty()).then(|| b("Up next on the server", 16));
+    page(
+        head,
+        column![
+            column(running).spacing(10),
+            title,
+            column(waiting).spacing(2)
+        ]
+        .spacing(18),
+    )
+}
+
+fn discover(s: &Session) -> El<'_> {
+    let input = finder(
+        DISCOVER,
+        "Podcast name, or the address of its feed",
+        &s.query,
+        12.0,
+        |q| Message::Ui(Event::Query(q)),
+        Some(Message::Ui(Event::Search)),
+        Event::ClearQuery,
+    );
+    let go = btn(
+        if s.searching { "Searching" } else { "Search" },
+        Kind::Primary,
+        (!s.searching).then_some(Message::Ui(Event::Search)),
+    );
+    let head = column![
+        b("Discover", 28),
+        row![input, go].spacing(10).align_y(Center)
+    ]
+    .spacing(18);
+    if let Some(found) = &s.results {
+        let back = btn(
+            "Back to charts",
+            Kind::Secondary,
+            Some(Message::Ui(Event::Genre(s.genre))),
+        );
+        let body = if found.is_empty() {
+            empty(
+                "No shows found",
+                "Check the spelling, or paste the feed address instead.",
+            )
+        } else {
+            shows(s, found, false)
+        };
+        return page(head, column![back, body].spacing(14));
+    }
+    let all = std::iter::once((None, "All")).chain(GENRES.map(|(id, name)| (Some(id), name)));
+    let genres = row(all.map(|(id, name)| {
+        button(text(name).size(13))
+            .padding([6, 12])
+            .style(theme::btn(if s.genre == id {
+                Kind::Primary
+            } else {
+                Kind::Secondary
+            }))
+            .on_press(Message::Ui(Event::Genre(id)))
+            .into()
+    }))
+    .spacing(8)
+    .wrap()
+    .vertical_spacing(8);
+    let body = match (s.charts.get(&s.genre), &s.chart_error) {
+        (Some(chart), _) if chart.is_empty() => empty("No chart", "Try another category."),
+        (Some(chart), _) => shows(s, chart, true),
+        (None, Some(error)) => column![
+            t(error, 14, DANGER_TEXT),
+            btn(
+                "Try again",
+                Kind::Secondary,
+                Some(Message::Ui(Event::Genre(s.genre)))
+            )
+        ]
+        .spacing(12)
+        .into(),
+        (None, None) => empty("Loading the chart", ""),
+    };
+    let source = t("Most popular in the US, from Apple Podcasts", 13, TEXT3);
+    page(head, column![genres, source, body].spacing(14))
+}
+
+pub fn shows<'a>(s: &'a Session, list: &'a [Show], ranked: bool) -> El<'a> {
+    let followed = s.followed();
+    let rows = list.iter().enumerate().map(|(i, show)| {
+        let rank = ranked.then(|| t((i + 1).to_string(), 15, TEXT3).width(28));
+        let art = match s.artwork.get(&Cover::Show(show.artwork_url.clone())) {
+            Some(art) => picture(art, 56.0),
+            None => container(space().width(56).height(56))
+                .style(theme::panel(LINE, 6.0))
+                .into(),
+        };
+        // One line is shown, so there is no point in laying out a whole page of text.
+        let about: String = html::plain(&show.description).chars().take(220).collect();
+        let by = [show.author.as_str(), show.category.as_str()];
+        let by: Vec<_> = by.into_iter().filter(|x| !x.is_empty()).collect();
+        let about = about.split_whitespace().collect::<Vec<_>>().join(" ");
+        let names = column![
+            line(&show.title, 15, TEXT, BOLD),
+            line(by.join("  ·  "), 13, TEXT2, FONT),
+            line(about, 13, TEXT3, FONT)
+        ]
+        .spacing(2);
+        let (label, on) = if followed.contains(&feed_id(&show.feed_url)) {
+            ("On your server", None)
+        } else if s.adding.contains(&show.feed_url) {
+            ("Adding", None)
+        } else {
+            let add = Event::AddFeed(show.feed_url.clone());
+            ("Add to server", Some(Message::Ui(add)))
+        };
+        let add = btn(label, Kind::Secondary, on);
+        container(row![rank, art, names, add].spacing(14).align_y(Center))
+            .padding([8, 0])
+            .into()
+    });
+    column(rows).into()
+}

@@ -1,0 +1,475 @@
+package app.subcast.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.BottomSheetScaffold
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberBottomSheetScaffoldState
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.subcast.Action
+import app.subcast.Cover
+import app.subcast.Screen
+import app.subcast.chapterAfter
+import app.subcast.chapterBefore
+import app.subcast.clock
+import app.subcast.core.Listed
+import app.subcast.core.Passage
+import app.subcast.download
+import app.subcast.isFile
+import app.subcast.segments
+import app.subcast.speedName
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+
+/** Keeps the position moving while a screen shows it. */
+@Composable
+fun Ticking() {
+    val p = model.player
+    LaunchedEffect(p.playing) { while (p.playing) { p.tick(); delay(500) } }
+}
+
+@Composable
+fun MiniPlayer() {
+    val m = model
+    val now = m.player.now ?: return
+    val p = m.player
+    var menu by remember { mutableStateOf(false) }
+    val art = Cover.OfEpisode(now.key)
+    // A touch of the cover's colour, as in the player.
+    val back = (cover(art)?.color ?: colors.raised).copy(alpha = .22f).compositeOver(colors.raised)
+    Box(Modifier.padding(horizontal = 8.dp).padding(bottom = 6.dp)) {
+        Column(
+            Modifier.clip(RoundedCornerShape(14.dp)).background(back)
+                .pointerInput(Unit) { var up = 0f; detectVerticalDragGestures({ up = 0f }, { if (up < -24.dp.toPx()) m.open(Screen.Player) }) { _, by -> up += by } }
+                .combinedClickable(onLongClickLabel = "More", onLongClick = { menu = true }, onClickLabel = "Open player") { m.open(Screen.Player) }
+                .semantics { contentDescription = "${now.title}, ${now.podcast}" },
+        ) {
+            Box(Modifier.fillMaxWidth().height(66.dp).padding(horizontal = 10.dp)) {
+                Picture(art, now.podcast, Modifier.align(Alignment.CenterStart).size(46.dp), 6.dp)
+                Row(Modifier.align(Alignment.Center), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                    Skip(Icons.Back10, "${m.prefs.skipBack}", "Back ${m.prefs.skipBack} seconds", 34.dp) { p.skip(-1) }
+                    Box(Modifier.size(48.dp).clip(CircleShape).background(colors.accent).clickable { p.toggle() }.semantics { contentDescription = if (p.playing) "Pause" else "Play" }, Alignment.Center) {
+                        if (p.loading && p.playing) CircularProgressIndicator(Modifier.size(24.dp), colors.onAccent)
+                        else Icon(if (p.playing) Icons.Pause else Icons.Play, null, Modifier.size(24.dp), tint = colors.onAccent)
+                    }
+                    Skip(Icons.Forward30, "${m.prefs.skipForward}", "Forward ${m.prefs.skipForward} seconds", 34.dp) { p.skip(1) }
+                }
+                Press(Icons.Queue, "Up next", Modifier.align(Alignment.CenterEnd), tint = colors.place.upNext) { m.open(Screen.UpNext) }
+            }
+            val part = if (p.duration > 0) (p.position / p.duration).toFloat() else 0f
+            LinearProgressIndicator({ part.coerceIn(0f, 1f) }, Modifier.fillMaxWidth().height(3.dp), color = colors.accentText, trackColor = Color.Transparent, gapSize = 0.dp, drawStopIndicator = {})
+        }
+        DropdownMenu(menu, { menu = false }, containerColor = colors.raised) {
+            DropdownMenuItem({ Text("Mark as played") }, { menu = false; m.setPlayed(now, true) }, leadingIcon = { Icon(Icons.Check, null) })
+            DropdownMenuItem({ Text("Close and clear Up next") }, { menu = false; p.stop(); m.change { it.clearQueue() } }, leadingIcon = { Icon(Icons.Close, null) })
+        }
+    }
+}
+
+private enum class Tab(val title: String) { Notes("Notes"), Chapters("Chapters"), Transcript("Transcript"), Bookmarks("Bookmarks") }
+
+private val SPEEDS = listOf(.8f, 1f, 1.2f, 1.4f, 1.6f, 1.8f, 2f, 2.5f)
+
+/** The panel at the bottom of the player shows this much of itself until it is pulled up. */
+private val PEEK = 112.dp
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PlayerScreen() {
+    val m = model
+    val p = m.player
+    val now = p.now
+    if (now == null) { LaunchedEffect(Unit) { m.back() }; return }
+    val server = m.server ?: return
+    val found = load(now.key, m.changes, m.feeds != null) { if (now.key.isFile) null else now.key to server.episodeDetails(now.key) }.value?.takeIf { it.first == now.key }?.second
+    val details = found?.details
+    val chapters = details?.chapters.orEmpty()
+    val starts = remember(chapters) { chapters.map { it.start } }
+    val current = chapters.lastOrNull { it.start <= p.position }
+    var chosen by rememberSaveable { mutableStateOf(Tab.Chapters) }
+    val tabs = Tab.entries.filter {
+        when (it) {
+            Tab.Notes -> !now.key.isFile
+            Tab.Chapters -> chapters.isNotEmpty()
+            Tab.Transcript -> !details?.transcript.isNullOrBlank()
+            else -> true
+        }
+    }
+    val tab = chosen.takeIf { it in tabs } ?: tabs.first()
+    // The tabs of another episode, or of one that has just loaded, begin at the chosen one.
+    val pager = key(tabs) { rememberPagerState(tabs.indexOf(tab)) { tabs.size } }
+    LaunchedEffect(pager) { snapshotFlow { pager.settledPage }.drop(1).collect { chosen = tabs[it] } }
+    val sheet = rememberBottomSheetScaffoldState()
+    val up = sheet.bottomSheetState.targetValue == SheetValue.Expanded
+    val scope = rememberCoroutineScope()
+    BackHandler(up) { scope.launch { sheet.bottomSheetState.partialExpand() } }
+    var speeds by remember { mutableStateOf(false) }
+    var sleeps by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) }
+    var order by remember { mutableStateOf(false) }
+    var all by remember { mutableStateOf(false) }
+    fun act(a: Action) {
+        when (a) {
+            Action.Speed -> speeds = true
+            Action.Sleep -> sleeps = true
+            Action.Star -> m.star(listOf(now), m.lists.starred.none { it.key == now.key })
+            Action.Bookmark -> m.bookmark(now, p.position, details?.passages?.said(p.position) ?: current?.title ?: now.title)
+            Action.Played -> m.setPlayed(now, true)
+            Action.Share -> if (now.key.isFile) m.tell("Your own files have no link to share.") else sharing = true
+            Action.Playlist -> adding = true
+            Action.Download -> if (m.downloadOf(now.key) != null) m.tell("Already on this phone") else if (now.key !in m.downloading) m.download(now)
+            Action.Archive -> m.archive(listOf(now), now.key !in m.lists.archived)
+            Action.Podcast -> { m.back(); m.open(if (now.key.isFile) Screen.Files else Screen.Podcast(now.key.slug)) }
+            Action.Episode -> if (now.key.isFile) m.tell("Nothing more is known about your own files.") else { m.back(); m.open(Screen.Episode(now)) }
+            Action.Missed -> if (now.key.isFile) m.tell("The server knows nothing of your own files.") else m.open(Screen.Missed(now, p.position))
+        }
+    }
+    val art = Cover.OfEpisode(now.key)
+    // Mostly background, so the text stays readable on every cover.
+    val glow = (cover(art)?.color ?: colors.raised).copy(alpha = .35f).compositeOver(colors.bg)
+    // The panel begins above the system's own bar.
+    val below = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
+    BottomSheetScaffold(
+        sheetContent = {
+            Panel(tabs, tabs[pager.targetPage.coerceIn(tabs.indices)], up, {
+                scope.launch { pager.animateScrollToPage(tabs.indexOf(it)) }
+                scope.launch { sheet.bottomSheetState.expand() }
+            }) {
+                HorizontalPager(pager, Modifier.fillMaxSize(), key = { tabs[it] }, verticalAlignment = Alignment.Top) { at -> Box(Modifier.fillMaxSize().padding(horizontal = 16.dp)) { when (tabs[at]) {
+                    Tab.Notes -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { if (details == null) Waiting() else { Notes(details.description); Facts(details) } }
+                    Tab.Chapters -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { Chapters(chapters, p.position) { p.seekTo(it) } }
+                    Tab.Transcript -> if (details != null) {
+                        if (details.passages.isNotEmpty()) ReadAlong(details.passages, p.position) { p.seekTo(it) }
+                        else SelectionContainer(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { Text(details.transcript, color = colors.text2, lineHeight = 24.sp) }
+                    }
+                    Tab.Bookmarks -> Marks(now)
+                } } }
+            }
+        },
+        modifier = Modifier.background(Brush.verticalGradient(listOf(glow, colors.bg))),
+        scaffoldState = sheet,
+        sheetPeekHeight = PEEK + below,
+        sheetShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        sheetContainerColor = colors.raised,
+        sheetContentColor = colors.text,
+        sheetDragHandle = { Box(Modifier.padding(top = 8.dp, bottom = 2.dp).size(36.dp, 4.dp).clip(CircleShape).background(colors.text3)) },
+        containerColor = Color.Transparent,
+        contentColor = colors.text,
+    ) { Column(Modifier.fillMaxSize().padding(bottom = PEEK).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Press(Icons.Down, "Close player") { m.back() }
+            Spacer(Modifier.weight(1f))
+            CastButton()
+            Press(Icons.Queue, "Up next", tint = colors.place.upNext) { m.open(Screen.UpNext) }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp), Alignment.Center) {
+            Picture(art, now.podcast, Modifier.padding(vertical = 8.dp).fillMaxHeight().aspectRatio(1f, matchHeightConstraintsFirst = false), 16.dp)
+        }
+        Column(Modifier.padding(horizontal = 24.dp).padding(top = 4.dp, bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            p.away?.let { Text("Playing on $it", color = colors.ok, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            if (current != null) Text(current.title, color = colors.accentText, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(now.title, fontSize = 19.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(now.podcast, Modifier.clickable { m.back(); m.open(if (now.key.isFile) Screen.Files else Screen.Podcast(now.key.slug)) }.padding(vertical = 2.dp), color = colors.text2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // Only moves the audio when the finger lets go.
+            var drag by remember(now.key) { mutableStateOf<Double?>(null) }
+            val at = drag ?: p.position
+            SeekBar(at, p.duration, starts, { drag = it }) { p.seekTo(it) }
+            Row(Modifier.fillMaxWidth()) {
+                Text(clock(at), color = colors.text2, fontSize = 13.sp)
+                val under = drag?.let { d -> chapters.lastOrNull { it.start <= d }?.title }.orEmpty()
+                Text(under, Modifier.weight(1f).padding(horizontal = 8.dp), color = colors.accentText, fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("-" + clock(p.duration - at), color = colors.text2, fontSize = 13.sp)
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
+                if (chapters.isNotEmpty()) Press(Icons.ChapterBack, "Previous chapter") { p.seekTo(chapterBefore(starts, p.position)) }
+                Skip(Icons.Back10, "${m.prefs.skipBack}", "Back ${m.prefs.skipBack} seconds") { p.skip(-1) }
+                Box(Modifier.size(72.dp).clip(CircleShape).background(colors.accent).clickable { p.toggle() }.semantics { contentDescription = if (p.playing) "Pause" else "Play" }, Alignment.Center) {
+                    if (p.loading && p.playing) CircularProgressIndicator(Modifier.size(32.dp), colors.onAccent)
+                    else Icon(if (p.playing) Icons.Pause else Icons.Play, null, Modifier.size(34.dp), tint = colors.onAccent)
+                }
+                Skip(Icons.Forward30, "${m.prefs.skipForward}", "Forward ${m.prefs.skipForward} seconds") { p.skip(1) }
+                if (chapters.isNotEmpty()) {
+                    val next = chapterAfter(starts, p.position)
+                    Press(Icons.ChapterNext, "Next chapter", enabled = next != null) { next?.let(p::seekTo) }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 12.dp)) {
+            for (a in m.actions.take(Action.SHOWN)) PlayerButton(a, now) { act(a) }
+            Do(Icons.More, "More", colors.text2) { menu = true }
+        }
+    } }
+    if (speeds) SpeedSheet { speeds = false }
+    if (sleeps) SleepSheet(chapters.isNotEmpty()) { sleeps = false }
+    if (sharing) ShareSheet(now, p.position) { sharing = false }
+    if (adding) AddToPlaylist(listOf(now)) { adding = false }
+    if (menu) MoreSheet(now, { menu = false; act(it) }, { menu = false; order = true }, { menu = false; all = true }) { menu = false }
+    if (order) ActionsSheet { order = false }
+    if (all) EpisodeMenu(now, found?.episode) { all = false }
+}
+
+/** The names of what the panel holds, always all in sight, and the open one below. */
+@Composable
+private fun Panel(tabs: List<Tab>, tab: Tab, up: Boolean, open: (Tab) -> Unit, content: @Composable () -> Unit) {
+    val p = model.player
+    Column(Modifier.fillMaxWidth().fillMaxHeight(.88f)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+            for (t in tabs) Box(
+                Modifier.weight(1f).heightIn(48.dp).clip(RoundedCornerShape(10.dp)).selectable(t == tab, role = Role.Tab) { open(t) }.padding(horizontal = 2.dp),
+                Alignment.Center,
+            ) {
+                // Shrinks before it would be cut off.
+                BasicText(t.title, style = TextStyle(if (t == tab) colors.accentText else colors.text2, fontWeight = if (t == tab) FontWeight.Bold else FontWeight.Normal),
+                    maxLines = 1, autoSize = TextAutoSize.StepBased(9.sp, 15.sp, .5.sp))
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+        // The big button is covered now.
+        if (up) Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp), Arrangement.Center, Alignment.CenterVertically) {
+            Text(clock(p.position), Modifier.weight(1f), color = colors.text2, fontSize = 13.sp)
+            Skip(Icons.Back10, "${model.prefs.skipBack}", "Back ${model.prefs.skipBack} seconds", 30.dp) { p.skip(-1) }
+            Box(Modifier.padding(horizontal = 8.dp).size(48.dp).clip(CircleShape).background(colors.accent).clickable { p.toggle() }.semantics { contentDescription = if (p.playing) "Pause" else "Play" }, Alignment.Center) {
+                Icon(if (p.playing) Icons.Pause else Icons.Play, null, Modifier.size(24.dp), tint = colors.onAccent)
+            }
+            Skip(Icons.Forward30, "${model.prefs.skipForward}", "Forward ${model.prefs.skipForward} seconds", 30.dp) { p.skip(1) }
+            Text("-" + clock(p.duration - p.position), Modifier.weight(1f), color = colors.text2, fontSize = 13.sp, textAlign = TextAlign.End)
+        }
+    }
+}
+
+/** The bookmarks of this episode. */
+@Composable
+private fun Marks(now: Listed) {
+    val m = model
+    val all = m.lists.bookmarks.filter { it.episode.key == now.key }.sortedBy { it.position }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        if (all.isEmpty()) Text("Tap Bookmark to find a place in this episode again.", Modifier.padding(horizontal = 10.dp, vertical = 8.dp), color = colors.text2)
+        for (b in all) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Play from here") { m.player.seekTo(b.position) }.padding(start = 10.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+            Text(clock(b.position), color = colors.accentText, fontSize = 14.sp)
+            Text(b.title, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Press(Icons.Close, "Remove the bookmark", tint = colors.text2) { m.change { it.removeBookmark(b.id) } }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SpeedSheet(close: () -> Unit) = ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = colors.surface) {
+    val m = model
+    val p = m.player
+    val slug = p.now?.key?.takeIf { !it.isFile }?.slug
+    val now = m.effects(slug)
+    var drag by remember { mutableStateOf<Float?>(null) }
+    val speed = drag ?: p.speed
+    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), Arrangement.spacedBy(12.dp)) {
+        if (slug != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val own = m.show(slug).effects != null
+            Chip("All podcasts", !own) { m.setShow(slug) { it.copy(effects = null) } }
+            Chip("This podcast", own) { m.setShow(slug) { it.copy(effects = now) } }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Heading("Speed", Modifier.weight(1f))
+            Text(speedName(speed), color = colors.accentText, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        }
+        for (some in SPEEDS.chunked(4)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (s in some) {
+                val on = abs(p.speed - s) < .01f
+                Box(Modifier.weight(1f).heightIn(48.dp).clip(CircleShape).background(if (on) colors.accent else colors.raised).clickable { p.setPlaybackSpeed(s) }.semantics { selected = on }, Alignment.Center) {
+                    Text(speedName(s), color = if (on) colors.onAccent else colors.text, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        Slider(speed, { drag = (it * 20).roundToInt() / 20f }, Modifier.semantics { contentDescription = "Speed"; stateDescription = speedName(speed) },
+            onValueChangeFinished = { drag?.let(p::setPlaybackSpeed); drag = null }, valueRange = .5f..3f,
+            colors = SliderDefaults.colors(thumbColor = colors.accent, activeTrackColor = colors.accent, inactiveTrackColor = colors.line))
+        Toggle("Trim silence", "Shortens long pauses", now.trim) { m.setEffects(slug) { e -> e.copy(trim = it) } }
+        Toggle("Volume boost", "Makes quiet voices louder", now.boost) { m.setEffects(slug) { e -> e.copy(boost = it) } }
+        if (p.away != null) Text("Trim silence and volume boost only work on this phone, not while casting.", color = colors.text2, fontSize = 13.sp)
+    }
+}
+
+/** The progress bar, with a gap where a chapter begins. */
+@Composable
+private fun SeekBar(at: Double, duration: Double, starts: List<Double>, drag: (Double?) -> Unit, seek: (Double) -> Unit) {
+    val parts = remember(starts, duration) { segments(starts, duration) }
+    val (done, rest, knob) = Triple(colors.accentText, colors.line, colors.text)
+    val now by rememberUpdatedState(at)
+    Canvas(
+        Modifier.fillMaxWidth().height(36.dp)
+            .semantics {
+                contentDescription = "Position"
+                stateDescription = "${clock(now)} of ${clock(duration)}"
+                progressBarRangeInfo = ProgressBarRangeInfo(now.toFloat(), 0f..duration.toFloat().coerceAtLeast(1f))
+                setProgress { seek(it.toDouble()); true }
+            }
+            .pointerInput(duration) {
+                if (duration > 0) awaitEachGesture {
+                    fun time(x: Float) = (x / size.width).coerceIn(0f, 1f) * duration
+                    val down = awaitFirstDown()
+                    down.consume()
+                    var to = time(down.position.x)
+                    drag(to)
+                    val lifted = horizontalDrag(down.id) { it.consume(); to = time(it.position.x); drag(to) }
+                    if (lifted) seek(to)
+                    drag(null)
+                }
+            },
+    ) {
+        val gap = 3.dp.toPx()
+        fun x(time: Double) = (time / duration * size.width).toFloat()
+        for (part in parts) {
+            val here = at >= part.start && at < part.endInclusive
+            val high = (if (here && parts.size > 1) 9.dp else 5.dp).toPx()
+            val from = x(part.start)
+            val to = maxOf(x(part.endInclusive) - if (part.endInclusive < duration) gap else 0f, from + 1f)
+            fun piece(end: Float, color: Color) = drawRoundRect(color, Offset(from, center.y - high / 2), Size(end - from, high), CornerRadius(high / 2))
+            piece(to, rest)
+            if (at > part.start) piece(x(at).coerceIn(from, to), done)
+        }
+        if (duration > 0) drawCircle(knob, 8.dp.toPx(), Offset(x(at.coerceIn(0.0, duration)).coerceIn(8.dp.toPx(), size.width - 8.dp.toPx()), center.y))
+    }
+}
+
+fun Passage.start() = words.firstOrNull()?.start ?: 0.0
+/** The words being said, as an index. */
+private fun Passage.spoken(at: Double) = words.indexOfLast { it.start <= at + .05 }
+private fun List<Passage>.said(at: Double): String? = lastOrNull { it.start() <= at + .05 }?.let { it.words.getOrNull(it.spoken(at))?.text }
+
+@Composable
+fun PassageText(p: Passage, at: Double?, open: () -> Unit) {
+    val spoken = at?.let(p::spoken)
+    val mark = SpanStyle(color = colors.accentText, fontWeight = FontWeight.SemiBold)
+    val text = remember(p, spoken, mark) {
+        buildAnnotatedString {
+            p.words.forEachIndexed { i, w ->
+                if (i > 0) append(' ')
+                if (i == spoken) withStyle(mark) { append(w.text) } else append(w.text)
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (at != null) colors.accent.copy(alpha = .1f) else Color.Transparent)
+        .clickable(onClickLabel = "Play from here", onClick = open).padding(horizontal = 8.dp, vertical = 8.dp), Arrangement.spacedBy(12.dp)) {
+        Text(clock(p.start()), color = colors.text3, fontSize = 12.sp, lineHeight = 24.sp)
+        Text(text, color = if (at != null) colors.text else colors.text2, lineHeight = 24.sp)
+    }
+}
+
+/** The transcript follows the voice until the listener scrolls. */
+@Composable
+private fun ReadAlong(all: List<Passage>, at: Double, seek: (Double) -> Unit) {
+    val current = all.indexOfLast { it.start() <= at + .05 }
+    val list = rememberLazyListState(current.coerceAtLeast(0))
+    var follow by rememberSaveable { mutableStateOf(true) }
+    val dragged by list.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(dragged) { if (dragged) follow = false }
+    LaunchedEffect(current, follow) {
+        if (follow && current >= 0) list.animateScrollToItem(current, -list.layoutInfo.viewportSize.height / 4)
+    }
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), list) {
+            itemsIndexed(all) { i, p -> PassageText(p, at.takeIf { i == current }) { follow = true; seek(p.start()) } }
+        }
+        if (!follow) Main("Follow the voice", Modifier.align(Alignment.BottomCenter).padding(8.dp)) { follow = true }
+    }
+}
+
+@Composable
+private fun Skip(icon: ImageVector, number: String, name: String, size: Dp = 40.dp, onClick: () -> Unit) =
+    Box(Modifier.size(size + 14.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = name }, Alignment.Center) {
+        Icon(icon, null, Modifier.size(size), tint = colors.text)
+        Text(number, color = colors.text, fontSize = if (size < 40.dp) 10.sp else 11.sp, fontWeight = FontWeight.Bold)
+    }

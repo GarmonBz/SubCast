@@ -1,0 +1,418 @@
+//! Two devices share their progress through the real sync service.
+
+use minuspod_core::{
+    Client, EpisodeInfo, EpisodeKey, Error, FILES, ListSort, Listened, Mark, Playlist, Store,
+    Token, sync,
+};
+use subcast_sync::{Library, router};
+use tempfile::TempDir;
+
+const POD: &str = "http://minuspod.test:8000";
+const TOKEN: &str = "a-long-enough-token";
+
+struct Device {
+    store: Store,
+    service: Client,
+}
+
+impl Device {
+    fn new(address: &str) -> Self {
+        Self {
+            store: Store::in_memory().unwrap(),
+            service: Client::new(address, Token::new(TOKEN)).unwrap(),
+        }
+    }
+
+    async fn sync(&self) -> Option<Vec<EpisodeKey>> {
+        sync(&self.service, &self.store, POD).await.unwrap()
+    }
+
+    fn listen(&self, id: &str, position: f64) {
+        let name = EpisodeInfo {
+            key: key(id),
+            title: format!("Episode {id}"),
+            podcast: "Night Freight".into(),
+            duration: Some(600.0),
+        };
+        self.store.save_known(POD, &name).unwrap();
+        let l = Listened {
+            position,
+            duration: 600.0,
+            finished: position == 0.0,
+        };
+        self.store.save_listened(POD, &key(id), l).unwrap();
+        // So that two changes never have the same time.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    fn queue(&self, ids: &[&str]) {
+        let keys: Vec<_> = ids.iter().map(|id| key(id)).collect();
+        self.store.save_up_next(POD, &keys).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    fn position(&self, id: &str) -> Option<f64> {
+        let all = self.store.listened(POD).unwrap();
+        all.get(&key(id)).map(|l| l.position)
+    }
+
+    fn up_next(&self) -> Vec<String> {
+        let keys = self.store.up_next(POD).unwrap();
+        keys.into_iter().map(|k| k.episode_id).collect()
+    }
+}
+
+fn key(id: &str) -> EpisodeKey {
+    EpisodeKey {
+        slug: "night-freight".into(),
+        episode_id: id.into(),
+    }
+}
+
+async fn service() -> (String, TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(&dir.path().join("listening.db")).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router(library, TOKEN.into())).await });
+    (address, dir)
+}
+
+#[tokio::test]
+async fn an_episode_goes_on_where_the_other_device_stopped() {
+    let (address, _dir) = service().await;
+    let (pc, phone) = (Device::new(&address), Device::new(&address));
+    // The very first change of all must arrive even if the phone looked before it.
+    assert_eq!(phone.sync().await, None);
+    pc.listen("1", 100.0);
+    assert!(pc.store.has_unsynced(POD).unwrap());
+    pc.sync().await;
+    assert!(!pc.store.has_unsynced(POD).unwrap());
+    assert_eq!(phone.sync().await, Some(vec![key("1")]));
+    assert_eq!(phone.position("1"), Some(100.0));
+    // The phone never saw this episode, but can list it.
+    assert_eq!(phone.store.unfinished(POD).unwrap(), [key("1")]);
+    assert_eq!(
+        phone.store.known(POD).unwrap()[&key("1")].title,
+        "Episode 1"
+    );
+    // Nothing goes back and forth once both agree.
+    assert!(!phone.store.has_unsynced(POD).unwrap());
+    assert_eq!((pc.sync().await, phone.sync().await), (None, None));
+
+    phone.listen("1", 0.0);
+    phone.sync().await;
+    assert_eq!(pc.sync().await, Some(vec![key("1")]));
+    assert!(pc.store.listened(POD).unwrap()[&key("1")].finished);
+}
+
+#[tokio::test]
+async fn the_later_of_two_offline_changes_wins_on_both() {
+    let (address, _dir) = service().await;
+    let (pc, phone) = (Device::new(&address), Device::new(&address));
+    pc.listen("1", 50.0);
+    // The clocks are compared over the network, which is only good to some milliseconds.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    phone.listen("1", 300.0);
+    phone.listen("2", 20.0);
+    // The later change arrives first.
+    phone.sync().await;
+    pc.sync().await;
+    phone.sync().await;
+    for device in [&pc, &phone] {
+        assert_eq!(device.position("1"), Some(300.0));
+        assert_eq!(device.position("2"), Some(20.0));
+    }
+}
+
+#[tokio::test]
+async fn up_next_lists_are_joined_once_and_then_follow_the_newest() {
+    let (address, _dir) = service().await;
+    let (pc, phone) = (Device::new(&address), Device::new(&address));
+    pc.queue(&["1", "2"]);
+    phone.queue(&["2", "3"]);
+    pc.sync().await;
+    assert!(phone.sync().await.is_some());
+    assert_eq!(phone.up_next(), ["1", "2", "3"]);
+    assert_eq!(pc.sync().await, Some(vec![]));
+    assert_eq!(pc.up_next(), ["1", "2", "3"]);
+    pc.queue(&["3"]);
+    pc.sync().await;
+    phone.sync().await;
+    assert_eq!(phone.up_next(), ["3"]);
+    pc.queue(&[]);
+    pc.sync().await;
+    phone.sync().await;
+    assert!(phone.up_next().is_empty());
+}
+
+#[tokio::test]
+async fn a_new_or_emptied_service_gets_everything_again() {
+    let (address, _dir) = service().await;
+    let (pc, phone) = (Device::new(&address), Device::new(&address));
+    for i in 0..1100 {
+        let l = Listened {
+            position: 10.0,
+            duration: 600.0,
+            finished: false,
+        };
+        pc.store
+            .save_listened(POD, &key(&i.to_string()), l)
+            .unwrap();
+    }
+    pc.queue(&["1"]);
+    pc.sync().await;
+    assert_eq!(phone.sync().await.unwrap().len(), 1100);
+    // Another service, as after moving to a MinusPod that keeps progress itself.
+    let (other, _dir) = service().await;
+    let pc = Device {
+        service: Device::new(&other).service,
+        ..pc
+    };
+    pc.sync().await;
+    let tablet = Device::new(&other);
+    assert_eq!(tablet.sync().await.unwrap().len(), 1100);
+    assert_eq!(tablet.up_next(), ["1"]);
+}
+
+#[tokio::test]
+async fn failures_lose_nothing() {
+    let (address, _dir) = service().await;
+    let pc = Device::new(&address);
+    pc.listen("1", 100.0);
+    let wrong = Client::new(&address, Token::new("another-token")).unwrap();
+    let e = sync(&wrong, &pc.store, POD).await.unwrap_err();
+    assert!(matches!(e, Error::Unauthorized(_)));
+    let nobody = Client::new("127.0.0.1:1", None).unwrap();
+    assert!(sync(&nobody, &pc.store, POD).await.is_err());
+    assert!(pc.store.has_unsynced(POD).unwrap());
+    pc.sync().await;
+    assert!(!pc.store.has_unsynced(POD).unwrap());
+}
+
+#[tokio::test]
+async fn statistics_add_up_over_all_devices() {
+    let (address, _dir) = service().await;
+    let (pc, phone) = (Device::new(&address), Device::new(&address));
+    pc.store.add_heard(POD, &key("1"), 60.0, 94.0, 4.0).unwrap();
+    phone
+        .store
+        .add_heard(POD, &key("1"), 30.0, 30.0, 0.0)
+        .unwrap();
+    phone.store.add_skipped(POD, &key("1"), 15.0).unwrap();
+    pc.sync().await;
+    assert_eq!(phone.sync().await, Some(vec![]));
+    pc.sync().await;
+    // More of the same day, and nothing is counted twice however often they meet.
+    pc.store.add_heard(POD, &key("1"), 10.0, 10.0, 0.0).unwrap();
+    for _ in 0..3 {
+        pc.sync().await;
+        phone.sync().await;
+    }
+    for device in [&pc, &phone] {
+        let s = device.store.stats(POD).unwrap();
+        assert_eq!((s.listened, s.faster, s.skipped), (100.0, 30.0, 15.0));
+        assert_eq!(s.trimmed, 4.0);
+        assert_eq!((s.devices, s.days.len(), s.podcasts.len()), (2, 1, 1));
+    }
+    assert_eq!((pc.sync().await, phone.sync().await), (None, None));
+    // The service loses everything and the phone is gone. The PC still has its share.
+    let (other, _dir) = service().await;
+    let pc = Device {
+        service: Device::new(&other).service,
+        ..pc
+    };
+    pc.sync().await;
+    let tablet = Device::new(&other);
+    tablet.sync().await;
+    assert_eq!(tablet.store.stats(POD).unwrap().listened, 100.0);
+}
+
+#[tokio::test]
+async fn a_service_without_statistics_leaves_them_waiting() {
+    let old = wiremock::MockServer::start().await;
+    let answer = serde_json::json!({ "library": "x", "cursor": 1, "more": false, "now": 0,
+        "episodes": [], "upNext": null });
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(answer))
+        .expect(2)
+        .mount(&old)
+        .await;
+    let pc = Device::new(&old.uri());
+    // More than fit into one request, which must not end in a loop.
+    for i in 0..600 {
+        let key = EpisodeKey {
+            slug: format!("show-{i}"),
+            ..key("1")
+        };
+        pc.store.add_heard(POD, &key, 1.0, 1.0, 0.0).unwrap();
+    }
+    pc.sync().await;
+    pc.sync().await;
+    // The updated service gets them all.
+    let (address, _dir) = service().await;
+    let pc = Device {
+        service: Device::new(&address).service,
+        ..pc
+    };
+    pc.sync().await;
+    let phone = Device::new(&address);
+    phone.sync().await;
+    assert_eq!(phone.store.stats(POD).unwrap().listened, 600.0);
+}
+
+async fn round(devices: &[&Device]) {
+    for _ in 0..2 {
+        for d in devices {
+            d.sync().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn stars_and_bookmarks_are_the_same_everywhere() {
+    let (address, _dir) = service().await;
+    let (pc, phone) = (Device::new(&address), Device::new(&address));
+    let star =
+        |d: &Device, id: &str, on| d.store.set_mark(POD, &key(id), Mark::Starred, on).unwrap();
+    let stars = |d: &Device| {
+        let mut all: Vec<_> = d.store.marked(POD, Mark::Starred).unwrap();
+        all.sort();
+        all.into_iter().map(|k| k.episode_id).collect::<Vec<_>>()
+    };
+    let marks = |d: &Device| {
+        let all = d.store.bookmarks(POD).unwrap().into_iter();
+        all.map(|b| (b.position, b.title)).collect::<Vec<_>>()
+    };
+    pc.listen("1", 10.0);
+    star(&pc, "1", true);
+    pc.store.add_bookmark(POD, &key("1"), 5.5, "Here").unwrap();
+    star(&phone, "2", true);
+    phone
+        .store
+        .add_bookmark(POD, &key("1"), 9.0, "There")
+        .unwrap();
+    // Files of the listener's own are nobody else's business.
+    let own = EpisodeKey {
+        slug: FILES.into(),
+        ..key("7")
+    };
+    pc.store.set_mark(POD, &own, Mark::Starred, true).unwrap();
+    round(&[&pc, &phone]).await;
+    assert_eq!(stars(&phone), ["1", "2"]);
+    assert_eq!(marks(&pc), [(5.5, "Here".into()), (9.0, "There".into())]);
+    assert_eq!(marks(&pc), marks(&phone));
+    assert_eq!(
+        phone.store.known(POD).unwrap()[&key("1")].title,
+        "Episode 1"
+    );
+    assert_eq!((pc.sync().await, phone.sync().await), (None, None));
+    assert!(!pc.store.has_unsynced(POD).unwrap());
+
+    star(&phone, "1", false);
+    assert!(phone.store.has_unsynced(POD).unwrap());
+    let id = pc.store.bookmarks(POD).unwrap()[1].id;
+    pc.store.remove_bookmark(id).unwrap();
+    round(&[&pc, &phone]).await;
+    assert_eq!(
+        pc.store.marked(POD, Mark::Starred).unwrap(),
+        [key("2"), own]
+    );
+    assert_eq!(marks(&phone), [(5.5, "Here".into())]);
+}
+
+#[tokio::test]
+async fn playlists_come_together_without_doubles() {
+    let (address, _dir) = service().await;
+    let (pc, phone) = (Device::new(&address), Device::new(&address));
+    let all = |d: &Device| d.store.playlists(POD).unwrap();
+    let names = |d: &Device| all(d).into_iter().map(|p| p.name).collect::<Vec<_>>();
+    let ids = |d: &Device, p: &Playlist| {
+        let all = d.store.playlist_episodes(POD, p).unwrap().into_iter();
+        all.map(|e| e.episode_id).collect::<Vec<_>>()
+    };
+    // Changed before anything was shared, so it wins over the untouched one.
+    let mut first = all(&pc)[0].clone();
+    first.name = "Fresh".into();
+    pc.store.save_playlist(POD, &first).unwrap();
+    all(&phone);
+    phone.listen("1", 10.0);
+    phone.listen("2", 10.0);
+    let mine = Playlist {
+        name: "Mine".into(),
+        sort: ListSort::ByHand,
+        auto_download: 5,
+        ..Default::default()
+    };
+    let id = phone.store.save_playlist(POD, &mine).unwrap();
+    phone
+        .store
+        .change_playlist(id, &[key("2"), key("1")], true)
+        .unwrap();
+    round(&[&phone, &pc]).await;
+    assert_eq!(names(&pc), ["Fresh", "In progress", "Starred", "Mine"]);
+    assert_eq!(names(&phone), names(&pc));
+    let there = all(&pc)[3].clone();
+    assert_eq!(ids(&pc, &there), ["2", "1"]);
+    // Each device downloads what it was told to.
+    assert_eq!((there.auto_download, all(&phone)[3].auto_download), (0, 5));
+    assert_eq!((pc.sync().await, phone.sync().await), (None, None));
+
+    pc.store
+        .order_playlist(there.id, &[key("1"), key("2")])
+        .unwrap();
+    pc.store.delete_playlist(all(&pc)[2].id, true).unwrap();
+    round(&[&pc, &phone]).await;
+    assert_eq!(ids(&phone, &all(&phone)[2]), ["1", "2"]);
+    assert_eq!(names(&phone), ["Fresh", "In progress", "Mine"]);
+    // "Undo", after the others have heard of it.
+    let gone = there.id - 1;
+    pc.store.delete_playlist(gone, false).unwrap();
+    round(&[&pc, &phone]).await;
+    assert_eq!(names(&phone).len(), 4);
+    // A device that joins later gets no second set.
+    let tablet = Device::new(&address);
+    round(&[&tablet]).await;
+    assert_eq!(names(&tablet), names(&pc));
+}
+
+#[tokio::test]
+async fn history_and_settings_are_shared() {
+    let (address, _dir) = service().await;
+    let (pc, phone) = (Device::new(&address), Device::new(&address));
+    pc.listen("1", 10.0);
+    pc.store.add_heard(POD, &key("1"), 5.0, 5.0, 0.0).unwrap();
+    pc.listen("1", 0.0);
+    pc.store
+        .save_setting(POD, "podcast", "a", Some(r#"{"speed": 1.2}"#))
+        .unwrap();
+    round(&[&pc, &phone]).await;
+    let history = |d: &Device| d.store.history(POD).unwrap().len();
+    assert_eq!(history(&phone), 1);
+    let settings = |d: &Device| d.store.settings(POD, "podcast").unwrap();
+    assert_eq!(settings(&phone)["a"], r#"{"speed":1.2}"#);
+    phone.store.save_setting(POD, "podcast", "a", None).unwrap();
+    phone.store.clear_history(POD).unwrap();
+    round(&[&phone, &pc]).await;
+    assert!(settings(&pc).is_empty());
+    assert_eq!(history(&pc), 0);
+    assert_eq!((pc.sync().await, phone.sync().await), (None, None));
+}
+
+#[tokio::test]
+async fn an_emptied_service_gets_the_things_again() {
+    let (address, _dir) = service().await;
+    let pc = Device::new(&address);
+    pc.store
+        .set_mark(POD, &key("1"), Mark::Starred, true)
+        .unwrap();
+    round(&[&pc]).await;
+    let (other, _dir) = service().await;
+    let moved = Device {
+        service: Client::new(&other, Token::new(TOKEN)).unwrap(),
+        ..pc
+    };
+    let phone = Device::new(&other);
+    round(&[&moved, &phone]).await;
+    assert_eq!(phone.store.marked(POD, Mark::Starred).unwrap(), [key("1")]);
+}

@@ -1,0 +1,296 @@
+//! The list of the server's settings, and what is sent for them.
+
+use std::collections::HashMap;
+
+use minuspod_core::{
+    Client, Token,
+    admin::{self, Ask, Field, FieldKind, Needs, Part, PartKind},
+};
+use serde_json::{Map, Value, json};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{body_json, method, path},
+};
+
+fn parts() -> impl Iterator<Item = &'static Part> {
+    let tabs = admin::areas().iter().flat_map(|a| &a.tabs);
+    tabs.flat_map(|t| &t.parts)
+}
+
+#[test]
+fn every_form_can_be_read_and_saved() {
+    for p in parts().filter(|p| p.kind == PartKind::Form) {
+        assert!(!p.read.is_empty() && !p.write.is_empty(), "{}", p.title);
+        assert!(!p.fields.is_empty(), "{}", p.title);
+    }
+}
+
+#[test]
+fn a_nested_map_is_sent_whole_and_the_rest_only_if_changed() {
+    let p = parts().find(|p| p.fields.iter().filter(|f| f.key.contains('.')).count() > 1);
+    let p = p.unwrap();
+    let nested: Vec<_> = p.fields.iter().filter(|f| f.key.contains('.')).collect();
+    let (map, first) = nested[0].key.split_once('.').unwrap();
+    let second = nested
+        .iter()
+        .skip(1)
+        .find_map(|f| f.key.strip_prefix(&format!("{map}.")));
+    let second = second.unwrap();
+    let place = if nested[0].read.is_empty() {
+        &nested[0].key
+    } else {
+        &nested[0].read
+    };
+    let root = place.strip_suffix(&format!(".{first}")).unwrap();
+    let mut answer = json!({ first: "a", second: "b" });
+    for key in root.rsplit('.') {
+        answer = json!({ key: answer });
+    }
+    let changed = HashMap::from([(nested[0].key.clone(), json!("new"))]);
+    let body = p.changes(&answer, &changed);
+    assert_eq!(body[map][first], "new");
+    assert_eq!(body[map][second], "b");
+}
+
+#[test]
+fn typed_values_are_checked_before_they_are_sent() {
+    let mut numbers = parts().flat_map(|p| &p.fields);
+    let whole = numbers
+        .find(|f| f.kind == FieldKind::Whole && f.max.is_some() && f.blank != "null")
+        .unwrap();
+    let most = whole.max.unwrap();
+    assert_eq!(whole.read(&format!(" {most} ")), Ok(json!(most as i64)));
+    assert!(whole.read(&format!("{}", most + 1.0)).is_err());
+    assert!(whole.read("many").is_err());
+    assert!(whole.read("").is_err());
+}
+
+#[test]
+fn a_value_cannot_change_the_address() {
+    let mut values = Map::new();
+    values.insert("id".into(), json!("../settings"));
+    let ask = Ask::new("DELETE patterns/{id}", &HashMap::new(), &values);
+    assert_eq!(ask.path, ["patterns", "../settings"]);
+}
+
+#[test]
+fn secrets_are_not_shown_and_not_printed() {
+    let mut fields = parts().flat_map(|p| &p.fields);
+    let secret = fields.find(|f| f.kind == FieldKind::Secret).unwrap();
+    assert_eq!(secret.show(Some(&json!("sk-1"))), "");
+    let mut ask = Ask::new("PUT settings", &HashMap::new(), &Map::new());
+    ask.body = json!({ "key": "sk-1" });
+    assert!(!format!("{ask:?}").contains("sk-1"));
+}
+
+#[tokio::test]
+async fn an_action_sends_its_body_and_understands_any_answer() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/things/a%2Fb"))
+        .and(body_json(json!({ "on": true })))
+        .respond_with(ResponseTemplate::new(200).set_body_string("fine"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = Client::new(&server.uri(), Token::new("mp_test")).unwrap();
+    let mut values = Map::new();
+    values.insert("id".into(), json!("a/b"));
+    let mut ask = Ask::new("POST things/{id}", &HashMap::new(), &values);
+    ask.body = json!({ "on": true });
+    assert_eq!(client.ask(&ask).await.unwrap(), "fine");
+}
+
+/// Another value that is allowed.
+fn other(f: &Field, now: &Value) -> Option<Value> {
+    match f.kind {
+        FieldKind::Switch => Some(json!(!now.as_bool().unwrap_or_default())),
+        FieldKind::Choice => {
+            let mut all = f.options.iter().map(|o| &o.0);
+            all.find(|v| *v != now && !v.is_null() && **v != "")
+                .cloned()
+        }
+        FieldKind::Whole | FieldKind::Number => {
+            let n = now.as_f64()?;
+            let step = if f.kind == FieldKind::Whole {
+                1.0
+            } else {
+                0.01
+            };
+            let up = n + step;
+            let new = if f.max.is_some_and(|m| up > m) {
+                n - step
+            } else {
+                up
+            };
+            f.read(&format!("{new:.2}")).ok()
+        }
+        _ => None,
+    }
+}
+
+fn same(a: &Value, b: &Value) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(a), Some(b)) => (a - b).abs() < 1e-6,
+        _ => a == b,
+    }
+}
+
+/// Waits when the server asks for it, if that is soon over.
+async fn patient(client: &Client, ask: &Ask) -> minuspod_core::Result<Value> {
+    loop {
+        match client.ask(ask).await {
+            Err(minuspod_core::Error::RateLimited { retry_after_secs })
+                if retry_after_secs.unwrap_or(60) <= 60 =>
+            {
+                let wait = retry_after_secs.unwrap_or(60) + 1;
+                tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Changes every setting, reads it again and puts it back. Needs a MinusPod with test data:
+/// SUBCAST_LIVE, SUBCAST_LIVE_TOKEN and SUBCAST_LIVE_SHOW.
+#[tokio::test]
+#[ignore = "needs a test server on this PC"]
+async fn every_setting_arrives_on_a_real_server() {
+    let url = std::env::var("SUBCAST_LIVE").unwrap();
+    assert!(url.starts_with("http://127.0.0.1:"), "only a test server");
+    let token = std::env::var("SUBCAST_LIVE_TOKEN").unwrap();
+    let client = Client::new(&url, Token::new(&token)).unwrap();
+    let mut values = Map::new();
+    values.insert(
+        "slug".into(),
+        std::env::var("SUBCAST_LIVE_SHOW").unwrap().into(),
+    );
+    let none = HashMap::new();
+    let (mut good, mut bad) = (0, Vec::new());
+    for area in admin::areas().iter().filter(|a| a.needs != Needs::Episode) {
+        for p in area.tabs.iter().flat_map(|t| &t.parts) {
+            if p.kind != PartKind::Form {
+                continue;
+            }
+            let read = Ask::new(&p.read, &p.query, &values);
+            for f in &p.fields {
+                let name = format!("{} / {} / {}", area.id, p.title, f.key);
+                let before = match patient(&client, &read).await {
+                    Ok(answer) => answer,
+                    Err(e) => {
+                        bad.push(format!("{name}: read: {e}"));
+                        break;
+                    }
+                };
+                let old = f.value(&before).cloned().unwrap_or(Value::Null);
+                let Some(new) = other(f, if old.is_null() { &f.default } else { &old }) else {
+                    continue;
+                };
+                let mut ask = Ask::new(&p.write, &none, &values);
+                ask.body = p.changes(&before, &HashMap::from([(f.key.clone(), new.clone())]));
+                if let Err(e) = patient(&client, &ask).await {
+                    // Some only go together with others, which the server explains.
+                    println!("refused: {name} = {new}: {e}");
+                    continue;
+                }
+                let after = patient(&client, &read).await.unwrap();
+                let got = f.value(&after).cloned().unwrap_or(Value::Null);
+                // The server never keeps originals longer than the finished audio.
+                if same(&got, &new) || f.key == "originalRetentionDays" {
+                    good += 1;
+                } else {
+                    bad.push(format!("{name} = {new}: now {got}"));
+                }
+                if old.is_null() && f.blank != "null" && !f.key.contains('.') {
+                    // Never set before, which cannot be said again.
+                    continue;
+                }
+                let back = HashMap::from([(f.key.clone(), old.clone())]);
+                ask.body = p.changes(&after, &back);
+                match patient(&client, &ask).await {
+                    // A test server without Whisper only has this as its default.
+                    Err(e) if f.key == "whisperBackend" => println!("not put back: {name}: {e}"),
+                    Err(e) => bad.push(format!("{name} back to {old}: {e}")),
+                    Ok(_) => {}
+                }
+            }
+        }
+    }
+    println!("{good} settings arrived");
+    assert!(
+        bad.is_empty(),
+        "{} problems:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}
+
+/// Presses every button that asks nothing. What it does is up to the server, but it has to know the
+/// address and accept the request. Buttons that would reach other services are left alone.
+#[tokio::test]
+#[ignore = "needs a test server on this PC"]
+async fn every_button_is_understood_by_a_real_server() {
+    let url = std::env::var("SUBCAST_LIVE").unwrap();
+    assert!(url.starts_with("http://127.0.0.1:"), "only a test server");
+    let token = std::env::var("SUBCAST_LIVE_TOKEN").unwrap();
+    let client = Client::new(&url, Token::new(&token)).unwrap();
+    let mut values = Map::new();
+    let show = std::env::var("SUBCAST_LIVE_SHOW").unwrap();
+    values.insert("slug".into(), show.into());
+    values.insert("episode_id".into(), "000000000001".into());
+    let outside = [
+        "adsieve",
+        "test",
+        "yt-dlp",
+        "ytdlp",
+        "pricing",
+        "prices",
+        "gpodder",
+        "audiobookshelf",
+        "models",
+        "sponsorblock",
+        "refresh",
+        "podping",
+        "update",
+        "webhook",
+        "artwork",
+    ];
+    let mut bad = Vec::new();
+    for p in parts().filter(|p| p.kind != PartKind::Table) {
+        for a in &p.actions {
+            let call = format!("{} {}", a.call, a.label).to_lowercase();
+            let asks = !a.fields.is_empty() || a.file.is_some();
+            if asks || outside.iter().any(|o| call.contains(o)) {
+                println!("left alone: {}", a.call);
+                continue;
+            }
+            let ask = a.ask(&values, &Map::new());
+            match client.ask(&ask).await {
+                Ok(_) => println!("ok: {}", a.call),
+                Err(e) => bad.push(format!("{} ({}): {e}", a.call, a.label)),
+            }
+        }
+    }
+    println!("{}", bad.join("\n"));
+    let wrong = ["405", "415", "JSON", "Unsupported"];
+    let wrong: Vec<_> = bad
+        .iter()
+        .filter(|b| wrong.iter().any(|w| b.contains(w)))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn short_answers_name_what_they_show() {
+    for p in parts() {
+        for f in p.tiles.iter().chain(&p.lines) {
+            assert!(!f.label.is_empty() && !f.key.is_empty(), "{}", p.title);
+            for n in &f.notes {
+                assert_eq!(n.key.is_empty(), !n.text.contains("{}"), "{}", n.text);
+            }
+        }
+        assert!(p.tiles.len() <= 4, "{}", p.title);
+        assert!(["", "server", "backups"].contains(&p.state.as_str()));
+        assert!(!p.is_short() || p.kind == PartKind::Facts);
+    }
+}

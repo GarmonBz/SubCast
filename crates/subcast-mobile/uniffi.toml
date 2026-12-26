@@ -1,0 +1,4 @@
+[bindings.kotlin]
+package_name = "app.subcast.core"
+cdylib_name = "subcast_mobile"
+android = true

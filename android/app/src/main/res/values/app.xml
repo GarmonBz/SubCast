@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SubCast</string>
+    <string name="widget_player">What is playing, with its buttons. Make it larger to see Up next.</string>
+    <string name="widget_up_next">What is playing and what comes next.</string>
+    <color name="background">#15181D</color>
+    <style name="Theme.SubCast" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/background</item>
+    </style>
+</resources>

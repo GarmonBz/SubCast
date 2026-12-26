@@ -1,0 +1,56 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod actions;
+mod app;
+mod artwork;
+mod audio;
+mod boost;
+mod check;
+mod config;
+mod extras;
+mod format;
+mod html;
+mod lists;
+mod pages;
+mod playback;
+mod player;
+mod pointer;
+mod review;
+mod server;
+mod server_view;
+mod status_view;
+mod stretch;
+mod sync;
+mod theme;
+mod timeline;
+mod trim;
+mod view;
+mod wave;
+
+use app::App;
+
+const ICON: &[u8] = include_bytes!("../../../assets/windows/icon-256.png");
+
+fn main() -> iced::Result {
+    if std::env::args().any(|a| a == "--check") {
+        check::run();
+        return Ok(());
+    }
+    let prefs = config::load_prefs(&config::data_dir());
+    iced::application(App::start, App::update, view::root)
+        .title("SubCast")
+        .theme(theme::theme)
+        .subscription(App::subscription)
+        .default_font(theme::FONT)
+        .window(iced::window::Settings {
+            size: prefs.window.into(),
+            maximized: prefs.maximized,
+            position: iced::window::Position::Centered,
+            min_size: Some(iced::Size::new(960.0, 600.0)),
+            icon: iced::window::icon::from_file_data(ICON, None).ok(),
+            // The app saves the position first, then exits.
+            exit_on_close_request: false,
+            ..Default::default()
+        })
+        .run()
+}

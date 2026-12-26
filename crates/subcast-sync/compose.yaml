@@ -1,0 +1,14 @@
+services:
+  subcast-sync:
+    build:
+      context: ../..
+      dockerfile: crates/subcast-sync/Dockerfile
+    container_name: subcast-sync
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    volumes:
+      - subcast-sync:/data
+
+volumes:
+  subcast-sync:

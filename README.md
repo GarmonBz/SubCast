@@ -1,0 +1,155 @@
+# SubCast
+
+A Windows and Android podcast client for a [MinusPod](https://github.com/ttlequals0/MinusPod) server.
+
+- `crates/minuspod-core`: API client, download store and delete logic. No UI code.
+- `crates/subcast-desktop`: the iced app.
+- `crates/subcast-mobile`: `minuspod-core` for Kotlin, through UniFFI.
+- `android`: the Android app, in Kotlin with Compose and Media3.
+- `crates/subcast-sync`: optional service that syncs progress between devices, for Docker. Its
+  [README](crates/subcast-sync/README.md) says how to run it.
+- `crates/listening-protocol`: what the app and the service say to each other
+  ([description](docs/listening-sync.md)).
+- `install-sync.cmd`: builds and starts that service on Windows with Docker Desktop, then shows its token.
+
+Version 0.1.0 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
+
+    cargo run
+    cargo test
+    cargo run -- --check   # read-only report on how the saved server answers
+
+If linking fails with LNK1104, the folder path is too long for Windows. Build somewhere shorter with
+`cargo run --target-dir C:\some\short\path`.
+
+## Android
+
+Needs JDK 21, the Android SDK with NDK 30.0.16248370, Gradle 9.9.4 and
+`rustup target add aarch64-linux-android x86_64-linux-android`. Gradle builds the Rust part and its Kotlin
+bindings itself.
+
+    cd android
+    gradle :app:assembleRelease :app:testDebugUnitTest
+
+On Windows the path has to be short here too; `CARGO_TARGET_DIR` moves Rust's part of it. The release build is
+signed with the debug key of the PC that builds it, which is fine for testing and not for publishing.
+
+The token is encrypted with a key from the Android key store. Certificates that the user has installed on the
+phone are trusted, and plain http works, because servers at home often have nothing else.
+
+Each podcast has its own settings (`Shows.kt`): notifications, adding new episodes to Up next, automatic
+downloads, speed and effects, seconds to skip at the start and end, and archiving. WorkManager looks for
+new episodes about once an hour, also while the app is closed (`News.kt`). An episode counts as new when the
+server has it without ads. The playback settings follow the listener to other phones through the sync
+service. Notifications, automatic downloads and adding to Up next are chosen on each phone.
+
+Podcasts can be put into folders (`Folders.kt`) and shown as tiles in three sizes, a list or a list with
+details, with a dot or the number of unplayed episodes. The buttons on the player can be rearranged; the rest
+are behind More (`Actions.kt`).
+
+Outside its own screens:
+
+- Podcast, episode and player share one layout: a round play button with named icons, and no row that scrolls
+  sideways. Notes, chapters, transcript and bookmarks are in a panel that is pulled up from below the player.
+- Download works for episodes that still have ads (`Expected.kt`): the server removes them first, then the
+  phone downloads by itself. While the app is closed, WorkManager looks again after 5 minutes, then with
+  growing breaks. The podcast screen can fetch the newest 1, 3, 5 or 10 at once.
+- Widgets (`Widgets.kt`): one receiver draws the player for whatever size the widget has, from a cover with a
+  button up to the player with Up next below.
+- Android Auto and voice (`Browse.kt`): the player service is also a media library. Only the car, Google's
+  assistant and trusted controllers may look into it, and they choose by id, never by address. Android Auto
+  hides apps that are not from Play Store until "Unknown sources" is on in its developer settings.
+- Chromecast (`Casting.kt`, `Relay.kt`): a Chromecast cannot sign in to the server, so the phone hands it the
+  audio and the cover over the Wi-Fi, each at a random address. The token stays on the phone.
+  Trim silence and volume boost do not work there. Not tried with a real Chromecast yet.
+
+## Windows
+
+The MinusPod password is used once, to create an API token named after this PC, and is not saved. The
+token is kept in Windows Credential Manager and can be revoked in MinusPod under Settings, Security. Everything else is in `%LOCALAPPDATA%\SubCast`;
+set `SUBCAST_DATA_DIR` to use another folder.
+
+The app was first called MinusPlay. Its folder and token are taken over at the first start; close the
+old version before that.
+
+Progress is saved on this PC first and synced when a server is there: the one set on the Sync page, or
+else MinusPod itself if it can. Changes go out after a few seconds, others' changes come in every minute.
+
+Episodes play from the file on this PC if there is one, and are streamed from the server otherwise. Both
+share one position. Stars, bookmarks, playlists and history are synced too if the sync service runs. The
+archive and the downloads stay on this PC.
+
+Folders and the settings of single podcasts exist only in the Android app.
+
+The star beside an episode keeps it on the Starred page until the star is taken away.
+
+Deleting asks nothing: the plain trash can deletes from this PC, the one with a server on it from the
+server. Removing a whole podcast can be undone for 8 seconds, and only then is the server told.
+
+## Cut review
+
+Both apps list what the server took for ads (`crates/minuspod-core/src/review.rs`): what it held back because it
+was not sure, what it cut and what it left in. A passage is played from the original audio, which the server
+keeps only for some time. A decision is noted on the server at once. The audio changes when the noted
+decisions are applied, which cuts those episodes again. Servers without these calls answer 404, and the
+page says so. Only tried with a stand-in for the server so far.
+
+## Telling the server what to do
+
+- **Mark a missed ad:** in the menu of the episode that is playing. The app finds the place in the original audio. Set both ends, name the sponsor, then cut it now or only mark it. The server needs a transcript of the original for this.
+- **Redo the cuts:** in an episode's menu. Cut again, look for ads again, start over, or start over without what the server learned.
+- **Check for new episodes:** on a podcast, on New releases, and in the podcast menus.
+- **Queue order:** the arrows on the page with the server's jobs put a waiting episode first or last.
+
+## Server settings in the Windows app
+
+Settings has a second tab, "Your MinusPod server": 18 areas with everything the API offers to an app, and a search
+over all of them. The menu of a podcast has "Server settings", the menu of an episode "Server tools".
+
+Pages with numbers show the useful ones first (`tiles`, `lines`, `state` and `chart` in `server.json`, drawn by
+`status_view.rs`). The whole answer of the server is below them under "Technical details".
+
+- The pages are not written by hand. `crates/minuspod-core/src/server.json` lists areas, tabs, fields and
+  actions with the calls behind them, `admin.rs` turns them into requests, and `server.rs` and `server_view.rs`
+  in the Windows app draw them. A new setting of MinusPod is an entry in that file.
+- Saving sends only what was changed. Actions that lose something wait 8 seconds for "Undo".
+- MinusPod keeps some things for its own web page and refuses them to a token: the password, API tokens, the
+  encryption key, the base URL, backups of settings to restore, and Culvert. The app says so and opens that page.
+- `every_setting_arrives_on_a_real_server` in `crates/minuspod-core/tests/admin.rs` changes every switch,
+  choice and number on a MinusPod with test data, reads it again and puts it back. It only accepts 127.0.0.1.
+
+## Playlists, search and statistics
+
+Both apps do this the same way; the code is `crates/minuspod-core/src/library.rs`.
+
+- Smart playlists and the search over all podcasts use an index of every episode in `library.db`. It is
+  read again every 30 minutes, or 5 while playlists are open, and only for podcasts that changed.
+- The search shows what the index knows at once. The server's own search, which also looks in the
+  transcripts, and its podcast search follow when the typing pauses.
+- With the sync service, statistics are added up over all devices. MinusPod itself has no place for
+  them. Time spent on own files counts only on the device that has them.
+- The sleep timer (the moon by the player) stops after some minutes, or at the end of the chapter or of one or
+  more episodes. The minutes only count while something plays, and the sound fades over the last ten
+  seconds. Android also has a time of day and several chapters.
+- Trim silence, next to the speed and in the settings, shortens long pauses. The PC does it in
+  `crates/subcast-desktop/src/trim.rs`, Android with the player's own silence skipping, so the two do
+  not cut exactly the same. The time saved has its own line in the statistics.
+- Volume boost, below Trim silence, makes quiet voices up to 11 decibels louder and loud ones hardly at
+  all. `boost.rs` and `Boost.kt` do the same sums, so change both.
+- Settings, Appearance has the theme and the accent color: blue, green, red or purple. Each device
+  keeps its own choice. With purple, cuts are blue instead of violet.
+- Statistics start with the first version that has them. The time saved by removed ads is estimated:
+  each episode's cut ads count as if they were spread evenly over it.
+- Own files are copied into the app. The server and the sync service never hear of them.
+
+Where things come from:
+
+- Adding a podcast in Discover subscribes the MinusPod server to its feed.
+- Discover's charts, categories and covers come straight from Apple's public podcast directory. Only the
+  chosen category and podcast numbers are sent there, never the server's address or token. The search
+  box asks the MinusPod server.
+- Author, categories, people and similar tags come from the feed the server makes for podcast apps
+  (`/{slug}`), because the API leaves them out for subscribed podcasts. Notes, chapters and transcripts
+  come from the API. Details of opened and downloaded episodes are kept in `library.db` for use offline.
+
+The icon is `assets/icon.png`. `assets/windows` is built into the app. `assets/android/res` is where the
+Android app's adaptive and themed icons come from.

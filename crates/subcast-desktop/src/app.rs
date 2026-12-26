@@ -1,0 +1,1814 @@
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use iced::{Point, Size, Subscription, Task, futures::SinkExt, task, widget::image};
+use minuspod_core::{
+    Admission, Bookmark, Checked, Client, DeleteReport, Details, Directory, Download, Episode,
+    EpisodeInfo, EpisodeKey, EpisodePage, EpisodeQuery, Error, FILES, Feed, Heard, ImportReport,
+    JobState, Listened, Mark, Playlist, ProcessingStatus, Redo, Show, ShowDetails, Sort, Stats,
+    Store, Token, download_path,
+};
+use tokio::sync::Semaphore;
+
+use crate::{
+    actions::{Each, From, Leaving},
+    artwork::{self, Cover},
+    audio::Audio,
+    config::{self, Layout, Prefs},
+    extras::{Index, More, Search, more},
+    lists::Place,
+    playback::{Control, Controls, Now, Sleep},
+    review::{Review, ReviewEvent},
+    server::{Server, ServerEvent},
+    sync::{Sync, SyncEvent},
+};
+
+pub const PAGE_SIZE: u32 = 50;
+/// How far back New Releases looks in each podcast. The server allows up to 20.
+pub const RELEASES_PER_FEED: u32 = 10;
+/// The country whose charts Discover shows.
+const COUNTRY: &str = "us";
+/// How long typing must pause before the episode search runs.
+const TYPING: Duration = Duration::from_millis(300);
+/// The names of the search boxes.
+pub const ALL: &str = "search-all";
+pub const IN_PODCAST: &str = "search-podcast";
+pub const DISCOVER: &str = "search-discover";
+
+/// Lets typing go on in a box.
+pub fn focus(name: &'static str) -> Task<Message> {
+    iced::widget::operation::focus(name)
+}
+
+type Loaded<T> = Result<T, Error>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Page {
+    Podcasts,
+    Podcast(String),
+    Episode(EpisodeKey),
+    NewReleases,
+    UpNext,
+    InProgress,
+    Discover,
+    Downloads,
+    Processing,
+    /// Looking over what the server took for ads.
+    Review,
+    /// Marking an ad that the server missed.
+    Missed,
+    Sync,
+    /// What is playing, with its chapters, bookmarks and queue.
+    Playing,
+    /// The transcript of what is playing, following along.
+    Narration,
+    /// Starred episodes and bookmarks.
+    Saved,
+    /// Everything that matches the search box.
+    Search,
+    Playlists,
+    Playlist(i64),
+    History,
+    Stats,
+    /// The listener's own audio files.
+    Files,
+    Settings,
+    /// An area of what the MinusPod server can do, and a tab in it.
+    Server(usize, usize),
+    /// Where the server's address and token are entered.
+    Connection,
+}
+
+/// The list beside the cover on the playing page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Side {
+    #[default]
+    Chapters,
+    Queue,
+    Bookmarks,
+    Notes,
+}
+
+/// Something small that opens over the page, near where the mouse was pressed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Popup {
+    Episode(EpisodeKey),
+    Podcast(String),
+    /// The playlists these episodes can be put in.
+    AddTo(Vec<EpisodeKey>),
+    /// The ways to go over an episode again.
+    Redo(EpisodeKey),
+    /// The episode menu of the player bar.
+    Player,
+    Speed,
+    Sleep,
+    Chapters,
+    Queue,
+}
+
+#[derive(Debug, Default)]
+pub struct ConnectForm {
+    pub address: String,
+    /// Traded for a token as soon as the server accepts it, and never saved.
+    pub password: String,
+    pub token: String,
+    /// The server that gave the token. No other gets to see it unasked.
+    pub token_for: String,
+    /// Whether the token is typed in, in place of the password.
+    pub by_token: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+impl ConnectForm {
+    /// Keeps the token of a client that works, or that has just signed in.
+    fn keep(&mut self, client: &Client) {
+        let token = client.token().map(|t| t.expose().to_owned());
+        self.token = token.unwrap_or_default();
+        self.token_for = client.address().to_owned();
+        self.password.clear();
+    }
+}
+
+pub struct Active {
+    pub title: String,
+    pub got: u64,
+    pub total: Option<u64>,
+    /// Dropping it stops the download, which also removes the unfinished file.
+    _task: task::Handle,
+}
+
+pub struct Notice {
+    pub text: String,
+    pub problem: bool,
+    /// Offers to take back a podcast that is about to be removed.
+    pub undo: bool,
+}
+
+impl Notice {
+    pub fn done(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            problem: false,
+            undo: false,
+        }
+    }
+
+    pub fn problem(text: impl ToString) -> Self {
+        Self {
+            text: text.to_string(),
+            problem: true,
+            undo: false,
+        }
+    }
+}
+
+/// Everything that belongs to one connected server.
+pub struct Session {
+    pub client: Client,
+    /// Whether the latest status poll was answered.
+    pub online: bool,
+    /// The server turned the token down.
+    pub refused: bool,
+    pub page: Page,
+    pub feeds: Vec<Feed>,
+    /// Whether the list of podcasts has come in since the start.
+    pub feeds_known: bool,
+    pub artwork: HashMap<Cover, image::Handle>,
+    /// Covers already asked for, so each is fetched once.
+    covers_asked: HashSet<Cover>,
+    cover_turns: Arc<Semaphore>,
+    pub episodes: Vec<Episode>,
+    pub episode_total: u64,
+    /// The server asked for no status requests before this.
+    pub quiet_until: Option<Instant>,
+    /// The last list of new releases, which takes a big server long to make.
+    pub released: Vec<Episode>,
+    pub releases_asked: bool,
+    /// Where the back button of an episode leads.
+    pub back: Page,
+    /// The server is looking for new episodes.
+    pub checking: bool,
+    pub shows: HashMap<String, ShowDetails>,
+    pub details: HashMap<EpisodeKey, Details>,
+    /// Whether the long parts of a page are unfolded.
+    pub show_about: bool,
+    pub show_transcript: bool,
+    /// How the episodes of the open podcast are listed.
+    pub sort: Sort,
+    pub filter: String,
+    /// How many new releases are on screen. The others are already here.
+    pub shown: usize,
+    pub loading: bool,
+    pub status: ProcessingStatus,
+    pub paused: bool,
+    pub downloads: Vec<Download>,
+    pub active: HashMap<EpisodeKey, Active>,
+    pub listened: HashMap<EpisodeKey, Listened>,
+    /// Started but not finished, last played first.
+    pub unfinished: Vec<EpisodeKey>,
+    pub up_next: Vec<EpisodeKey>,
+    pub known: HashMap<EpisodeKey, EpisodeInfo>,
+    pub now: Option<Now>,
+    pub side: Side,
+    /// The passage the listener scrolled to in the narration. None follows the sound.
+    pub reading: Option<usize>,
+    pub popup: Option<(Popup, Point)>,
+    pub selected: BTreeSet<EpisodeKey>,
+    /// Podcasts with a tick.
+    pub picked: BTreeSet<String>,
+    /// Episodes that are being deleted right now.
+    pub deleting: HashSet<EpisodeKey>,
+    /// Podcasts that go as soon as the time to take it back is over.
+    pub leaving: Option<Leaving>,
+    pub importing: bool,
+    pub starred: Vec<EpisodeKey>,
+    pub archived: HashSet<EpisodeKey>,
+    pub bookmarks: Vec<Bookmark>,
+    directory: Option<Directory>,
+    pub genre: Option<u32>,
+    /// Charts already fetched, so that switching back and forth asks Apple only once.
+    pub charts: HashMap<Option<u32>, Vec<Show>>,
+    pub chart_error: Option<String>,
+    pub query: String,
+    pub searching: bool,
+    pub results: Option<Vec<Show>>,
+    /// Feed addresses the server is adding right now.
+    pub adding: HashSet<String>,
+    pub sync: Sync,
+    pub review: Review,
+    pub server: Server,
+    pub search: Search,
+    pub index: Index,
+    /// With how many episodes each lists.
+    pub playlists: Vec<(Playlist, u64)>,
+    /// The playlist being edited.
+    pub draft: Option<Playlist>,
+    /// A deleted playlist that can still be brought back.
+    pub dropped: Option<i64>,
+    pub history: Vec<Heard>,
+    pub stats: Stats,
+    pub hide_archived: bool,
+    /// The list that the player goes on with, if the settings say so.
+    pub playing_from: Vec<EpisodeKey>,
+}
+
+impl Session {
+    fn new(client: Client) -> Self {
+        Self {
+            client,
+            online: true,
+            refused: false,
+            page: Page::Podcasts,
+            feeds: Vec::new(),
+            feeds_known: false,
+            artwork: HashMap::new(),
+            covers_asked: HashSet::new(),
+            cover_turns: Arc::new(Semaphore::new(artwork::AT_ONCE)),
+            episodes: Vec::new(),
+            episode_total: 0,
+            quiet_until: None,
+            released: Vec::new(),
+            releases_asked: false,
+            back: Page::Podcasts,
+            checking: false,
+            shows: HashMap::new(),
+            details: HashMap::new(),
+            show_about: false,
+            show_transcript: false,
+            sort: Sort::default(),
+            filter: String::new(),
+            shown: 0,
+            loading: false,
+            status: ProcessingStatus::default(),
+            paused: false,
+            downloads: Vec::new(),
+            active: HashMap::new(),
+            listened: HashMap::new(),
+            unfinished: Vec::new(),
+            up_next: Vec::new(),
+            known: HashMap::new(),
+            now: None,
+            side: Side::default(),
+            reading: None,
+            popup: None,
+            selected: BTreeSet::new(),
+            picked: BTreeSet::new(),
+            deleting: HashSet::new(),
+            leaving: None,
+            importing: false,
+            starred: Vec::new(),
+            archived: HashSet::new(),
+            bookmarks: Vec::new(),
+            // Without it, Discover says that the directory is not available.
+            directory: Directory::new().ok(),
+            genre: None,
+            charts: HashMap::new(),
+            chart_error: None,
+            query: String::new(),
+            searching: false,
+            results: None,
+            adding: HashSet::new(),
+            sync: Sync::default(),
+            review: Review::default(),
+            server: Server::default(),
+            search: Search::default(),
+            index: Index::default(),
+            playlists: Vec::new(),
+            draft: None,
+            dropped: None,
+            history: Vec::new(),
+            stats: Stats::default(),
+            hide_archived: false,
+            playing_from: Vec::new(),
+        }
+    }
+}
+
+impl Session {
+    /// What the open podcast page should list.
+    fn episode_query(&self) -> Option<EpisodeQuery> {
+        let Page::Podcast(slug) = &self.page else {
+            return None;
+        };
+        Some(EpisodeQuery {
+            slug: slug.clone(),
+            sort: self.sort,
+            search: self.filter.clone(),
+        })
+    }
+
+    /// The server allows 1000 status requests an hour from one address, which other PCs at
+    /// home may share.
+    fn poll_every(&self) -> Duration {
+        let busy = !self.status.jobs.is_empty() || self.status.queue_length > 0;
+        let watching = busy && self.page == Page::Processing;
+        Duration::from_secs(match (watching, busy) {
+            (true, _) => 5,
+            (_, true) => 10,
+            _ => 30,
+        })
+    }
+
+    /// The length after cutting, or else the one the publisher gives.
+    pub fn length_of(&self, key: &EpisodeKey, e: &Episode) -> Option<f64> {
+        let fed = || {
+            self.shows
+                .get(&key.slug)?
+                .episodes
+                .get(&key.episode_id)?
+                .duration
+        };
+        e.duration().or_else(fed)
+    }
+
+    /// Everything known about an episode, or about the show if the episode id is empty.
+    pub fn details_of(&self, key: &EpisodeKey) -> Option<Details> {
+        let show = self.shows.get(&key.slug);
+        let fed = show.and_then(|s| match key.episode_id.as_str() {
+            "" => Some(&s.show),
+            id => s.episodes.get(id),
+        });
+        match (fed, self.details.get(key)) {
+            // What was just fetched for a show is newer than what was saved.
+            (Some(fed), Some(d)) if key.episode_id.is_empty() => Some(fed.clone().or(d)),
+            (Some(fed), Some(d)) => Some(d.clone().or(fed)),
+            (fed, d) => fed.or(d).cloned(),
+        }
+    }
+
+    pub fn visible_episodes(&self) -> &[Episode] {
+        let shown = match self.page {
+            Page::NewReleases | Page::Playlist(_) => self.shown.min(self.episodes.len()),
+            _ => self.episodes.len(),
+        };
+        &self.episodes[..shown]
+    }
+
+    /// The feeds the server already follows, in a form that `feed_id` can be compared with.
+    pub fn followed(&self) -> HashSet<String> {
+        self.feeds.iter().map(|f| feed_id(&f.source_url)).collect()
+    }
+}
+
+/// How this PC's token is called in MinusPod's settings.
+fn device_name() -> String {
+    match std::env::var("COMPUTERNAME") {
+        Ok(pc) => format!("SubCast on {pc}"),
+        Err(_) => "SubCast".into(),
+    }
+}
+
+/// The same feed is often written with http or https, or with a slash at the end.
+pub fn feed_id(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/');
+    let bare = url.split_once("://").map_or(url, |(_, rest)| rest);
+    bare.to_lowercase()
+}
+
+pub fn show_covers(shows: &[Show]) -> Vec<Cover> {
+    let urls = shows.iter().map(|s| &s.artwork_url);
+    urls.filter(|u| !u.is_empty())
+        .map(|u| Cover::Show(u.clone()))
+        .collect()
+}
+
+pub struct App {
+    pub form: ConnectForm,
+    pub session: Option<Session>,
+    /// Whether the connection form is open while there is no server.
+    pub setup: bool,
+    /// Where the mouse was last pressed.
+    pub pointer: Point,
+    pub prefs: Prefs,
+    pub sleep: Option<Sleep>,
+    /// The volume from before it was muted.
+    loud: f32,
+    pub notice: Option<Notice>,
+    pub(crate) dir: PathBuf,
+    pub(crate) store: Option<Arc<Store>>,
+    pub(crate) audio: Audio,
+    /// Plays passages on the review page. None until the first one.
+    pub(crate) passages: Option<Audio>,
+    /// The Windows media keys and overlay. None until the window exists.
+    pub(crate) controls: Option<Controls>,
+    /// Goes up with every connect or disconnect, so late answers from an old session are dropped.
+    pub(crate) generation: u64,
+    /// Whether Windows is set to light colours.
+    pub(crate) system_light: bool,
+    /// Numbers the removals of podcasts, so a late timer cannot end a newer one.
+    pub(crate) removals: u64,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    /// Opens or closes the connection form while there is no server.
+    Setup(bool),
+    Pointer(Point),
+    Monitor(iced::window::Id, Option<Size>),
+    Resized(iced::window::Id, Size),
+    /// The size of the window, unless it is maximized.
+    Sized(Option<Size>),
+    Key(iced::keyboard::Key),
+    Address(String),
+    Password(String),
+    Token(String),
+    /// Chooses between the password and a token.
+    ByToken(bool),
+    Connect,
+    Connected(Client, Loaded<Vec<Feed>>),
+    /// The server did not let us in.
+    NotSignedIn(Error),
+    Disconnect,
+    DismissNotice,
+    /// The message with this text was shown long enough.
+    NoticeRead(String),
+    /// The window exists. Carries its native handle.
+    Window(u64),
+    Close,
+    In(u64, Event),
+    Ui(Event),
+}
+
+/// Things that only make sense while connected.
+#[derive(Debug, Clone)]
+pub enum Event {
+    Open(Page),
+    Feeds(Loaded<Vec<Feed>>),
+    Artwork(Cover, Loaded<Option<image::Handle>>),
+    MoreEpisodes,
+    Episodes {
+        query: EpisodeQuery,
+        offset: u64,
+        result: Loaded<EpisodePage>,
+    },
+    ShowDetails(String, Loaded<ShowDetails>),
+    EpisodeDetails(EpisodeKey, Loaded<(Episode, Details)>),
+    ToggleAbout,
+    ToggleTranscript,
+    OpenLink(String),
+    PlayFrom(EpisodeKey, f64),
+    Released(Loaded<Vec<Episode>>),
+    Filter(String),
+    ClearFilter,
+    /// Typing paused with this in the search box.
+    Filtered(String),
+    SortBy(Sort),
+    Poll,
+    Status(Loaded<ProcessingStatus>),
+    Paused(Loaded<Admission>),
+    SetPaused(bool),
+    Process(EpisodeKey),
+    Cancel(EpisodeKey),
+    Done(Loaded<String>),
+    Download(EpisodeKey),
+    Progress(EpisodeKey, u64, Option<u64>),
+    Downloaded(Download, Loaded<u64>),
+    StopDownload(EpisodeKey),
+    Select(EpisodeKey, bool),
+    SelectAll(bool),
+    /// Does something with every selected episode.
+    Selected(Each),
+    Delete(Vec<EpisodeKey>, From),
+    Deleted(Vec<EpisodeKey>, From, DeleteReport),
+    Pick(String, bool),
+    PickAll(bool),
+    Redo(EpisodeKey, Redo),
+    /// Puts a waiting episode first, or last.
+    MoveInLine(EpisodeKey, bool),
+    /// Has the server look for new episodes of one podcast, or of all.
+    CheckFeeds(Option<String>),
+    Checked(Loaded<Checked>),
+    /// Takes podcasts off the server, unless it is taken back in time.
+    RemoveFeeds(Vec<String>),
+    Server(ServerEvent),
+    TakeBack,
+    TimeIsUp(u64),
+    FeedsRemoved(Vec<String>, Loaded<()>),
+    Layout(Layout),
+    Import,
+    ImportFile(Option<Vec<u8>>),
+    Imported(Loaded<ImportReport>),
+    Export,
+    Exported(Result<Option<String>, String>),
+    SetMark(EpisodeKey, Mark, bool),
+    CopyLink(EpisodeKey),
+    /// The link with the place in the episode that is playing.
+    CopyPlace,
+    Bookmark,
+    RemoveBookmark(i64),
+    Popup(Popup),
+    ClosePopup,
+    /// Something chosen in a popup, which then closes.
+    Choose(Box<Event>),
+    Side(Side),
+    /// The transcript was scrolled by this many passages. None follows the sound again.
+    Read(Option<isize>),
+    Speed(f32),
+    /// When to stop, or None to play on.
+    Sleep(Option<Sleep>),
+    Volume(f32),
+    Mute,
+    KeepPrefs,
+    Shuffle,
+    ClosePlayer,
+    Query(String),
+    ClearQuery,
+    Search,
+    Results(Loaded<Vec<Show>>),
+    Genre(Option<u32>),
+    Chart(Option<u32>, Loaded<Vec<Show>>),
+    AddFeed(String),
+    Added(String, Loaded<()>),
+    Queue(EpisodeKey, Place),
+    Unqueue(EpisodeKey),
+    MoveInQueue(EpisodeKey, isize),
+    ClearQueue,
+    SetPlayed(EpisodeKey, bool),
+    /// Plays an episode, from this PC if it is there and else from the server. Pauses it if it
+    /// is playing.
+    Play(EpisodeKey),
+    Control(Control),
+    Sync(SyncEvent),
+    Review(ReviewEvent),
+    More(More),
+    Tick,
+}
+
+impl App {
+    pub fn start() -> (Self, Task<Message>) {
+        let mut app = Self::new(config::data_dir());
+        app.apply_look();
+        let window = iced::window::oldest().and_then(|id| {
+            Task::batch([
+                iced::window::raw_id::<Message>(id).map(Message::Window),
+                iced::system::theme().map(system_look),
+                iced::window::monitor_size(id).map(move |size| Message::Monitor(id, size)),
+            ])
+        });
+        let Some(address) = config::load_server(&app.dir) else {
+            return (app, window);
+        };
+        let token = config::load_token(&address);
+        app.form.address = address;
+        // The main screen comes at once. The server's answers fill it in.
+        let open = match Client::new(&app.form.address, token) {
+            Ok(client) => {
+                app.form.keep(&client);
+                app.open(client, None)
+            }
+            Err(e) => {
+                app.form.error = Some(e.to_string());
+                Task::none()
+            }
+        };
+        (app, Task::batch([window, open]))
+    }
+
+    pub fn new(dir: PathBuf) -> Self {
+        let store = Store::open(&dir.join("library.db")).and_then(|store| {
+            if let Some(old) = config::old_data_dir(&dir) {
+                store.files_moved(&old, &dir)?;
+            }
+            Ok(store)
+        });
+        let (store, notice) = match store {
+            Ok(store) => (Some(Arc::new(store)), None),
+            Err(e) => (None, Some(Notice::problem(e))),
+        };
+        let prefs = config::load_prefs(&dir);
+        let audio = Audio::start();
+        audio.set_speed(prefs.speed);
+        audio.set_trim(prefs.trim);
+        audio.set_boost(prefs.boost);
+        audio.set_volume(prefs.volume);
+        Self {
+            form: ConnectForm::default(),
+            session: None,
+            setup: false,
+            pointer: Point::ORIGIN,
+            prefs,
+            sleep: None,
+            loud: 1.0,
+            notice,
+            dir,
+            store,
+            audio,
+            passages: None,
+            controls: None,
+            generation: 0,
+            removals: 0,
+            system_light: false,
+        }
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        let close = iced::window::close_requests().map(|_| Message::Close);
+        let size = iced::window::resize_events().map(|(id, size)| Message::Resized(id, size));
+        // Only keys that nothing else, such as a text field, has used.
+        let keys = iced::event::listen_with(|event, status, _| match event {
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, .. })
+                if status == iced::event::Status::Ignored =>
+            {
+                Some(Message::Key(key))
+            }
+            _ => None,
+        });
+        let look = iced::system::theme_changes().map(system_look);
+        let mut all = vec![close, size, keys, look];
+        // Problems stay until they are closed. An offer to bring back a podcast has its own end.
+        if let Some(n) = self.notice.as_ref().filter(|n| {
+            let playlist = self.session.as_ref().is_some_and(|s| s.dropped.is_some());
+            !n.problem && (!n.undo || playlist)
+        }) {
+            let read = iced::time::every(Duration::from_secs(7)).with(n.text.clone());
+            all.push(read.map(|(text, _)| Message::NoticeRead(text)));
+        }
+        let Some(s) = &self.session else {
+            return Subscription::batch(all);
+        };
+        all.push(iced::time::every(s.poll_every()).map(|_| Message::Ui(Event::Poll)));
+        if let Some(every) = s.sync.every() {
+            let sync = iced::time::every(every);
+            all.push(sync.map(|_| Message::Ui(Event::Sync(SyncEvent::Due))));
+        }
+        if s.now.as_ref().is_some_and(Now::needs_updates) {
+            let tick = iced::time::every(Duration::from_millis(250));
+            all.push(tick.map(|_| Message::Ui(Event::Tick)));
+        }
+        if s.review.passage.is_some() {
+            let tick = iced::time::every(crate::review::LOOK_EVERY);
+            all.push(tick.map(|_| Message::Ui(Event::Review(ReviewEvent::Tick))));
+        }
+        Subscription::batch(all)
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Setup(open) => self.setup = open,
+            Message::Pointer(at) => self.pointer = at,
+            Message::Monitor(id, size) => return self.fit_window(id, size),
+            Message::Resized(id, size) => {
+                return iced::window::is_maximized(id)
+                    .map(move |max| Message::Sized((!max).then_some(size)));
+            }
+            Message::Sized(size) => self.window_changed(size),
+            Message::Key(key) => return self.key(&key),
+            Message::Address(v) => self.form.address = v,
+            Message::Password(v) => self.form.password = v,
+            Message::Token(v) => self.form.token = v,
+            Message::ByToken(on) => {
+                self.form.by_token = on;
+                self.form.error = None;
+            }
+            Message::Connect => return self.connect(),
+            Message::Connected(client, Ok(feeds)) => {
+                self.form.busy = false;
+                self.form.keep(&client);
+                self.setup = false;
+                self.close_player();
+                let saved = config::save_server(&self.dir, Some(client.address()))
+                    .and_then(|()| config::save_token(client.address(), client.token()));
+                self.notice = saved.err().map(Notice::problem);
+                return self.open(client, Some(feeds));
+            }
+            Message::Connected(client, Err(e)) => {
+                self.form.busy = false;
+                self.form.error = Some(match e {
+                    Error::Unauthorized(_) if !self.form.by_token => {
+                        "This server needs your MinusPod password.".into()
+                    }
+                    e => e.to_string(),
+                });
+                // Signed in, but something else went wrong. The next try needs no new token.
+                if !self.form.password.is_empty() && !self.form.by_token {
+                    self.form.keep(&client);
+                }
+            }
+            Message::NotSignedIn(e) => {
+                self.form.busy = false;
+                self.form.error = Some(e.to_string());
+            }
+            Message::Window(handle) => return self.attach_controls(handle),
+            Message::Close => {
+                self.keep_prefs();
+                return self.sync_and_exit();
+            }
+            Message::Disconnect => {
+                self.close_player();
+                let kept = self.forget_sync();
+                if let Some(session) = self.session.take() {
+                    self.generation += 1;
+                    let forgot = config::save_token(session.client.address(), None)
+                        .and_then(|()| config::save_server(&self.dir, None));
+                    self.form.token.clear();
+                    self.form.password.clear();
+                    self.setup = false;
+                    self.notice = forgot.err().or(kept).map(Notice::problem);
+                }
+            }
+            Message::DismissNotice => self.notice = None,
+            Message::NoticeRead(text) => {
+                self.notice.take_if(|n| n.text == text);
+            }
+            Message::In(generation, event) if generation == self.generation => {
+                return self.event(event);
+            }
+            Message::In(..) => {}
+            Message::Ui(event) => {
+                let changes = matches!(
+                    event,
+                    Event::SetMark(..)
+                        | Event::Bookmark
+                        | Event::RemoveBookmark(_)
+                        | Event::Choose(_)
+                        | Event::Selected(_)
+                        | Event::TakeBack
+                        | Event::More(_)
+                );
+                let task = self.event(event);
+                if changes {
+                    self.sync_soon();
+                }
+                return task;
+            }
+        }
+        Task::none()
+    }
+
+    fn connect(&mut self) -> Task<Message> {
+        if self.form.busy {
+            return Task::none();
+        }
+        let form = &mut self.form;
+        let token = Token::new(&form.token);
+        let client = Client::new(&form.address, None).and_then(|c| {
+            let known = form.by_token || form.token_for == c.address();
+            Client::new(c.address(), token.filter(|_| known))
+        });
+        let client = match client {
+            Ok(client) => client,
+            Err(e) => {
+                form.error = Some(e.to_string());
+                return Task::none();
+            }
+        };
+        form.busy = true;
+        form.error = None;
+        let password = Some(form.password.clone()).filter(|p| !p.is_empty() && !form.by_token);
+        Task::future(async move {
+            let client = match password {
+                Some(password) => {
+                    let (address, old) = (client.address(), client.token());
+                    match Client::sign_in(address, &password, &device_name(), old).await {
+                        Ok(client) => client,
+                        Err(e) => return Message::NotSignedIn(e),
+                    }
+                }
+                None => client,
+            };
+            let feeds = client.feeds().await;
+            Message::Connected(client, feeds)
+        })
+    }
+
+    /// Shows the main screen for a server, which may still have to answer.
+    fn open(&mut self, client: Client, feeds: Option<Vec<Feed>>) -> Task<Message> {
+        self.generation += 1;
+        self.session = Some(Session::new(client));
+        self.reload_downloads();
+        self.auto_archive();
+        self.reload_playlists();
+        self.reload_searches();
+        let restore = self.restore_last_played();
+        let pause = self.call(|c| async move { Event::Paused(c.admission().await) });
+        let feeds = match feeds {
+            Some(feeds) => self.event(Event::Feeds(Ok(feeds))),
+            None => self.call(|c| async move { Event::Feeds(c.feeds().await) }),
+        };
+        Task::batch([
+            restore,
+            feeds,
+            self.event(Event::Poll),
+            pause,
+            self.fetch_download_covers(),
+            self.start_sync(),
+        ])
+    }
+
+    /// Gets the notes and chapters of downloads that have none on this PC, such as those made
+    /// before the app kept them.
+    fn complete_downloads(&mut self) -> Task<Message> {
+        let (Some(s), Some(db)) = (&self.session, &self.store) else {
+            return Task::none();
+        };
+        let server = s.client.address();
+        let keys = s.downloads.iter().map(|d| d.key.clone());
+        let missing = keys.filter(|k| matches!(db.details(server, k), Ok(None)));
+        let missing: Vec<_> = missing.collect();
+        let tasks = missing.into_iter().map(|key| {
+            let show = self.load_show(&key.slug);
+            Task::batch([show, self.load_episode(key)])
+        });
+        Task::batch(tasks.collect::<Vec<_>>())
+    }
+
+    pub(crate) fn event(&mut self, event: Event) -> Task<Message> {
+        let Some(s) = &mut self.session else {
+            if let Event::More(event) = event {
+                return self.more(event);
+            }
+            return Task::none();
+        };
+        match event {
+            Event::Open(page) => {
+                self.stop_passage();
+                let Some(s) = &mut self.session else {
+                    return Task::none();
+                };
+                s.review.missed = None;
+                // An episode shows at once what the list already knew about it.
+                let opened = match &page {
+                    Page::Episode(key) => s.episode_mut(key).cloned().map(|mut e| {
+                        e.feed_slug = Some(key.slug.clone());
+                        e
+                    }),
+                    _ => None,
+                };
+                if !matches!(s.page, Page::Episode(_)) {
+                    s.back = s.page.clone();
+                }
+                if s.page == Page::Search && page != Page::Search {
+                    // Something was found.
+                    self.keep_search();
+                }
+                let Some(s) = &mut self.session else {
+                    return Task::none();
+                };
+                // Kept while something that was found is open, for the way back.
+                if !matches!(page, Page::Search | Page::Episode(_) | Page::Podcast(_)) {
+                    s.search.text.clear();
+                }
+                s.draft = None;
+                s.hide_archived = !self.prefs.show_archived;
+                (s.show_about, s.show_transcript) = (false, false);
+                s.page = page.clone();
+                s.selected.clear();
+                s.picked.clear();
+                s.popup = None;
+                s.reading = None;
+                s.loading = false;
+                s.episodes.clear();
+                s.episode_total = 0;
+                match page {
+                    Page::Podcast(slug) => {
+                        s.filter.clear();
+                        s.sort = Sort::default();
+                        return Task::batch([self.load_episodes(0), self.load_show(&slug)]);
+                    }
+                    Page::Episode(key) => {
+                        s.episodes.extend(opened);
+                        let cover = self.fetch_covers(vec![Cover::Episode(key.clone())]);
+                        let show = self.load_show(&key.slug);
+                        return Task::batch([cover, show, self.load_episode(key)]);
+                    }
+                    Page::NewReleases => {
+                        s.shown = PAGE_SIZE as usize;
+                        return self.refresh_episodes();
+                    }
+                    Page::Discover => return self.load_chart(),
+                    Page::Search => {
+                        self.find_here();
+                        return self.find_everywhere();
+                    }
+                    Page::Playlists => {
+                        self.reload_playlists();
+                        return self.refresh_index();
+                    }
+                    Page::Playlist(_) => {
+                        s.shown = PAGE_SIZE as usize;
+                        self.reload_playlists();
+                        return Task::batch([self.show_playlist(), self.refresh_index()]);
+                    }
+                    Page::History => {
+                        self.reload_history();
+                        return self.fetch_history_covers();
+                    }
+                    Page::Server(..) => {
+                        s.server.turn();
+                        return self.load_server();
+                    }
+                    Page::Stats => {
+                        self.reload_stats();
+                        return Task::none();
+                    }
+                    Page::UpNext | Page::InProgress | Page::Saved => {
+                        return self.fetch_listed_covers();
+                    }
+                    Page::Connection => self.form.error = None,
+                    Page::Review => return self.review(ReviewEvent::Reload),
+                    Page::Processing => return self.event(Event::Poll),
+                    Page::Podcasts => {
+                        return self.call(|c| async move { Event::Feeds(c.feeds().await) });
+                    }
+                    _ => {}
+                }
+            }
+            Event::Feeds(Ok(feeds)) => {
+                let covers = feeds.iter().filter(|f| f.has_artwork);
+                let covers = covers.map(|f| Cover::Feed(f.slug.clone())).collect();
+                s.feeds = feeds;
+                (s.online, s.refused) = (true, false);
+                let first = !std::mem::replace(&mut s.feeds_known, true);
+                let covers = self.fetch_covers(covers);
+                if !first {
+                    return covers;
+                }
+                // Details can only be asked for once the podcasts are known.
+                return Task::batch([
+                    covers,
+                    self.complete_downloads(),
+                    self.load_now(),
+                    self.refresh_index(),
+                    self.count_cuts(),
+                ]);
+            }
+            // A missing cover is not worth a message: the title is shown in its place.
+            Event::Artwork(cover, Ok(Some(picture))) => {
+                s.artwork.insert(cover, picture);
+            }
+            Event::Artwork(_, Ok(None)) => {}
+            Event::Artwork(cover, Err(_)) => {
+                s.covers_asked.remove(&cover);
+            }
+            Event::MoreEpisodes if matches!(s.page, Page::NewReleases | Page::Playlist(_)) => {
+                s.shown += PAGE_SIZE as usize;
+                return self.fetch_episode_covers();
+            }
+            Event::MoreEpisodes => return self.load_episodes(self.episode_count()),
+            Event::ShowDetails(slug, Ok(details)) => {
+                s.shows.insert(slug.clone(), details);
+                self.save_show(&slug);
+                self.refresh_now();
+            }
+            Event::EpisodeDetails(key, Ok((episode, details))) => {
+                if s.page == Page::Episode(key.clone()) {
+                    s.loading = false;
+                    s.episodes = vec![episode];
+                }
+                s.details.insert(key.clone(), details);
+                self.save_details(&key);
+                self.refresh_now();
+            }
+            // What was saved before stays on screen.
+            Event::ShowDetails(_, Err(_)) => {}
+            Event::EpisodeDetails(key, Err(e)) => {
+                if s.page == Page::Episode(key) {
+                    s.loading = false;
+                    self.problem(e);
+                }
+            }
+            Event::ToggleAbout => s.show_about = !s.show_about,
+            Event::ToggleTranscript => s.show_transcript = !s.show_transcript,
+            Event::OpenLink(url) => {
+                // Links come from publishers. Only web and mail addresses may start a program.
+                let safe = ["https://", "http://", "mailto:"];
+                if safe.iter().any(|s| url.to_lowercase().starts_with(s))
+                    && let Err(e) = open::that_detached(&url)
+                {
+                    self.problem(format!("Could not open the link. {e}"));
+                }
+            }
+            Event::PlayFrom(key, at) => return self.play_from(key, at),
+            Event::Released(result) => {
+                s.releases_asked = false;
+                let open = s.page == Page::NewReleases;
+                s.loading &= !open;
+                match result {
+                    Ok(episodes) => {
+                        s.released = episodes;
+                        if !open {
+                            return Task::none();
+                        }
+                        self.show_released();
+                        return self.fetch_episode_covers();
+                    }
+                    Err(e) => self.problem(e),
+                }
+            }
+            Event::Filter(text) => {
+                s.filter = text.clone();
+                return self.call(|_| async move {
+                    tokio::time::sleep(TYPING).await;
+                    Event::Filtered(text)
+                });
+            }
+            Event::ClearFilter => {
+                s.filter.clear();
+                return self.load_episodes(0).chain(focus(IN_PODCAST));
+            }
+            Event::Filtered(text) => {
+                if s.filter == text {
+                    return self.load_episodes(0);
+                }
+            }
+            Event::SortBy(sort) => {
+                s.sort = sort;
+                return self.load_episodes(0);
+            }
+            Event::Episodes {
+                query,
+                offset,
+                result,
+            } => {
+                // Left the page, or typed or sorted since.
+                if s.episode_query().as_ref() != Some(&query) {
+                    return Task::none();
+                }
+                s.loading = false;
+                match result {
+                    Ok(page) => {
+                        s.episodes.truncate(offset as usize);
+                        s.episodes.extend(page.episodes);
+                        s.episode_total = page.total;
+                        return self.fetch_episode_covers();
+                    }
+                    Err(e) => self.problem(e),
+                }
+            }
+            Event::Sync(event) => return self.sync_event(event),
+            Event::Review(event) => return self.review(event),
+            Event::More(event) => return self.more(event),
+            Event::Poll => {
+                if s.quiet_until.is_some_and(|t| t > Instant::now()) {
+                    return Task::none();
+                }
+                // Only that page shows the whole line, so only it asks for it.
+                let whole = s.page == Page::Processing;
+                return self.call(move |c| async move {
+                    Event::Status(if whole {
+                        c.status_in_order().await
+                    } else {
+                        c.status().await
+                    })
+                });
+            }
+            Event::Status(Ok(status)) => {
+                let ids = |st: &ProcessingStatus| -> BTreeSet<(String, String)> {
+                    let all = st.jobs.iter().chain(&st.queued_episodes);
+                    all.map(|j| (j.slug.clone(), j.episode_id.clone()))
+                        .collect()
+                };
+                // Rows change state when a job starts, ends or is queued.
+                let changed = ids(&s.status) != ids(&status);
+                s.online = true;
+                s.status = status;
+                let waiting = s.playlists.iter().any(|(p, _)| p.auto_download > 0);
+                if changed && (waiting || matches!(s.page, Page::Playlist(_))) {
+                    // An episode may just have become ready.
+                    s.index.read_at = None;
+                }
+                if !s.feeds_known {
+                    // It was away when the app started.
+                    return self.call(|c| async move { Event::Feeds(c.feeds().await) });
+                }
+                if changed {
+                    let jobs = s.status.jobs.iter().chain(&s.status.queued_episodes);
+                    let covers = jobs.map(|j| Cover::Episode(j.key())).collect();
+                    return Task::batch([
+                        self.fetch_covers(covers),
+                        self.refresh_episodes(),
+                        self.refresh_index(),
+                    ]);
+                }
+                return self.refresh_index();
+            }
+            Event::Status(Err(Error::RateLimited { retry_after_secs })) => {
+                // It does answer, so it is not offline.
+                let wait = Duration::from_secs(retry_after_secs.unwrap_or(60));
+                s.quiet_until = Instant::now().checked_add(wait);
+            }
+            Event::Status(Err(Error::Unauthorized(_))) => (s.online, s.refused) = (true, true),
+            // The sidebar shows this. A message each time would be noise.
+            Event::Status(Err(_)) => s.online = false,
+            Event::Paused(Ok(a)) => s.paused = a.paused,
+            Event::SetPaused(paused) => {
+                return self
+                    .call(move |c| async move { Event::Paused(c.set_paused(paused).await) });
+            }
+            Event::Process(key) => {
+                self.set_mark(&key, Mark::Archived, false);
+                let Some(s) = &mut self.session else {
+                    return Task::none();
+                };
+                // Show it at once. The answer brings the real state.
+                if let Some(e) = s.episode_mut(&key) {
+                    e.job_state = JobState::Queued;
+                }
+                return self.call(|c| async move {
+                    let done = c.process(&key.slug, &key.episode_id).await;
+                    Event::Done(
+                        done.map(|()| "The server is fetching it and removing the ads.".into()),
+                    )
+                });
+            }
+            Event::Redo(key, how) => {
+                if let Some(e) = s.episode_mut(&key) {
+                    e.job_state = JobState::Queued;
+                }
+                return self.call(move |c| async move {
+                    let done = c.redo(&key, how).await;
+                    Event::Done(done.map(|()| {
+                        let said = match how {
+                            Redo::Recut => "The server is cutting it again.",
+                            Redo::Detect => "The server is looking for ads again.",
+                            Redo::Again | Redo::Fresh => "The server is starting it over.",
+                        };
+                        said.into()
+                    }))
+                });
+            }
+            Event::MoveInLine(key, first) => {
+                return self.call(move |c| async move {
+                    let done = c.move_in_line(&key, first).await;
+                    Event::Done(done.map(|()| {
+                        let said = if first {
+                            "It is next on the server."
+                        } else {
+                            "It is last on the server."
+                        };
+                        said.into()
+                    }))
+                });
+            }
+            Event::CheckFeeds(slug) => {
+                if std::mem::replace(&mut s.checking, true) {
+                    return Task::none();
+                }
+                return self.call(|c| async move {
+                    Event::Checked(match slug {
+                        Some(slug) => c.check_feed(&slug).await,
+                        None => c.check_feeds().await,
+                    })
+                });
+            }
+            Event::Checked(result) => {
+                s.checking = false;
+                let found = match result {
+                    Ok(found) => found,
+                    Err(e) => {
+                        self.problem(e);
+                        return Task::none();
+                    }
+                };
+                self.notice = Some(checked_notice(found));
+                let feeds = self.call(|c| async move { Event::Feeds(c.feeds().await) });
+                return Task::batch([feeds, self.refresh_episodes(), self.event(Event::Poll)]);
+            }
+            Event::Cancel(key) => {
+                return self.call(|c| async move {
+                    let done = c.cancel(&key.slug, &key.episode_id).await;
+                    Event::Done(done.map(|()| "Processing cancelled.".into()))
+                });
+            }
+            Event::Done(Err(e)) => {
+                self.problem(e);
+                return self.refresh_episodes();
+            }
+            Event::Done(Ok(text)) => {
+                self.notice = Some(Notice::done(text));
+                return Task::batch([self.event(Event::Poll), self.refresh_episodes()]);
+            }
+            Event::Download(key) => {
+                self.set_mark(&key, Mark::Archived, false);
+                return self.download(key);
+            }
+            Event::Progress(key, got, total) => {
+                if let Some(active) = s.active.get_mut(&key) {
+                    (active.got, active.total) = (got, total);
+                }
+            }
+            Event::Downloaded(mut download, result) => {
+                s.active.remove(&download.key);
+                let saved = result.and_then(|bytes| {
+                    download.bytes = bytes;
+                    self.store
+                        .as_ref()
+                        .map_or(Ok(()), |db| db.add(s.client.address(), &download))
+                });
+                match saved {
+                    Ok(()) => {
+                        self.reload_downloads();
+                        let local = self.use_local_copy(&download.key);
+                        // The notes and chapters are part of having an episode offline.
+                        let details = self.load_episode(download.key.clone());
+                        let show = self.load_show(&download.key.slug);
+                        return Task::batch([self.fetch_download_covers(), details, show, local]);
+                    }
+                    Err(e) => self.problem(format!("{}: {e}", download.title)),
+                }
+            }
+            Event::StopDownload(key) => {
+                s.active.remove(&key);
+            }
+            Event::Play(key) => {
+                let playing = s.now.as_ref().is_some_and(|n| n.key == key);
+                if playing {
+                    return self.control(Control::Toggle);
+                }
+                self.note_list(&key);
+                return self.play(key);
+            }
+            Event::Control(control) => return self.control(control),
+            Event::Tick => return self.follow_audio(),
+            Event::Queue(key, place) => self.queue(key, place),
+            Event::Unqueue(key) => self.unqueue(&key),
+            Event::MoveInQueue(key, by) => self.move_in_queue(&key, by),
+            Event::ClearQueue => self.change_up_next(Vec::clear),
+            Event::SetPlayed(key, played) => {
+                let next = self.set_played(key, played);
+                if played {
+                    self.auto_archive();
+                }
+                return Task::batch([next, self.show_playlist()]);
+            }
+            Event::Select(key, on) => {
+                if on {
+                    s.selected.insert(key)
+                } else {
+                    s.selected.remove(&key)
+                };
+            }
+            Event::SelectAll(on) => {
+                s.selected.clear();
+                if on {
+                    let slug = s.list_slug();
+                    let listed = s.visible_episodes().iter().filter(|e| !s.is_hidden(e));
+                    let listed = listed.map(|e| e.key(slug));
+                    let all: BTreeSet<_> = match s.page {
+                        Page::Downloads => s.saved(false).map(|d| d.key.clone()).collect(),
+                        _ => listed.collect(),
+                    };
+                    s.selected = all;
+                }
+            }
+            Event::Selected(each) => return self.each_selected(each),
+            Event::Delete(keys, from) => return self.delete(keys, from),
+            Event::Deleted(keys, from, report) => return self.deleted(&keys, from, &report),
+            Event::Pick(slug, on) => {
+                if on {
+                    s.picked.insert(slug)
+                } else {
+                    s.picked.remove(&slug)
+                };
+            }
+            Event::PickAll(on) => {
+                let all = s.feeds.iter().filter(|_| on);
+                s.picked = all.map(|f| f.slug.clone()).collect();
+            }
+            Event::RemoveFeeds(slugs) => return self.remove_feeds(slugs),
+            Event::TakeBack => {
+                if let Some(id) = s.dropped.take() {
+                    return self.bring_back(id);
+                }
+                let text = match s.server.waiting.take() {
+                    Some(_) => "Nothing was done.",
+                    None => "Nothing was removed.",
+                };
+                s.leaving = None;
+                self.notice = Some(Notice::done(text));
+            }
+            Event::Server(event) => return self.server(event),
+            Event::TimeIsUp(id) => {
+                if s.leaving.as_ref().is_some_and(|l| l.id == id) {
+                    return self.remove_now();
+                }
+            }
+            Event::FeedsRemoved(slugs, result) => return self.feeds_removed(&slugs, result),
+            Event::Layout(layout) => {
+                self.prefs.layout = layout;
+                self.keep_prefs();
+            }
+            Event::Import => return self.pick_opml(),
+            Event::ImportFile(None) => {}
+            Event::ImportFile(Some(file)) => {
+                s.importing = true;
+                self.notice = Some(Notice::done("Adding the podcasts to your server."));
+                return self.call(|c| async move { Event::Imported(c.import_opml(&file).await) });
+            }
+            Event::Imported(result) => {
+                s.importing = false;
+                match result {
+                    Ok(report) => {
+                        self.notice = Some(import_notice(report));
+                        return self.call(|c| async move { Event::Feeds(c.feeds().await) });
+                    }
+                    Err(e) => self.problem(e),
+                }
+            }
+            Event::Export => return self.export_opml(),
+            Event::Exported(Ok(None)) => {}
+            Event::Exported(Ok(Some(name))) => {
+                self.notice = Some(Notice::done(format!("Saved your podcasts to {name}.")));
+            }
+            Event::Exported(Err(e)) => self.problem(e),
+            Event::SetMark(key, mark, on) => {
+                self.set_mark(&key, mark, on);
+                self.show_released();
+                return self.show_playlist();
+            }
+            Event::CopyLink(key) => return self.copy_link(&key),
+            Event::CopyPlace => return self.copy_place(),
+            Event::Bookmark => self.bookmark(),
+            Event::RemoveBookmark(id) => self.remove_bookmark(id),
+            Event::Popup(popup) => {
+                // A second press on the same button closes it.
+                let open = s.popup.as_ref().is_some_and(|(p, _)| *p == popup);
+                s.popup = (!open).then_some((popup, self.pointer));
+            }
+            Event::ClosePopup => s.popup = None,
+            Event::Choose(event) => {
+                s.popup = None;
+                return self.event(*event);
+            }
+            Event::Side(side) => s.side = side,
+            Event::Read(by) => {
+                let Some(now) = &s.now else {
+                    return Task::none();
+                };
+                let last = now.passages.len().saturating_sub(1);
+                s.reading = by.map(|by| {
+                    let at = s.reading.or(now.passage()).unwrap_or(0);
+                    at.saturating_add_signed(by).min(last)
+                });
+            }
+            Event::Speed(speed) => {
+                self.prefs.speed = speed;
+                self.audio.set_speed(speed);
+                self.keep_prefs();
+            }
+            Event::Sleep(sleep) => {
+                self.sleep = sleep;
+                self.apply_volume();
+            }
+            Event::Volume(volume) => {
+                self.prefs.volume = volume;
+                self.apply_volume();
+            }
+            Event::Mute => {
+                let volume = if self.prefs.volume > 0.0 {
+                    self.loud = self.prefs.volume;
+                    0.0
+                } else {
+                    self.loud
+                };
+                let _ = self.event(Event::Volume(volume));
+                self.keep_prefs();
+            }
+            Event::ClosePlayer => {
+                self.close_player();
+                let s = self.session.as_mut();
+                if let Some(s) = s.filter(|s| matches!(s.page, Page::Playing | Page::Narration)) {
+                    s.page = Page::Podcasts;
+                }
+            }
+            Event::KeepPrefs => self.keep_prefs(),
+            Event::Shuffle => self.change_up_next(|list| {
+                use std::hash::{BuildHasher, RandomState};
+                // Every RandomState has its own random keys.
+                let random = RandomState::new();
+                list.sort_by_cached_key(|k| random.hash_one(k));
+            }),
+            Event::Query(q) => s.query = q,
+            Event::ClearQuery => {
+                // Back to the charts.
+                s.query.clear();
+                s.results = None;
+                return focus(DISCOVER);
+            }
+            Event::Search => {
+                let q = s.query.trim().to_owned();
+                if s.searching {
+                    return Task::none();
+                }
+                if q.is_empty() {
+                    // Back to the charts.
+                    s.results = None;
+                    return Task::none();
+                }
+                if q.starts_with("http://") || q.starts_with("https://") {
+                    return self.event(Event::AddFeed(q));
+                }
+                s.searching = true;
+                return self.call(move |c| async move { Event::Results(c.search(&q).await) });
+            }
+            Event::Results(result) => {
+                s.searching = false;
+                match result {
+                    Ok(results) => {
+                        let covers = show_covers(&results);
+                        s.results = Some(results);
+                        return self.fetch_covers(covers);
+                    }
+                    Err(e) => self.problem(e),
+                }
+            }
+            Event::Genre(genre) => {
+                s.genre = genre;
+                s.results = None;
+                s.query.clear();
+                return self.load_chart();
+            }
+            Event::Chart(genre, Ok(shows)) => {
+                let covers = show_covers(&shows);
+                s.charts.insert(genre, shows);
+                return self.fetch_covers(covers);
+            }
+            Event::Chart(genre, Err(e)) => {
+                if s.genre == genre {
+                    s.chart_error = Some(e.to_string());
+                }
+            }
+            Event::AddFeed(url) => {
+                if !s.adding.insert(url.clone()) {
+                    return Task::none();
+                }
+                return self.call(|c| async move {
+                    let done = c.add_feed(&url).await;
+                    Event::Added(url, done)
+                });
+            }
+            Event::Added(url, result) => {
+                s.adding.remove(&url);
+                match result {
+                    Ok(()) => {
+                        self.notice = Some(Notice::done("Podcast added to your server."));
+                        return self.call(|c| async move { Event::Feeds(c.feeds().await) });
+                    }
+                    Err(e) => self.problem(e),
+                }
+            }
+            Event::Feeds(Err(e)) => match e {
+                // The sidebar and the empty page say so, and the next poll tries again.
+                Error::Network(_) if !s.feeds_known => s.online = false,
+                Error::Unauthorized(_) => s.refused = true,
+                e => self.problem(e),
+            },
+            // The message about the podcasts already says it.
+            Event::Paused(Err(_)) => {}
+        }
+        Task::none()
+    }
+
+    pub(crate) fn download(&mut self, key: EpisodeKey) -> Task<Message> {
+        let generation = self.generation;
+        let Some(info) = self.remember(&key) else {
+            return Task::none();
+        };
+        let Some(s) = &mut self.session else {
+            return Task::none();
+        };
+        if s.active.contains_key(&key) {
+            return Task::none();
+        }
+        let download = Download {
+            path: download_path(&self.dir.join("episodes"), s.client.address(), &key),
+            title: info.title.clone(),
+            podcast: info.podcast,
+            key: key.clone(),
+            bytes: 0,
+        };
+        let (client, title) = (s.client.clone(), info.title);
+        let stream = iced::stream::channel(8, async move |mut out| {
+            let mut progress = out.clone();
+            let k = &download.key;
+            let mut shown = 0;
+            let result = client
+                .download(&k.slug, &k.episode_id, &download.path, |got, total| {
+                    // A full channel only means the screen is behind; a later update catches up.
+                    if got == 0 || got - shown > 500_000 {
+                        shown = got;
+                        let _ = progress.try_send(Event::Progress(k.clone(), got, total));
+                    }
+                })
+                .await;
+            let _ = out.send(Event::Downloaded(download, result)).await;
+        });
+        let (task, handle) =
+            Task::run(stream, move |event| Message::In(generation, event)).abortable();
+        s.active.insert(
+            key,
+            Active {
+                title,
+                got: 0,
+                total: None,
+                _task: handle.abort_on_drop(),
+            },
+        );
+        task
+    }
+
+    /// Runs a request and tags the answer with the session it belongs to.
+    pub(crate) fn call<F>(&self, f: impl FnOnce(Client) -> F) -> Task<Message>
+    where
+        F: Future<Output = Event> + Send + 'static,
+    {
+        let Some(s) = &self.session else {
+            return Task::none();
+        };
+        let generation = self.generation;
+        Task::perform(f(s.client.clone()), move |event| {
+            Message::In(generation, event)
+        })
+    }
+
+    pub(crate) fn fetch_covers(&mut self, covers: Vec<Cover>) -> Task<Message> {
+        let Some(s) = &mut self.session else {
+            return Task::none();
+        };
+        let new: Vec<_> = covers
+            .into_iter()
+            // The listener's own files have none.
+            .filter(|c| !matches!(c, Cover::Episode(k) if k.slug == FILES))
+            .filter(|c| s.covers_asked.insert(c.clone()))
+            .collect();
+        let (turns, directory) = (s.cover_turns.clone(), s.directory.clone());
+        Task::batch(new.into_iter().map(|cover| {
+            let (turns, directory) = (turns.clone(), directory.clone());
+            self.call(|client| async move {
+                let picture = artwork::fetch(client, directory, turns, &cover).await;
+                Event::Artwork(cover, picture)
+            })
+        }))
+    }
+
+    /// The download list does not say which episodes have their own cover, so ask for all. The
+    /// server answers with the podcast's cover for the others.
+    fn fetch_download_covers(&mut self) -> Task<Message> {
+        let covers = self.session.iter().flat_map(|s| &s.downloads);
+        let covers = covers.map(|d| Cover::Episode(d.key.clone())).collect();
+        self.fetch_covers(covers)
+    }
+
+    /// Covers for the rows on screen, for episodes that have their own.
+    pub(crate) fn fetch_episode_covers(&mut self) -> Task<Message> {
+        let Some(s) = &self.session else {
+            return Task::none();
+        };
+        let slug = s.list_slug();
+        let covers = s.visible_episodes().iter();
+        let covers = covers.filter(|e| e.artwork_thumb_url.is_some());
+        let covers = covers.map(|e| Cover::Episode(e.key(slug))).collect();
+        self.fetch_covers(covers)
+    }
+
+    pub(crate) fn fetch_listed_covers(&mut self) -> Task<Message> {
+        let lists = self.session.iter();
+        let keys = lists.flat_map(|s| {
+            let marked = s.bookmarks.iter().map(|b| &b.key);
+            let mine = s.up_next.iter().chain(&s.unfinished).chain(&s.starred);
+            mine.chain(marked).chain(s.now.as_ref().map(|n| &n.key))
+        });
+        let covers = keys.map(|k| Cover::Episode(k.clone())).collect();
+        self.fetch_covers(covers)
+    }
+
+    /// Asks once per session. What was saved earlier is shown meanwhile, or instead.
+    pub(crate) fn load_show(&mut self, slug: &str) -> Task<Message> {
+        let Some(s) = &mut self.session else {
+            return Task::none();
+        };
+        let Some(feed) = s.feeds.iter().find(|f| f.slug == slug).cloned() else {
+            return Task::none();
+        };
+        if s.shows.contains_key(slug) {
+            return Task::none();
+        }
+        let show = EpisodeKey {
+            slug: slug.to_owned(),
+            episode_id: String::new(),
+        };
+        self.read_details(show);
+        self.call(|c| async move {
+            let details = c.show_details(&feed).await;
+            Event::ShowDetails(feed.slug, details)
+        })
+    }
+
+    pub(crate) fn load_episode(&mut self, key: EpisodeKey) -> Task<Message> {
+        self.read_details(key.clone());
+        let Some(s) = &mut self.session else {
+            return Task::none();
+        };
+        let Some(feed) = s.feeds.iter().find(|f| f.slug == key.slug).cloned() else {
+            return Task::none();
+        };
+        s.loading |= s.page == Page::Episode(key.clone());
+        self.call(|c| async move {
+            let details = c.episode_details(&feed, &key.episode_id).await;
+            Event::EpisodeDetails(key, details)
+        })
+    }
+
+    /// Fetches what was saved on this PC, unless there is something newer already.
+    fn read_details(&mut self, key: EpisodeKey) {
+        let (Some(s), Some(db)) = (&mut self.session, &self.store) else {
+            return;
+        };
+        if s.details.contains_key(&key) {
+            return;
+        }
+        match db.details(s.client.address(), &key) {
+            Ok(Some(d)) => {
+                s.details.insert(key, d);
+            }
+            Ok(None) => {}
+            Err(e) => self.problem(e),
+        }
+    }
+
+    fn save_show(&mut self, slug: &str) {
+        let Some(s) = &self.session else { return };
+        let saved = s.downloads.iter().map(|d| d.key.clone());
+        let mut keys: Vec<_> = saved.filter(|k| k.slug == slug).collect();
+        keys.push(EpisodeKey {
+            slug: slug.to_owned(),
+            episode_id: String::new(),
+        });
+        for key in keys {
+            self.save_details(&key);
+        }
+    }
+
+    fn save_details(&mut self, key: &EpisodeKey) {
+        let (Some(s), Some(db)) = (&self.session, &self.store) else {
+            return;
+        };
+        let Some(d) = s.details_of(key) else { return };
+        if let Err(e) = db.save_details(s.client.address(), key, &d) {
+            self.problem(e);
+        }
+    }
+
+    fn load_chart(&mut self) -> Task<Message> {
+        let Some(s) = &mut self.session else {
+            return Task::none();
+        };
+        s.chart_error = None;
+        let genre = s.genre;
+        if s.charts.contains_key(&genre) {
+            return Task::none();
+        }
+        let Some(directory) = s.directory.clone() else {
+            s.chart_error = Some("The podcast directory is not available.".into());
+            return Task::none();
+        };
+        self.call(move |_| async move { Event::Chart(genre, directory.top(COUNTRY, genre).await) })
+    }
+
+    fn episode_count(&self) -> u64 {
+        self.session.as_ref().map_or(0, |s| s.episodes.len() as u64)
+    }
+
+    fn load_episodes(&mut self, offset: u64) -> Task<Message> {
+        self.fetch_episodes(offset, PAGE_SIZE)
+    }
+
+    /// Reloads the rows already on screen, so their state is current.
+    pub(crate) fn refresh_episodes(&mut self) -> Task<Message> {
+        if let Some(s) = &mut self.session
+            && s.page == Page::NewReleases
+        {
+            s.loading = true;
+            let asked = std::mem::replace(&mut s.releases_asked, true);
+            self.show_released();
+            if asked {
+                return Task::none();
+            }
+            return self
+                .call(|c| async move { Event::Released(c.new_releases(RELEASES_PER_FEED).await) });
+        }
+        if let Some(Page::Episode(key)) = self.session.as_ref().map(|s| s.page.clone()) {
+            return self.load_episode(key);
+        }
+        if let Some(Page::Playlist(_)) = self.session.as_ref().map(|s| s.page.clone()) {
+            return self.show_playlist();
+        }
+        let shown = self.episode_count().clamp(PAGE_SIZE.into(), 500) as u32;
+        self.fetch_episodes(0, shown)
+    }
+
+    fn fetch_episodes(&mut self, offset: u64, limit: u32) -> Task<Message> {
+        let Some(s) = &mut self.session else {
+            return Task::none();
+        };
+        let Some(query) = s.episode_query() else {
+            return Task::none();
+        };
+        s.loading = true;
+        self.call(move |c| async move {
+            let result = c.episodes(&query, offset, limit).await;
+            Event::Episodes {
+                query,
+                offset,
+                result,
+            }
+        })
+    }
+
+    pub(crate) fn reload_downloads(&mut self) {
+        let (Some(s), Some(store)) = (&mut self.session, &self.store) else {
+            return;
+        };
+        match store.downloads(s.client.address()) {
+            Ok(list) => s.downloads = list,
+            Err(e) => self.problem(e),
+        }
+    }
+
+    pub(crate) fn problem(&mut self, e: impl ToString) {
+        self.notice = Some(Notice::problem(e));
+    }
+}
+
+/// Windows says dark or nothing at all, which counts as dark.
+fn system_look(mode: iced::theme::Mode) -> Message {
+    more(More::SystemLight(mode == iced::theme::Mode::Light))
+}
+
+fn checked_notice(found: Checked) -> Notice {
+    let new = match found.new {
+        0 => "No new episodes.".to_owned(),
+        n => format!("Found {}.", crate::format::count(n as usize, "new episode")),
+    };
+    if found.failed == 0 {
+        return Notice::done(new);
+    }
+    let failed = crate::format::count(found.failed as usize, "podcast");
+    Notice::problem(format!("{new} The server could not read {failed}."))
+}
+
+fn import_notice(r: ImportReport) -> Notice {
+    let mut text = match r.imported {
+        0 => "No podcast was added.".to_owned(),
+        n => format!("Added {}.", crate::format::count(n as usize, "podcast")),
+    };
+    if r.skipped > 0 {
+        text += &format!(" {} already on your server.", r.skipped);
+    }
+    if r.failed > 0 {
+        text += &format!(" {} could not be added.", r.failed);
+    }
+    Notice {
+        problem: r.failed > 0,
+        ..Notice::done(text)
+    }
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

@@ -1,0 +1,953 @@
+//! The Android app's way into `minuspod-core`. Kotlin does the screens and the playback, everything
+//! about the server and the lists is here.
+
+mod types;
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
+
+use minuspod_core::{self as core, Client, Store, Token};
+pub use types::*;
+
+uniffi::setup_scaffolding!();
+
+type Result<T> = std::result::Result<T, SubCastError>;
+
+/// Hears how far a download is. `total` is 0 if the server does not say.
+#[uniffi::export(with_foreign)]
+pub trait DownloadProgress: Send + Sync {
+    fn at(&self, bytes: u64, total: u64);
+}
+
+/// Tells the app which certificate authorities the phone trusts, in DER form. Call it once, before
+/// anything else.
+#[uniffi::export]
+pub fn trust_certificates(authorities: Vec<Vec<u8>>) {
+    #[cfg(target_os = "android")]
+    core::android::trust(&authorities);
+    #[cfg(not(target_os = "android"))]
+    drop(authorities);
+}
+
+#[uniffi::export]
+pub fn genres() -> Vec<Genre> {
+    let all = core::GENRES.iter();
+    all.map(|(id, name)| Genre {
+        id: *id,
+        name: (*name).into(),
+    })
+    .collect()
+}
+
+/// What is kept on the phone. One per app.
+#[derive(uniffi::Object)]
+pub struct PhoneStore {
+    store: Arc<Store>,
+    episodes: PathBuf,
+}
+
+#[uniffi::export]
+impl PhoneStore {
+    /// `dir` holds the database, `episodes` the downloaded audio.
+    #[uniffi::constructor]
+    pub fn open(dir: String, episodes: String) -> Result<Arc<Self>> {
+        Ok(Arc::new(Self {
+            store: Arc::new(Store::open(&Path::new(&dir).join("library.db"))?),
+            episodes: episodes.into(),
+        }))
+    }
+
+    /// Does not contact the server yet.
+    pub fn server(&self, address: String, token: String) -> Result<Arc<Server>> {
+        self.with(Client::new(&address, Token::new(&token))?)
+    }
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl PhoneStore {
+    /// Uses the MinusPod password once to create a token called `name`. The server is told to
+    /// revoke `old_token`, which may be blank.
+    pub async fn sign_in(
+        &self,
+        address: String,
+        password: String,
+        name: String,
+        old_token: String,
+    ) -> Result<Arc<Server>> {
+        let old = Token::new(&old_token);
+        self.with(Client::sign_in(&address, &password, &name, old.as_ref()).await?)
+    }
+}
+
+impl PhoneStore {
+    fn with(&self, client: Client) -> Result<Arc<Server>> {
+        Ok(Arc::new(Server {
+            client,
+            directory: core::Directory::new()?,
+            store: self.store.clone(),
+            episodes: self.episodes.clone(),
+            feeds: Mutex::default(),
+            sync_service: Mutex::default(),
+        }))
+    }
+}
+
+/// One MinusPod server and the lists that belong to it.
+#[derive(uniffi::Object)]
+pub struct Server {
+    client: Client,
+    directory: core::Directory,
+    store: Arc<Store>,
+    episodes: PathBuf,
+    feeds: Mutex<Vec<core::Feed>>,
+    sync_service: Mutex<Option<Client>>,
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl Server {
+    /// The address in its normal form.
+    pub fn address(&self) -> String {
+        self.client.address().into()
+    }
+
+    /// Blank if the server has no password. Keep it encrypted, and never show or log it.
+    pub fn token(&self) -> String {
+        let token = self.client.token();
+        token.map(|t| t.expose().to_owned()).unwrap_or_default()
+    }
+
+    /// The server's podcasts. Load them before anything that names a podcast.
+    pub async fn feeds(&self) -> Result<Vec<Feed>> {
+        let feeds = self.client.feeds().await?;
+        let out = feeds.iter().map(Feed::from).collect();
+        *lock(&self.feeds) = feeds;
+        Ok(out)
+    }
+
+    pub async fn feed_artwork(&self, slug: String) -> Result<Option<Vec<u8>>> {
+        Ok(self.client.artwork(&slug).await?)
+    }
+
+    pub async fn episode_artwork(&self, key: EpisodeKey) -> Result<Option<Vec<u8>>> {
+        let image = self.client.episode_artwork(&key.slug, &key.episode_id);
+        Ok(image.await?)
+    }
+
+    /// The cover of a show in Discover.
+    pub async fn show_artwork(&self, url: String) -> Result<Option<Vec<u8>>> {
+        Ok(self.directory.artwork(&url).await?)
+    }
+
+    pub async fn episodes(
+        &self,
+        slug: String,
+        search: String,
+        sort: Sort,
+        offset: u64,
+        limit: u32,
+    ) -> Result<EpisodePage> {
+        let query = core::EpisodeQuery {
+            slug,
+            search,
+            sort: sort.into(),
+        };
+        let page = self.client.episodes(&query, offset, limit).await?;
+        Ok(EpisodePage {
+            episodes: self.named(&page.episodes, &query.slug),
+            total: page.total,
+        })
+    }
+
+    pub async fn new_releases(&self) -> Result<Vec<Episode>> {
+        Ok(self.named(&self.client.new_releases(5).await?, ""))
+    }
+
+    /// Falls back to what was saved earlier when the server cannot be reached.
+    pub async fn show_details(&self, slug: String) -> Result<Details> {
+        let key = core::EpisodeKey {
+            slug,
+            episode_id: String::new(),
+        };
+        let found = match self.feed(&key.slug) {
+            Ok(feed) => self.client.show_details(&feed).await.map_err(Into::into),
+            Err(e) => Err(e),
+        };
+        match found {
+            Ok(all) => {
+                self.store
+                    .save_details(self.client.address(), &key, &all.show)?;
+                Ok(all.show.into())
+            }
+            Err(e) => self.saved_details(&key)?.ok_or(e),
+        }
+    }
+
+    /// Falls back to what was saved earlier when the server cannot be reached.
+    pub async fn episode_details(&self, key: EpisodeKey) -> Result<EpisodeDetails> {
+        let key = core::EpisodeKey::from(key);
+        let found = match self.feed(&key.slug) {
+            Ok(feed) => self
+                .client
+                .episode_details(&feed, &key.episode_id)
+                .await
+                .map_err(Into::into),
+            Err(e) => Err(e),
+        };
+        match found {
+            Ok((episode, details)) => {
+                self.store
+                    .save_details(self.client.address(), &key, &details)?;
+                Ok(EpisodeDetails {
+                    episode: self.named(&[episode], &key.slug).pop(),
+                    details: details.into(),
+                })
+            }
+            Err(e) => Ok(EpisodeDetails {
+                episode: None,
+                details: self.saved_details(&key)?.ok_or(e)?,
+            }),
+        }
+    }
+
+    /// Changes something that all devices share, or deletes it. `kind` is `folder` or `podcast`, and
+    /// the value is JSON that only the app understands.
+    pub fn save_shared(&self, kind: String, id: String, value: Option<String>) -> Result<()> {
+        let server = self.client.address();
+        Ok(self
+            .store
+            .save_setting(server, &kind, &id, value.as_deref())?)
+    }
+
+    /// What the server took for ads, the newest episodes first. `page` counts from 1.
+    pub async fn cuts(&self, kind: CutKind, page: u32) -> Result<CutPage> {
+        let page = self.client.cuts(kind.into(), page).await?;
+        Ok(CutPage {
+            cuts: page.cuts.into_iter().map(Into::into).collect(),
+            total: page.total,
+            waiting: page.waiting,
+            more: page.more,
+        })
+    }
+
+    /// Says that this is an ad, from `start` to `end`.
+    pub async fn is_ad(&self, cut: Cut, start: f64, end: f64) -> Result<()> {
+        Ok(self.client.decide(&cut.into(), Some((start, end))).await?)
+    }
+
+    pub async fn is_no_ad(&self, cut: Cut) -> Result<()> {
+        Ok(self.client.decide(&cut.into(), None).await?)
+    }
+
+    /// How loud the original is, as numbers from 0 to 1 for equally long pieces.
+    pub async fn loudness(&self, key: EpisodeKey, start: f64, end: f64) -> Result<Vec<f32>> {
+        Ok(self.client.loudness(&key.into(), start, end).await?)
+    }
+
+    /// What is said in the original.
+    pub async fn original_words(&self, key: EpisodeKey) -> Result<Vec<Said>> {
+        let all = self.client.original_words(&key.into()).await?.into_iter();
+        Ok(all
+            .map(|s| Said {
+                start: s.start,
+                end: s.end,
+                text: s.text.trim().to_owned(),
+            })
+            .collect())
+    }
+
+    /// Decisions that are not in the audio yet.
+    pub async fn recuts(&self) -> Result<Recuts> {
+        let r = self.client.recuts().await?;
+        Ok(Recuts {
+            episodes: r.episodes,
+            ready: r.ready,
+        })
+    }
+
+    /// Returns how many episodes are cut again.
+    pub async fn apply_recuts(&self) -> Result<u64> {
+        Ok(self.client.apply_recuts().await?)
+    }
+
+    /// The audio with the ads. A player has to send the token as a bearer token.
+    pub fn original_url(&self, key: EpisodeKey) -> String {
+        self.client.original_url(&key.slug, &key.episode_id)
+    }
+
+    /// Has the server fetch an episode and cut its ads.
+    pub async fn process(&self, key: EpisodeKey) -> Result<()> {
+        Ok(self.client.process(&key.slug, &key.episode_id).await?)
+    }
+
+    pub async fn cancel(&self, key: EpisodeKey) -> Result<()> {
+        Ok(self.client.cancel(&key.slug, &key.episode_id).await?)
+    }
+
+    pub async fn redo(&self, key: EpisodeKey, how: Redo) -> Result<()> {
+        Ok(self.client.redo(&key.into(), how.into()).await?)
+    }
+
+    /// Has the server look for new episodes of one podcast, or of all.
+    pub async fn check(&self, slug: Option<String>) -> Result<Checked> {
+        let found = match slug {
+            Some(slug) => self.client.check_feed(&slug).await?,
+            None => self.client.check_feeds().await?,
+        };
+        Ok(found.into())
+    }
+
+    /// Puts a waiting episode before or behind all the others.
+    pub async fn move_in_line(&self, key: EpisodeKey, first: bool) -> Result<()> {
+        Ok(self.client.move_in_line(&key.into(), first).await?)
+    }
+
+    /// Where in the original an ad may be that was heard at `position` of the cut audio.
+    pub async fn missed(&self, key: EpisodeKey, position: f64) -> Result<Cut> {
+        Ok(self.client.missed(&key.into(), position).await?.into())
+    }
+
+    /// Tells the server of an ad that it missed.
+    pub async fn mark_ad(
+        &self,
+        key: EpisodeKey,
+        start: f64,
+        end: f64,
+        sponsor: String,
+    ) -> Result<()> {
+        let ends = (start, end);
+        Ok(self.client.mark_ad(&key.into(), ends, &sponsor).await?)
+    }
+
+    /// With `in_order`, all that waits is there in the order it is taken, which asks more of the
+    /// server.
+    pub async fn status(&self, in_order: bool) -> Result<ServerStatus> {
+        let s = if in_order {
+            self.client.status_in_order().await?
+        } else {
+            self.client.status().await?
+        };
+        Ok(ServerStatus {
+            running: s.jobs.into_iter().map(Into::into).collect(),
+            waiting: s.queued_episodes.into_iter().map(Into::into).collect(),
+        })
+    }
+
+    /// Whether the server holds back new jobs.
+    pub async fn paused(&self) -> Result<bool> {
+        Ok(self.client.admission().await?.paused)
+    }
+
+    pub async fn set_paused(&self, paused: bool) -> Result<bool> {
+        Ok(self.client.set_paused(paused).await?.paused)
+    }
+
+    pub async fn search(&self, text: String) -> Result<Vec<Show>> {
+        let found = self.client.search(&text).await?;
+        Ok(found.into_iter().map(Into::into).collect())
+    }
+
+    /// The most popular podcasts of a country (`us`), from Apple's public directory.
+    pub async fn charts(&self, country: String, genre: Option<u32>) -> Result<Vec<Show>> {
+        let found = self.directory.top(&country, genre).await?;
+        Ok(found.into_iter().map(Into::into).collect())
+    }
+
+    /// Has the MinusPod server follow a podcast.
+    pub async fn add_feed(&self, feed_url: String) -> Result<()> {
+        Ok(self.client.add_feed(&feed_url).await?)
+    }
+
+    /// Has the server drop a podcast with all its episodes. Copies on the phone stay.
+    pub async fn remove_feed(&self, slug: String) -> Result<()> {
+        match self.client.remove_feed(&slug).await {
+            // Somebody else was faster.
+            Ok(()) | Err(core::Error::NotFound(_)) => {}
+            Err(e) => return Err(e.into()),
+        }
+        let kept = self.store.downloads(self.client.address())?;
+        self.change_up_next(|list| {
+            list.retain(|k| k.slug != slug || kept.iter().any(|d| d.key == *k));
+        })
+    }
+
+    /// All podcasts as an OPML file, which other podcast apps can read.
+    pub async fn export_opml(&self) -> Result<Vec<u8>> {
+        Ok(self.client.export_opml().await?)
+    }
+
+    pub async fn import_opml(&self, file: Vec<u8>) -> Result<ImportReport> {
+        let r = self.client.import_opml(&file).await?;
+        Ok(ImportReport {
+            imported: r.imported,
+            skipped: r.skipped,
+            failed: r.failed,
+        })
+    }
+
+    /// Where the player streams an episode that is not on the phone. It needs the API token.
+    pub fn stream_url(&self, key: EpisodeKey) -> String {
+        self.client.stream_url(&key.slug, &key.episode_id)
+    }
+
+    /// Saves the ad-free audio on the phone. Cancelling the call removes the unfinished file.
+    pub async fn download(
+        &self,
+        episode: Listed,
+        progress: Arc<dyn DownloadProgress>,
+    ) -> Result<Download> {
+        let key = core::EpisodeKey::from(episode.key.clone());
+        self.remember(&episode)?;
+        let server = self.client.address();
+        let path = core::download_path(&self.episodes, server, &key);
+        // Kotlin does not need to hear of every packet.
+        let mut told = 0;
+        let hear = |bytes: u64, total: Option<u64>| {
+            if bytes == 0 || bytes - told >= 256 * 1024 || Some(bytes) == total {
+                told = bytes;
+                progress.at(bytes, total.unwrap_or(0));
+            }
+        };
+        let bytes = self
+            .client
+            .download(&key.slug, &key.episode_id, &path, hear)
+            .await?;
+        let download = core::Download {
+            key,
+            title: episode.title,
+            podcast: episode.podcast,
+            path,
+            bytes,
+        };
+        self.store.add(server, &download)?;
+        Ok(download.into())
+    }
+
+    pub async fn delete(
+        &self,
+        keys: Vec<EpisodeKey>,
+        from_phone: bool,
+        from_server: bool,
+    ) -> Result<DeleteReport> {
+        let downloads = self.store.downloads(self.client.address())?;
+        let targets: Vec<_> = keys
+            .into_iter()
+            .map(|k| {
+                let key = core::EpisodeKey::from(k);
+                let download = downloads.iter().find(|d| d.key == key).cloned();
+                core::DeleteTarget { key, download }
+            })
+            .collect();
+        let report =
+            core::delete(&self.client, &self.store, &targets, from_phone, from_server).await;
+        let server = self.client.address();
+        for key in &report.deleted {
+            // New releases leaves them out from now on.
+            self.store
+                .set_mark(server, key, core::Mark::Archived, true)?;
+        }
+        if from_server {
+            // What is on neither side cannot be played any more.
+            let kept = self.store.downloads(server)?;
+            let gone = |k: &core::EpisodeKey| {
+                report.deleted.contains(k) && !kept.iter().any(|d| d.key == *k)
+            };
+            self.change_up_next(|list| list.retain(|k| !gone(k)))?;
+        }
+        Ok(report.into())
+    }
+
+    pub fn lists(&self) -> Result<Lists> {
+        let server = self.client.address();
+        let known = self.store.known(server)?;
+        let named = |key: core::EpisodeKey| match known.get(&key) {
+            Some(k) => Listed {
+                key: key.into(),
+                title: k.title.clone(),
+                podcast: k.podcast.clone(),
+                duration: k.duration,
+            },
+            None => Listed {
+                podcast: self.podcast_name(&key.slug),
+                key: key.into(),
+                title: String::new(),
+                duration: None,
+            },
+        };
+        let listed = |keys: Vec<_>| keys.into_iter().map(named).collect();
+        let archived = self.store.marked(server, core::Mark::Archived)?.into_iter();
+        let bookmarks = self.store.bookmarks(server)?.into_iter();
+        let downloads = self.store.downloads(server)?.into_iter();
+        let listened = self.store.listened(server)?.into_iter();
+        Ok(Lists {
+            up_next: listed(self.store.up_next(server)?),
+            in_progress: listed(self.store.unfinished(server)?),
+            downloads: downloads.map(Into::into).collect(),
+            starred: listed(self.store.marked(server, core::Mark::Starred)?),
+            archived: archived.map(Into::into).collect(),
+            bookmarks: bookmarks
+                .map(|b| Bookmark {
+                    id: b.id,
+                    episode: named(b.key),
+                    position: b.position,
+                    title: b.title,
+                })
+                .collect(),
+            listened: listened.map(|(k, l)| (k.into(), l.into())).collect(),
+            unplayed: self
+                .store
+                .unplayed(server)?
+                .into_iter()
+                .map(|(slug, (count, newest))| (slug, Unplayed { count, newest }))
+                .collect(),
+            folders: self.store.settings(server, "folder")?,
+            podcasts: self.store.settings(server, "podcast")?,
+        })
+    }
+
+    /// Puts an episode at the start or the end of Up next.
+    pub fn queue(&self, episode: Listed, first: bool) -> Result<()> {
+        self.remember(&episode)?;
+        let key = core::EpisodeKey::from(episode.key);
+        self.change_up_next(|list| {
+            list.retain(|k| *k != key);
+            let at = if first { 0 } else { list.len() };
+            list.insert(at, key);
+        })
+    }
+
+    pub fn unqueue(&self, key: EpisodeKey) -> Result<()> {
+        let key = core::EpisodeKey::from(key);
+        self.change_up_next(|list| list.retain(|k| *k != key))
+    }
+
+    /// Moves an episode to another place in Up next.
+    pub fn move_in_queue(&self, key: EpisodeKey, to: u32) -> Result<()> {
+        let key = core::EpisodeKey::from(key);
+        self.change_up_next(|list| {
+            if let Some(from) = list.iter().position(|k| *k == key) {
+                let key = list.remove(from);
+                list.insert((to as usize).min(list.len()), key);
+            }
+        })
+    }
+
+    pub fn clear_queue(&self) -> Result<()> {
+        self.change_up_next(Vec::clear)
+    }
+
+    /// Saves how far the listener is. Returns false for moves of less than a second, which are
+    /// no progress and are not saved.
+    pub fn save_position(&self, episode: Listed, position: f64, duration: f64) -> Result<bool> {
+        self.remember(&episode)?;
+        let key = core::EpisodeKey::from(episode.key);
+        let server = self.client.address();
+        let old = self.store.listened(server)?.get(&key).copied();
+        let old = old.unwrap_or_default();
+        if !old.finished && (old.position - position).abs() < 1.0 {
+            return Ok(false);
+        }
+        let now = core::Listened {
+            position,
+            duration,
+            finished: false,
+        };
+        self.store.save_listened(server, &key, now)?;
+        Ok(true)
+    }
+
+    /// Marks an episode as played, which also takes it out of Up next, or as not started.
+    pub fn set_played(&self, episode: Listed, played: bool) -> Result<()> {
+        self.remember(&episode)?;
+        let key = core::EpisodeKey::from(episode.key);
+        let server = self.client.address();
+        let known = self.store.listened(server)?.get(&key).map(|l| l.duration);
+        let listened = core::Listened {
+            position: 0.0,
+            duration: known.or(episode.duration).unwrap_or(0.0),
+            finished: played,
+        };
+        self.store.save_listened(server, &key, listened)?;
+        if played {
+            self.change_up_next(|list| list.retain(|k| *k != key))?;
+        }
+        Ok(())
+    }
+
+    pub fn set_starred(&self, episode: Listed, on: bool) -> Result<()> {
+        self.set_mark(&episode, core::Mark::Starred, on)
+    }
+
+    /// Archived episodes are left out of New releases.
+    pub fn set_archived(&self, episode: Listed, on: bool) -> Result<()> {
+        self.set_mark(&episode, core::Mark::Archived, on)
+    }
+
+    /// `title` says what the bookmark is about, for example the words being said.
+    pub fn add_bookmark(&self, episode: Listed, at: f64, title: String) -> Result<()> {
+        self.remember(&episode)?;
+        let title: String = title.chars().take(120).collect();
+        let key = episode.key.into();
+        let server = self.client.address();
+        Ok(self.store.add_bookmark(server, &key, at, title.trim())?)
+    }
+
+    pub fn remove_bookmark(&self, id: i64) -> Result<()> {
+        Ok(self.store.remove_bookmark(id)?)
+    }
+
+    /// Sets the separate sync service. A blank address means that MinusPod is asked itself.
+    pub fn use_sync_service(&self, address: String, token: String) -> Result<()> {
+        *lock(&self.sync_service) = if address.trim().is_empty() {
+            None
+        } else {
+            Some(Client::new(&address, Token::new(&token))?)
+        };
+        Ok(())
+    }
+
+    /// Exchanges listening progress with the other devices. Returns the episodes that changed
+    /// here, or None if nothing did. An empty list means that only Up next
+    /// or the statistics changed.
+    pub async fn sync(&self) -> Result<Option<Vec<EpisodeKey>>> {
+        let service = lock(&self.sync_service).clone();
+        let with = service.as_ref().unwrap_or(&self.client);
+        let changed = core::sync(with, &self.store, self.client.address()).await?;
+        Ok(changed.map(|keys| keys.into_iter().map(Into::into).collect()))
+    }
+
+    pub fn has_unsynced(&self) -> Result<bool> {
+        Ok(self.store.has_unsynced(self.client.address())?)
+    }
+
+    // Search
+
+    /// Searches what the phone knows, which takes no time and no connection.
+    pub fn find_here(&self, words: String) -> Result<Found> {
+        let feeds = lock(&self.feeds).clone();
+        let found = self.store.find(self.client.address(), &words, &feeds)?;
+        Ok(self.found(found))
+    }
+
+    /// Has the server search its podcasts, episodes and transcripts. Nothing is found on an older
+    /// server that cannot do this.
+    pub async fn find_on_server(&self, words: String) -> Result<Found> {
+        let mut found = match self.client.find(&words).await {
+            Err(core::Error::NotFound(_)) => core::Found::default(),
+            other => other?,
+        };
+        self.store
+            .complete(self.client.address(), &mut found.episodes)?;
+        Ok(self.found(found))
+    }
+
+    /// What was searched for lately.
+    pub fn searches(&self) -> Result<Vec<String>> {
+        Ok(self.store.searches()?)
+    }
+
+    pub fn add_search(&self, words: String) -> Result<()> {
+        Ok(self.store.add_search(&words)?)
+    }
+
+    pub fn clear_searches(&self) -> Result<()> {
+        Ok(self.store.clear_searches()?)
+    }
+
+    // Playlists
+
+    /// Reads which episodes there are, for the playlists and the search. False if the server wants
+    /// a break before the rest.
+    pub async fn refresh_index(&self) -> Result<bool> {
+        let feeds = self.client.feeds().await?;
+        Ok(core::refresh_catalog(&self.client, &self.store, &feeds).await?)
+    }
+
+    pub fn playlists(&self) -> Result<Vec<CountedPlaylist>> {
+        let server = self.client.address();
+        let all = self.store.playlists(server)?.into_iter().map(|p| {
+            Ok(CountedPlaylist {
+                episodes: self.store.playlist_count(server, &p)?,
+                playlist: p.into(),
+            })
+        });
+        all.collect()
+    }
+
+    pub fn playlist_episodes(&self, id: i64) -> Result<Vec<Episode>> {
+        let server = self.client.address();
+        let mut all = self.store.playlists(server)?.into_iter();
+        let Some(p) = all.find(|p| p.id == id) else {
+            return Ok(Vec::new());
+        };
+        Ok(self.named(&self.store.playlist_episodes(server, &p)?, ""))
+    }
+
+    /// Returns the playlist's id, which is new if it was 0.
+    pub fn save_playlist(&self, playlist: Playlist) -> Result<i64> {
+        let server = self.client.address();
+        Ok(self.store.save_playlist(server, &playlist.into())?)
+    }
+
+    /// Deletes a playlist, or brings it back.
+    pub fn delete_playlist(&self, id: i64, deleted: bool) -> Result<()> {
+        Ok(self.store.delete_playlist(id, deleted)?)
+    }
+
+    pub fn order_playlists(&self, ids: Vec<i64>) -> Result<()> {
+        Ok(self.store.order_playlists(&ids)?)
+    }
+
+    /// Adds episodes to a playlist that is filled by hand, or takes them out. Returns how many
+    /// that changed.
+    pub fn change_playlist(&self, id: i64, episodes: Vec<Listed>, add: bool) -> Result<u32> {
+        for e in &episodes {
+            self.remember(e)?;
+        }
+        let keys: Vec<_> = episodes.into_iter().map(|e| e.key.into()).collect();
+        Ok(self.store.change_playlist(id, &keys, add)? as u32)
+    }
+
+    pub fn order_playlist(&self, id: i64, keys: Vec<EpisodeKey>) -> Result<()> {
+        let keys: Vec<_> = keys.into_iter().map(Into::into).collect();
+        Ok(self.store.order_playlist(id, &keys)?)
+    }
+
+    /// The episodes that the playlists want to have on the phone.
+    pub fn wanted_downloads(&self) -> Result<Vec<Listed>> {
+        let server = self.client.address();
+        let here = self.store.downloads(server)?;
+        // Deleting an episode archives it, and then it must not come back.
+        let archived = self.store.marked(server, core::Mark::Archived)?;
+        let mut wanted: Vec<Listed> = Vec::new();
+        for p in self.store.playlists(server)? {
+            if p.auto_download == 0 {
+                continue;
+            }
+            let episodes = self.store.playlist_episodes(server, &p)?;
+            for key in core::wanted_downloads(&p, &episodes, &here) {
+                let e = episodes.iter().find(|e| e.key("") == key);
+                let known = wanted.iter().any(|w| w.key == key.clone().into());
+                if let (Some(e), false) = (e, known || archived.contains(&key)) {
+                    wanted.push(self.listed(e));
+                }
+            }
+        }
+        Ok(wanted)
+    }
+
+    // Statistics and history
+
+    /// Counts `real` seconds of listening, in which `content` seconds of the episode went by.
+    /// Of those, `trimmed` were silence that was left out.
+    pub fn add_heard(&self, episode: Listed, real: f64, content: f64, trimmed: f64) -> Result<()> {
+        self.remember(&episode)?;
+        let server = self.client.address();
+        Ok(self
+            .store
+            .add_heard(server, &episode.key.into(), real, content, trimmed)?)
+    }
+
+    pub fn add_skipped(&self, key: EpisodeKey, seconds: f64) -> Result<()> {
+        let server = self.client.address();
+        Ok(self.store.add_skipped(server, &key.into(), seconds)?)
+    }
+
+    pub fn stats(&self) -> Result<Stats> {
+        let s = self.store.stats(self.client.address())?;
+        let days = s.days.into_iter().map(|d| HeardDay {
+            day: d.day,
+            listened: d.listened,
+        });
+        let podcasts = s.podcasts.into_iter().map(|p| MostHeard {
+            podcast: self.podcast_name(&p.slug),
+            slug: p.slug,
+            listened: p.listened,
+        });
+        Ok(Stats {
+            days: days.collect(),
+            podcasts: podcasts.collect(),
+            listened: s.listened,
+            faster: s.faster,
+            trimmed: s.trimmed,
+            skipped: s.skipped,
+            ads: s.ads,
+            finished: s.finished,
+            devices: s.devices,
+        })
+    }
+
+    /// The latest first.
+    pub fn history(&self) -> Result<Vec<Heard>> {
+        let server = self.client.address();
+        let known = self.store.known(server)?;
+        let all = self.store.history(server)?.into_iter().map(|h| {
+            let k = known.get(&h.key);
+            Heard {
+                episode: Listed {
+                    title: k.map(|k| k.title.clone()).unwrap_or_default(),
+                    podcast: match k {
+                        Some(k) => k.podcast.clone(),
+                        None => self.podcast_name(&h.key.slug),
+                    },
+                    duration: k.and_then(|k| k.duration),
+                    key: h.key.into(),
+                },
+                day: h.day,
+            }
+        });
+        Ok(all.collect())
+    }
+
+    pub fn clear_history(&self) -> Result<()> {
+        Ok(self.store.clear_history(self.client.address())?)
+    }
+
+    // What the settings ask for
+
+    /// How many seconds to go back when an episode goes on after a break.
+    pub fn rewind_after_break(&self, key: EpisodeKey) -> Result<f64> {
+        let idle = self.store.idle(self.client.address(), &key.into())?;
+        Ok(core::rewind_after(idle.unwrap_or(0.0)))
+    }
+
+    /// Archives what was played at least so many hours ago, or nothing without a number. `own` has
+    /// the podcasts for which something else is set.
+    pub fn archive_played(
+        &self,
+        after_hours: Option<u32>,
+        starred: bool,
+        own: HashMap<String, Option<u32>>,
+    ) -> Result<()> {
+        let server = self.client.address();
+        if let Some(hours) = after_hours {
+            let others = |slug: &str| !own.contains_key(slug);
+            self.store
+                .archive_played_in(server, hours, starred, others)?;
+        }
+        for (slug, hours) in &own {
+            if let Some(hours) = *hours {
+                self.store
+                    .archive_played_in(server, hours, starred, |s| s == slug)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes files from the phone to make room. Unlike `delete`, it does not archive the episodes.
+    pub async fn forget_downloads(&self, keys: Vec<EpisodeKey>) -> Result<()> {
+        let keys: Vec<_> = keys.into_iter().map(core::EpisodeKey::from).collect();
+        let mut targets = Vec::new();
+        for d in self.store.downloads(self.client.address())? {
+            if keys.contains(&d.key) {
+                targets.push(core::DeleteTarget {
+                    key: d.key.clone(),
+                    download: Some(d),
+                });
+            }
+        }
+        core::delete(&self.client, &self.store, &targets, true, false).await;
+        Ok(())
+    }
+
+    /// Copies one of the listener's own audio files into the app.
+    pub fn add_file(&self, path: String, title: String) -> Result<Download> {
+        let server = self.client.address();
+        let from = Path::new(&path);
+        let file = self.store.add_file(server, &self.episodes, from, &title)?;
+        Ok(file.into())
+    }
+}
+
+impl Server {
+    fn feed(&self, slug: &str) -> Result<core::Feed> {
+        let feeds = lock(&self.feeds);
+        let feed = feeds.iter().find(|f| f.slug == slug).cloned();
+        feed.ok_or_else(|| SubCastError::Other {
+            reason: "The podcasts are not loaded yet.".into(),
+        })
+    }
+
+    fn podcast_name(&self, slug: &str) -> String {
+        let feeds = lock(&self.feeds);
+        let feed = feeds.iter().find(|f| f.slug == slug);
+        feed.map_or(slug, core::Feed::name).to_owned()
+    }
+
+    fn named(&self, episodes: &[core::Episode], feed: &str) -> Vec<Episode> {
+        let named = episodes.iter().map(|e| {
+            let slug = e.feed_slug.as_deref().unwrap_or(feed);
+            Episode::new(e, feed, self.podcast_name(slug))
+        });
+        named.collect()
+    }
+
+    fn listed(&self, e: &core::Episode) -> Listed {
+        let key = e.key("");
+        Listed {
+            title: e.title.clone(),
+            podcast: self.podcast_name(&key.slug),
+            duration: e.duration(),
+            key: key.into(),
+        }
+    }
+
+    fn found(&self, found: core::Found) -> Found {
+        let spoken = found.spoken.into_iter().map(|s| Spoken {
+            episode: Listed {
+                title: s.title,
+                podcast: self.podcast_name(&s.key.slug),
+                duration: None,
+                key: s.key.into(),
+            },
+            words: s.words,
+        });
+        Found {
+            podcasts: found.podcasts,
+            episodes: self.named(&found.episodes, ""),
+            spoken: spoken.collect(),
+        }
+    }
+
+    fn saved_details(&self, key: &core::EpisodeKey) -> Result<Option<Details>> {
+        let saved = self.store.details(self.client.address(), key)?;
+        Ok(saved.map(Into::into))
+    }
+
+    /// Keeps the title, so that the episode can be listed without the server.
+    fn remember(&self, e: &Listed) -> Result<()> {
+        if e.title.is_empty() {
+            return Ok(());
+        }
+        let info = core::EpisodeInfo {
+            key: e.key.clone().into(),
+            title: e.title.clone(),
+            podcast: e.podcast.clone(),
+            duration: e.duration,
+        };
+        Ok(self.store.save_known(self.client.address(), &info)?)
+    }
+
+    fn set_mark(&self, episode: &Listed, mark: core::Mark, on: bool) -> Result<()> {
+        self.remember(episode)?;
+        let key = episode.key.clone().into();
+        Ok(self.store.set_mark(self.client.address(), &key, mark, on)?)
+    }
+
+    fn change_up_next(&self, change: impl FnOnce(&mut Vec<core::EpisodeKey>)) -> Result<()> {
+        let server = self.client.address();
+        let before = self.store.up_next(server)?;
+        let mut list = before.clone();
+        change(&mut list);
+        if list != before {
+            self.store.save_up_next(server, &list)?;
+        }
+        Ok(())
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}

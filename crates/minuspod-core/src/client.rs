@@ -1,0 +1,631 @@
+use std::{fmt, path::Path, time::Duration};
+
+use reqwest::{
+    Method, RequestBuilder, Response, StatusCode,
+    header::{CONTENT_RANGE, CONTENT_TYPE, RANGE, RETRY_AFTER},
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
+use url::Url;
+
+use crate::{
+    Admission, BulkResult, Episode, EpisodeKey, EpisodePage, EpisodeQuery, Error, Feed, FeedType,
+    Found, ProcessingStatus, Redo, Result, Show, Sort, Spoken,
+    details::{Chapter, Details, Segment, ShowDetails, read_feed},
+    model::{ImportReport, LatestEpisode},
+    remote::Piece,
+};
+
+/// What every connection of the app has in common.
+pub(crate) fn http() -> reqwest::ClientBuilder {
+    let http = reqwest::Client::builder()
+        .user_agent(concat!("SubCast/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(10));
+    #[cfg(target_os = "android")]
+    let http = http.tls_certs_only(crate::android::trusted());
+    http
+}
+
+/// The server accepts at most this many episodes in one bulk call.
+pub(crate) const BULK_LIMIT: usize = 500;
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const IMPORT_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// An API token. Its value never shows in debug output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Token(String);
+
+impl Token {
+    /// None for blank input: a server without a password needs no token.
+    pub fn new(value: &str) -> Option<Self> {
+        let value = value.trim();
+        (!value.is_empty()).then(|| Self(value.to_owned()))
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Token(hidden)")
+    }
+}
+
+/// A connection to one MinusPod server. Cheap to clone.
+#[derive(Debug, Clone)]
+pub struct Client {
+    pub(crate) http: reqwest::Client,
+    base: Url,
+    token: Option<Token>,
+}
+
+impl Client {
+    pub fn new(address: &str, token: Option<Token>) -> Result<Self> {
+        let http = http().read_timeout(REQUEST_TIMEOUT).build()?;
+        Ok(Self {
+            http,
+            base: parse_address(address)?,
+            token,
+        })
+    }
+
+    /// The address in one normal form. Also the key that local downloads are filed under.
+    pub fn address(&self) -> &str {
+        self.base.as_str().trim_end_matches('/')
+    }
+
+    pub fn token(&self) -> Option<&Token> {
+        self.token.as_ref()
+    }
+
+    /// The same server through new connections, for use on another runtime.
+    pub(crate) fn fresh(&self) -> Result<Self> {
+        Ok(Self {
+            http: http().read_timeout(REQUEST_TIMEOUT).build()?,
+            ..self.clone()
+        })
+    }
+
+    /// The same server, for calls that it answers only after a long silence.
+    pub(crate) fn patient(&self) -> Result<Self> {
+        Ok(Self {
+            http: http().build()?,
+            ..self.clone()
+        })
+    }
+
+    pub async fn feeds(&self) -> Result<Vec<Feed>> {
+        #[derive(Deserialize)]
+        struct Body {
+            feeds: Vec<Feed>,
+        }
+        let req = self.get(&["feeds"]).query(&[("sortBy", "title")]);
+        Ok(json::<Body>(req).await?.feeds)
+    }
+
+    /// The newest episodes of every podcast in one list, at most `per_feed` (1 to 20) of each.
+    /// Each has its `feed_slug` set.
+    pub async fn new_releases(&self, per_feed: u32) -> Result<Vec<Episode>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Row {
+            #[serde(flatten)]
+            feed: Feed,
+            #[serde(default)]
+            latest_episodes: Vec<LatestEpisode>,
+        }
+        #[derive(Deserialize)]
+        struct Body {
+            feeds: Vec<Row>,
+        }
+        let req = self.get(&["feeds"]).query(&[
+            ("includeLatestEpisodes", "true"),
+            ("episodesPerFeed", &per_feed.to_string()),
+        ]);
+        let mut all = Vec::new();
+        for row in json::<Body>(req).await?.feeds {
+            // The recents feed only repeats episodes of the others.
+            if row.feed.feed_type == FeedType::Recents {
+                continue;
+            }
+            for e in row.latest_episodes {
+                let e = e.into_episode(&row.feed.slug);
+                all.push(e.map_err(|e| Error::Decode(e.to_string()))?);
+            }
+        }
+        all.sort_by(|a, b| b.published.cmp(&a.published));
+        Ok(all)
+    }
+
+    /// The raw image, or None when the server has no artwork for the feed.
+    pub async fn artwork(&self, slug: &str) -> Result<Option<Vec<u8>>> {
+        image(self.get(&["feeds", slug, "artwork"])).await
+    }
+
+    /// The episode's own cover as a small image. The server answers with the feed's cover when
+    /// the episode has none.
+    pub async fn episode_artwork(&self, slug: &str, episode_id: &str) -> Result<Option<Vec<u8>>> {
+        let req = self.get(&["feeds", slug, "episodes", episode_id, "artwork"]);
+        image(req.query(&[("size", "thumb")])).await
+    }
+
+    pub async fn episodes(
+        &self,
+        query: &EpisodeQuery,
+        offset: u64,
+        limit: u32,
+    ) -> Result<EpisodePage> {
+        let (by, dir) = match query.sort {
+            Sort::Newest => ("published_at", "desc"),
+            Sort::Oldest => ("published_at", "asc"),
+            Sort::TitleAz => ("title", "asc"),
+            Sort::TitleZa => ("title", "desc"),
+        };
+        let mut req = self
+            .get(&["feeds", &query.slug, "episodes"])
+            .query(&[("offset", offset), ("limit", limit.into())])
+            .query(&[("sort_by", by), ("sort_dir", dir)]);
+        let search = query.search.trim();
+        if !search.is_empty() {
+            req = req.query(&[("search", search)]);
+        }
+        json(req).await
+    }
+
+    /// All that is known about a show and the episodes in its feed.
+    pub async fn show_details(&self, feed: &Feed) -> Result<ShowDetails> {
+        let api = json::<Value>(self.get(&["feeds", &feed.slug])).await?;
+        let mut all = self.served_feed(feed).await.unwrap_or_default();
+        all.show = Details::from_api(&api).or(&all.show);
+        Ok(all)
+    }
+
+    /// One episode with its show notes, chapters and transcript.
+    pub async fn episode_details(&self, feed: &Feed, id: &str) -> Result<(Episode, Details)> {
+        let api = json::<Value>(self.get(&["feeds", &feed.slug, "episodes", id])).await?;
+        let mut details = Details::from_api(&api);
+        if api["chaptersAvailable"].as_bool() == Some(true) {
+            #[derive(Deserialize)]
+            struct Body {
+                chapters: Vec<Chapter>,
+            }
+            let req = self.public(feed, &["episodes", &feed.slug, id, "chapters.json"]);
+            // The rest is still worth having without them.
+            if let Ok(body) = json::<Body>(req).await {
+                details.chapters = body.chapters;
+            }
+        }
+        if !details.transcript.is_empty() {
+            #[derive(Deserialize)]
+            struct Body {
+                segments: Vec<Segment>,
+            }
+            let req = self.get(&["feeds", &feed.slug, "episodes", id, "final-segments"]);
+            details.segments = match json::<Body>(req).await {
+                Ok(body) => body.segments,
+                // The times in the plain transcript are from before the cuts.
+                Err(_) if details.ads_removed == 0 => Segment::parse(&details.transcript),
+                Err(_) => Vec::new(),
+            };
+        }
+        let mut episode = Episode::deserialize(&api).map_err(|e| Error::Decode(e.to_string()))?;
+        episode.feed_slug = Some(feed.slug.clone());
+        Ok((episode, details))
+    }
+
+    /// Nothing if the server cannot make the feed right now, for example while the publisher is
+    /// down.
+    async fn served_feed(&self, feed: &Feed) -> Option<ShowDetails> {
+        let req = self.public(feed, &[&feed.slug]).timeout(REQUEST_TIMEOUT);
+        let xml = send(req).await.ok()?.text().await.ok()?;
+        let slug = feed.slug.clone();
+        // A big feed takes long enough to read that it would hold up other work.
+        tokio::task::spawn_blocking(move || read_feed(&xml, &slug))
+            .await
+            .ok()?
+    }
+
+    /// An address meant for podcast apps. They use the feed key instead of the API token.
+    fn public(&self, feed: &Feed, path: &[&str]) -> RequestBuilder {
+        let mut url = self.base.clone();
+        url.path_segments_mut()
+            .expect("parse_address only accepts http and https")
+            .pop_if_empty()
+            .extend(path);
+        let key = Url::parse(&feed.feed_url).ok().and_then(|u| {
+            let mut pairs = u.query_pairs();
+            pairs.find(|(k, _)| k == "key").map(|(_, v)| v.into_owned())
+        });
+        if let Some(key) = key {
+            url.query_pairs_mut().append_pair("key", &key);
+        }
+        self.http.get(url)
+    }
+
+    /// Exchanges listening progress. `NotFound` means that this server does not keep it.
+    pub(crate) async fn listening_sync(
+        &self,
+        req: &listening_protocol::Request,
+    ) -> Result<listening_protocol::Answer> {
+        json(
+            self.request(Method::POST, listening_protocol::PATH)
+                .json(req),
+        )
+        .await
+    }
+
+    pub async fn status(&self) -> Result<ProcessingStatus> {
+        json(self.get(&["status"])).await
+    }
+
+    pub async fn admission(&self) -> Result<Admission> {
+        json(self.get(&["status", "processing-admission"])).await
+    }
+
+    /// Pauses or resumes new jobs. Jobs already running finish either way.
+    pub async fn set_paused(&self, paused: bool) -> Result<Admission> {
+        let req = self.request(Method::PUT, &["status", "processing-admission"]);
+        json(req.json(&json!({ "paused": paused }))).await
+    }
+
+    pub async fn search(&self, query: &str) -> Result<Vec<Show>> {
+        #[derive(Deserialize)]
+        struct Body {
+            results: Vec<Show>,
+        }
+        Ok(
+            json::<Body>(self.get(&["podcast-search"]).query(&[("q", query)]))
+                .await?
+                .results,
+        )
+    }
+
+    /// Searches the podcasts and episodes on the server, including what is said in them.
+    pub async fn find(&self, words: &str) -> Result<Found> {
+        #[derive(Deserialize)]
+        struct ShowRow {
+            slug: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SpokenRow {
+            feed_slug: String,
+            episode_id: String,
+            #[serde(default)]
+            title: Option<String>,
+            #[serde(default)]
+            snippet: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Body {
+            #[serde(default)]
+            shows: Vec<ShowRow>,
+            #[serde(default)]
+            episodes: Vec<Value>,
+            #[serde(default)]
+            transcripts: Vec<SpokenRow>,
+        }
+        let req = self.get(&["search"]).query(&[
+            ("q", words),
+            ("groups", "shows,episodes,transcripts"),
+            ("limit", "50"),
+        ]);
+        let body = json::<Body>(req).await?;
+        let episodes = body.episodes.into_iter().filter_map(|mut e| {
+            e["published"] = e["publishDate"].take();
+            Episode::deserialize(e).ok()
+        });
+        let spoken = body.transcripts.into_iter().map(|t| Spoken {
+            key: EpisodeKey {
+                slug: t.feed_slug,
+                episode_id: t.episode_id,
+            },
+            title: t.title.unwrap_or_default(),
+            podcast: String::new(),
+            // The server marks the words it found with control characters.
+            words: t
+                .snippet
+                .unwrap_or_default()
+                .replace(['\u{2}', '\u{3}'], ""),
+        });
+        Ok(Found {
+            podcasts: body.shows.into_iter().map(|s| s.slug).collect(),
+            episodes: episodes.collect(),
+            spoken: spoken.collect(),
+        })
+    }
+
+    pub async fn add_feed(&self, source_url: &str) -> Result<()> {
+        let req = self.request(Method::POST, &["feeds"]);
+        done(req.json(&json!({ "sourceUrl": source_url }))).await
+    }
+
+    /// Takes a podcast off the server, with everything the server made from it.
+    pub async fn remove_feed(&self, slug: &str) -> Result<()> {
+        done(self.request(Method::DELETE, &["feeds", slug])).await
+    }
+
+    /// The podcasts on the server as an OPML file, which other podcast apps can read. It has the
+    /// publishers' own feed addresses.
+    pub async fn export_opml(&self) -> Result<Vec<u8>> {
+        let req = self.get(&["feeds", "export-opml"]);
+        let res = send(req.query(&[("mode", "original")]).timeout(REQUEST_TIMEOUT)).await?;
+        Ok(res.bytes().await?.to_vec())
+    }
+
+    /// Adds every podcast in an OPML file. Those already on the server are skipped.
+    pub async fn import_opml(&self, file: &[u8]) -> Result<ImportReport> {
+        // Unlikely enough to appear in a list of podcasts.
+        const BOUNDARY: &str = "subcast-opml-7d1f0c52e9b84a36";
+        let mut body = format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"opml\"; \
+             filename=\"podcasts.opml\"\r\nContent-Type: text/x-opml\r\n\r\n"
+        )
+        .into_bytes();
+        body.extend_from_slice(file);
+        body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
+        let kind = format!("multipart/form-data; boundary={BOUNDARY}");
+        let patient = self.patient()?;
+        let req = patient.request(Method::POST, &["feeds", "import-opml"]);
+        // The server looks up every address before it answers.
+        let req = req
+            .header(CONTENT_TYPE, kind)
+            .body(body)
+            .timeout(IMPORT_TIMEOUT);
+        Ok(send(req).await?.json().await?)
+    }
+
+    /// Has the server fetch an episode and remove its ads, whether it is new or failed before.
+    /// It starts at once if the server is free and otherwise goes to the front of the queue.
+    ///
+    /// This is the route for one episode. The bulk one allows only 5 calls a minute.
+    pub async fn process(&self, slug: &str, episode_id: &str) -> Result<()> {
+        let key = EpisodeKey {
+            slug: slug.to_owned(),
+            episode_id: episode_id.to_owned(),
+        };
+        self.redo(&key, Redo::Again).await
+    }
+
+    pub async fn cancel(&self, slug: &str, episode_id: &str) -> Result<()> {
+        done(self.request(
+            Method::POST,
+            &["feeds", slug, "episodes", episode_id, "cancel"],
+        ))
+        .await
+    }
+
+    /// Where a player can stream the ad-free audio. It has to send the API token as a bearer token.
+    pub fn stream_url(&self, slug: &str, episode_id: &str) -> String {
+        self.url(&["feeds", slug, "episodes", episode_id, "processed.mp3"])
+            .into()
+    }
+
+    /// The same for the audio as the publisher made it, with the ads. Not every episode has it.
+    pub fn original_url(&self, slug: &str, episode_id: &str) -> String {
+        self.url(&["feeds", slug, "episodes", episode_id, "original.mp3"])
+            .into()
+    }
+
+    /// Removes the processed audio of up to 500 episodes of one feed. The episodes stay listed and
+    /// can be processed again, local feeds included: the server keeps their only original.
+    /// (`DELETE /feeds/{slug}/episodes/{id}` would erase that too, so the app does not use it.)
+    pub async fn delete_processed(&self, slug: &str, episode_ids: &[&str]) -> Result<BulkResult> {
+        self.bulk(slug, "delete", episode_ids).await
+    }
+
+    /// Saves the ad-free audio to `dest` and returns its size. It is written to a `.part` file
+    /// first, so `dest` only ever holds a complete episode. Dropping the future cancels it.
+    pub async fn download(
+        &self,
+        slug: &str,
+        episode_id: &str,
+        dest: &Path,
+        mut progress: impl FnMut(u64, Option<u64>),
+    ) -> Result<u64> {
+        let mut res =
+            send(self.get(&["feeds", slug, "episodes", episode_id, "processed.mp3"])).await?;
+        let expected = res.content_length();
+        if let Some(dir) = dest.parent() {
+            tokio::fs::create_dir_all(dir).await?;
+        }
+        let part = PartFile(dest.with_extension("part"));
+        let mut file = tokio::fs::File::create(&part.0).await?;
+        let mut got = 0;
+        progress(0, expected);
+        while let Some(chunk) = res.chunk().await? {
+            file.write_all(&chunk).await?;
+            got += chunk.len() as u64;
+            progress(got, expected);
+        }
+        file.flush().await?;
+        file.sync_all().await?;
+        drop(file);
+        if let Some(expected) = expected.filter(|e| *e != got) {
+            return Err(Error::Truncated { got, expected });
+        }
+        tokio::fs::rename(&part.0, dest).await?;
+        Ok(got)
+    }
+
+    /// Part of an episode's audio, for playing it while it comes in. `file` is the name of the
+    /// version to play.
+    pub(crate) async fn piece(
+        &self,
+        key: &EpisodeKey,
+        file: &str,
+        from: u64,
+        size: u64,
+    ) -> Result<Piece> {
+        let req = self.get(&["feeds", &key.slug, "episodes", &key.episode_id, file]);
+        let range = format!("bytes={from}-{}", from + size - 1);
+        let res = send(req.header(RANGE, range).timeout(REQUEST_TIMEOUT)).await?;
+        let whole = res.status() != StatusCode::PARTIAL_CONTENT;
+        // bytes 0-524287/44900000
+        let range = res.headers().get(CONTENT_RANGE);
+        let total = range
+            .and_then(|v| v.to_str().ok()?.rsplit('/').next()?.parse().ok())
+            .or(res.content_length());
+        let bytes = res.bytes().await?.to_vec();
+        let got = bytes.len() as u64;
+        let total = total.unwrap_or(got);
+        let expected = if whole {
+            total
+        } else {
+            size.min(total - from.min(total))
+        };
+        if got != expected {
+            return Err(Error::Truncated { got, expected });
+        }
+        Ok(Piece {
+            whole,
+            total,
+            bytes,
+        })
+    }
+
+    async fn bulk(&self, slug: &str, action: &str, episode_ids: &[&str]) -> Result<BulkResult> {
+        let req = self.request(Method::POST, &["feeds", slug, "episodes", "bulk"]);
+        json(req.json(&json!({ "action": action, "episodeIds": episode_ids }))).await
+    }
+
+    fn get(&self, path: &[&str]) -> RequestBuilder {
+        self.request(Method::GET, path)
+    }
+
+    fn url(&self, path: &[&str]) -> Url {
+        let mut url = self.base.clone();
+        url.path_segments_mut()
+            .expect("parse_address only accepts http and https")
+            .pop_if_empty()
+            .extend(["api", "v1"])
+            .extend(path);
+        url
+    }
+
+    pub(crate) fn request(&self, method: Method, path: &[&str]) -> RequestBuilder {
+        let req = self.http.request(method, self.url(path));
+        match &self.token {
+            Some(token) => req.bearer_auth(token.expose()),
+            None => req,
+        }
+    }
+}
+
+/// Removes an unfinished download, including when the user cancels it.
+pub(crate) struct PartFile(pub(crate) std::path::PathBuf);
+
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        // Already renamed after a complete download, so a missing file is expected.
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn parse_address(input: &str) -> Result<Url> {
+    let input = input.trim();
+    let full = if input.contains("://") {
+        input.to_owned()
+    } else {
+        format!("http://{input}")
+    };
+    let mut url = Url::parse(&full).map_err(|_| Error::InvalidAddress)?;
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() || !url.username().is_empty() {
+        return Err(Error::InvalidAddress);
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    // People paste the address from the browser, which ends in /ui/ or /api/v1.
+    let path = url.path().trim_end_matches('/');
+    let path = path
+        .strip_suffix("/api/v1")
+        .or_else(|| path.strip_suffix("/ui"))
+        .unwrap_or(path);
+    let path = path.to_owned();
+    url.set_path(&path);
+    Ok(url)
+}
+
+pub(crate) async fn json<T: DeserializeOwned>(req: RequestBuilder) -> Result<T> {
+    Ok(send(req.timeout(REQUEST_TIMEOUT)).await?.json().await?)
+}
+
+pub(crate) async fn image(req: RequestBuilder) -> Result<Option<Vec<u8>>> {
+    match send(req.timeout(REQUEST_TIMEOUT)).await {
+        Ok(res) => Ok(Some(res.bytes().await?.to_vec())),
+        Err(Error::NotFound(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+async fn done(req: RequestBuilder) -> Result<()> {
+    send(req.timeout(REQUEST_TIMEOUT)).await.map(drop)
+}
+
+pub(crate) async fn send(req: RequestBuilder) -> Result<Response> {
+    let res = req.send().await?;
+    let status = res.status();
+    if status.is_success() {
+        return Ok(res);
+    }
+    let retry_after_secs = res
+        .headers()
+        .get(RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok());
+    #[derive(Deserialize)]
+    struct Body {
+        error: String,
+    }
+    let message = res
+        .json::<Body>()
+        .await
+        .map(|b| b.error)
+        .unwrap_or_default();
+    Err(match status {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Error::Unauthorized(message),
+        StatusCode::NOT_FOUND => Error::NotFound(message),
+        StatusCode::TOO_MANY_REQUESTS => Error::RateLimited { retry_after_secs },
+        _ => Error::Server {
+            status: status.as_u16(),
+            message,
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_are_normalised() {
+        for (input, want) in [
+            ("minuspod.local:8000", "http://minuspod.local:8000"),
+            (" http://10.0.0.5:8000/ ", "http://10.0.0.5:8000"),
+            ("https://pod.example.com/ui/", "https://pod.example.com"),
+            (
+                "https://example.com/minuspod/api/v1",
+                "https://example.com/minuspod",
+            ),
+        ] {
+            assert_eq!(Client::new(input, None).unwrap().address(), want, "{input}");
+        }
+        for bad in ["", "ftp://x", "http://", "http://user:pw@host"] {
+            assert_eq!(
+                Client::new(bad, None).unwrap_err(),
+                Error::InvalidAddress,
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn token_is_hidden_from_debug_output() {
+        let client = Client::new("host", Token::new("mp_secret")).unwrap();
+        assert!(!format!("{client:?}").contains("mp_secret"));
+        assert_eq!(Token::new("  "), None);
+    }
+}

@@ -1,0 +1,1987 @@
+//! Clicks through the real views. Nothing here talks to a server or to Credential Manager.
+
+use iced_test::Simulator;
+use minuspod_core::{EpisodeStatus, Job};
+use serde_json::json;
+
+use super::*;
+use crate::{audio::State, theme, view};
+
+fn key(id: &str) -> EpisodeKey {
+    EpisodeKey {
+        slug: "night-freight".into(),
+        episode_id: id.into(),
+    }
+}
+
+/// One episode on this PC (1), one only on the server (2), one not processed (3).
+fn app() -> (App, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path().into());
+    let client = Client::new("minuspod.test:8000", None).unwrap();
+    let path = dir.path().join("1.mp3");
+    std::fs::write(&path, "audio").unwrap();
+    let (title, podcast) = ("The 3 a.m. switchyard".into(), "Night Freight".into());
+    let saved = Download {
+        key: key("1"),
+        title,
+        podcast,
+        path,
+        bytes: 44_900_000,
+    };
+    app.store
+        .as_ref()
+        .unwrap()
+        .add(client.address(), &saved)
+        .unwrap();
+    let mut s = Session::new(client);
+    s.feeds_known = true;
+    s.page = Page::Podcast("night-freight".into());
+    s.feeds =
+        serde_json::from_value(json!([{ "slug": "night-freight", "title": "Night Freight" }]))
+            .unwrap();
+    app.session = Some(s);
+    app.reload_downloads();
+    let _ = app.event(episodes("night-freight"));
+    (app, dir)
+}
+
+fn episodes(slug: &str) -> Event {
+    let page = json!({ "total": 3, "episodes": [
+        { "episodeId": "1", "title": "The 3 a.m. switchyard", "status": "completed", "timeSaved": 372 },
+        { "episodeId": "2", "title": "A union hall in Galesburg", "status": "completed" },
+        { "episodeId": "3", "title": "Bonus: scanner tape", "status": "discovered" },
+    ]});
+    Event::Episodes {
+        query: EpisodeQuery {
+            slug: slug.into(),
+            ..Default::default()
+        },
+        offset: 0,
+        result: Ok(serde_json::from_value(page).unwrap()),
+    }
+}
+
+fn show(title: &str, feed_url: &str) -> Show {
+    Show {
+        title: title.into(),
+        author: "Docket Nine".into(),
+        feed_url: feed_url.into(),
+        ..Default::default()
+    }
+}
+
+fn up_next(app: &App) -> Vec<&str> {
+    let s = app.session.as_ref().unwrap();
+    s.up_next.iter().map(|k| k.episode_id.as_str()).collect()
+}
+
+fn ui(app: &App) -> Simulator<'_, Message> {
+    Simulator::with_size(iced::Settings::default(), [1280.0, 820.0], view::root(app))
+}
+
+/// Clicks some text and runs whatever the app does about it.
+fn click(app: &mut App, label: &str) {
+    let mut ui = ui(app);
+    ui.click(label)
+        .unwrap_or_else(|e| panic!("cannot click {label:?}: {e}"));
+    let messages: Vec<_> = ui.into_messages().collect();
+    for m in messages {
+        let _ = app.update(m);
+    }
+}
+
+#[test]
+fn each_delete_button_deletes_at_once_and_only_from_its_place() {
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Popup(Popup::Episode(key("1"))));
+    assert!(ui(&app).find("Delete from server").is_ok());
+    let sent = |app: &mut App, from| app.event(Event::Delete(vec![key("1")], from)).units();
+    assert_eq!(sent(&mut app, From::ThisPc), 1);
+    let s = app.session.as_ref().unwrap();
+    assert!(s.deleting.contains(&key("1")));
+    // A second press while it is on its way does nothing.
+    assert_eq!(sent(&mut app, From::ThisPc), 0);
+    let report = DeleteReport {
+        device_deleted: 1,
+        device_freed_bytes: 44_900_000,
+        deleted: vec![key("1")],
+        ..Default::default()
+    };
+    let _ = app.event(Event::Deleted(vec![key("1")], From::ThisPc, report));
+    let text = "Deleted 1 episode from this PC, freeing 44.9 MB.";
+    assert!(ui(&app).find(text).is_ok());
+    assert!(app.session.as_ref().unwrap().deleting.is_empty());
+    let row = |app: &App| {
+        let mut ui = ui(app);
+        let row = ui.find("Bonus: scanner tape").unwrap();
+        row.visible_bounds().unwrap()
+    };
+    // No row moves under the mouse when the message comes or goes.
+    let before = row(&app);
+    let _ = app.update(Message::NoticeRead(text.into()));
+    assert!(app.notice.is_none());
+    assert_eq!(row(&app), before);
+}
+
+#[test]
+fn deleting_from_this_pc_leaves_out_what_is_not_there() {
+    let (mut app, _dir) = app();
+    let task = app.event(Event::Delete(vec![key("2")], From::ThisPc));
+    assert_eq!(task.units(), 0);
+    assert!(ui(&app).find("None of these are on this PC.").is_ok());
+}
+
+#[test]
+fn deleted_and_archived_episodes_leave_new_releases() {
+    let (mut app, _dir) = app();
+    let list = |gone: bool| {
+        let row = |id: &str, title: &str, gone: bool| {
+            json!({ "feedSlug": "night-freight", "episodeId": id, "title": title,
+                "status": if gone { "discovered" } else { "completed" }, "audioRemoved": gone })
+        };
+        let rows = json!([
+            row("1", "On both", false),
+            row("2", "Server only", gone),
+            row("3", "Third", false)
+        ]);
+        Event::Released(Ok(serde_json::from_value(rows).unwrap()))
+    };
+    let _ = app.event(Event::Open(Page::NewReleases));
+    let _ = app.event(list(false));
+    assert!(ui(&app).find("Server only").is_ok());
+    let report = DeleteReport {
+        server_deleted: 1,
+        deleted: vec![key("2")],
+        ..Default::default()
+    };
+    let _ = app.event(Event::Deleted(vec![key("2")], From::Server, report));
+    assert!(ui(&app).find("Server only").is_err() && ui(&app).find("Third").is_ok());
+    // Deleted in MinusPod itself or on another device.
+    app.session.as_mut().unwrap().archived.clear();
+    let _ = app.event(list(true));
+    assert!(ui(&app).find("Server only").is_err());
+    let _ = app.event(Event::SetMark(key("3"), Mark::Archived, true));
+    assert!(ui(&app).find("Third").is_err() && ui(&app).find("On both").is_ok());
+}
+
+#[test]
+fn many_episodes_are_ticked_and_handled_together() {
+    let (mut app, _dir) = app();
+    click(&mut app, "Select all");
+    assert!(ui(&app).find("3 selected").is_ok());
+    // The third has no sound yet, so it is not queued.
+    click(&mut app, "Play last");
+    assert_eq!(up_next(&app), ["1", "2"]);
+    assert!(app.session.as_ref().unwrap().selected.is_empty());
+    let _ = app.event(Event::Select(key("1"), true));
+    let _ = app.event(Event::Select(key("2"), true));
+    click(&mut app, "Delete from server");
+    let s = app.session.as_ref().unwrap();
+    assert_eq!(s.deleting.len(), 2);
+}
+
+#[test]
+fn the_main_screen_comes_first_and_leads_to_the_connection() {
+    let (mut app, _dir) = app();
+    app.session = None;
+    assert!(ui(&app).find("Welcome to SubCast").is_ok());
+    click(&mut app, "Set up the connection");
+    assert!(ui(&app).find("Server address").is_ok());
+    click(&mut app, "Not now");
+    assert!(ui(&app).find("Welcome to SubCast").is_ok());
+}
+
+#[test]
+fn a_silent_server_still_opens_the_main_screen_with_the_downloads() {
+    let (mut app, _dir) = app();
+    let client = Client::new("minuspod.test:8000", None).unwrap();
+    let _ = app.open(client, None);
+    assert!(ui(&app).find("Loading your podcasts").is_ok());
+    let _ = app.event(Event::Feeds(Err(Error::Network("down".into()))));
+    assert!(ui(&app).find("Your server is not answering").is_ok());
+    let _ = app.event(Event::Open(Page::Downloads));
+    assert!(ui(&app).find("The 3 a.m. switchyard").is_ok());
+    // Once it is back, the podcasts are asked for again.
+    let back = app.event(Event::Status(Ok(ProcessingStatus::default())));
+    assert_eq!(back.units(), 1);
+    let _ = app.event(Event::Feeds(Err(Error::Unauthorized(String::new()))));
+    click(&mut app, "Sign in again");
+    assert!(ui(&app).find("Your MinusPod server").is_ok());
+}
+
+#[test]
+fn podcasts_can_be_shown_in_three_ways_and_removed_with_a_way_back() {
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Open(Page::Podcasts));
+    for layout in [Layout::Tiles, Layout::List, Layout::Details] {
+        let _ = app.event(Event::Layout(layout));
+        assert!(ui(&app).find("Night Freight").is_ok(), "{layout:?}");
+        assert_eq!(config::load_prefs(&app.dir).layout, layout);
+    }
+    let gone = |app: &App| ui(app).find("No podcasts yet").is_ok();
+    app.session.as_mut().unwrap().feeds_known = true;
+    click(&mut app, "Select all");
+    click(&mut app, "Remove from server");
+    assert!(gone(&app));
+    click(&mut app, "Undo");
+    assert!(!gone(&app));
+    // The timer of the removal that was taken back must not end the next one early.
+    let _ = app.event(Event::RemoveFeeds(vec!["night-freight".into()]));
+    assert_eq!(app.event(Event::TimeIsUp(1)).units(), 0);
+    assert!(app.session.as_ref().unwrap().leaving.is_some());
+    assert_eq!(app.event(Event::TimeIsUp(2)).units(), 1);
+    assert!(ui(&app).find("Undo").is_err() && gone(&app));
+}
+
+#[test]
+fn a_right_click_opens_the_menu_inside_the_window() {
+    use iced::{Event as Raw, mouse};
+    let (mut app, _dir) = app();
+    let mut ui_ = ui(&app);
+    let row = ui_.find("A union hall in Galesburg").unwrap();
+    ui_.point_at(row.visible_bounds().unwrap().center());
+    let press = mouse::Event::ButtonPressed(mouse::Button::Right);
+    ui_.simulate([Raw::Mouse(press)]);
+    let messages: Vec<_> = ui_.into_messages().collect();
+    for m in messages {
+        let _ = app.update(m);
+    }
+    let s = app.session.as_ref().unwrap();
+    assert_eq!(s.popup.as_ref().unwrap().0, Popup::Episode(key("2")));
+    assert!(app.pointer.x > 200.0 && app.pointer.y > 100.0);
+    click(&mut app, "Star episode");
+    let s = app.session.as_ref().unwrap();
+    assert!(s.popup.is_none() && s.starred == [key("2")]);
+    let _ = app.event(Event::Open(Page::Saved));
+    assert!(ui(&app).find("A union hall in Galesburg").is_ok());
+}
+
+/// Episode 1 plays, with chapters and a transcript.
+fn narrated_app() -> (App, tempfile::TempDir) {
+    let (mut app, dir) = playing_app();
+    let chapter = |start_time, title: &str| minuspod_core::Chapter {
+        start_time,
+        title: title.into(),
+        ..Default::default()
+    };
+    let said = |start: f64, text: &str| minuspod_core::Segment {
+        start,
+        end: start + 5.0,
+        text: text.into(),
+    };
+    let details = Details {
+        chapters: vec![
+            chapter(0.0, "Cold open"),
+            chapter(90.0, "Into the yard"),
+            chapter(600.0, "Couplers and air"),
+        ],
+        transcript: "x".into(),
+        segments: vec![
+            said(0.0, "Good evening."),
+            said(95.0, "The yard is awake."),
+            said(300.0, "A coupler closes."),
+            said(700.0, "Air comes up."),
+        ],
+        ..Details::default()
+    };
+    let episode = app.session.as_ref().unwrap().episodes[0].clone();
+    let _ = app.event(Event::EpisodeDetails(key("1"), Ok((episode, details))));
+    (app, dir)
+}
+
+#[test]
+fn chapters_are_named_in_the_bar_and_lead_there() {
+    let (mut app, _dir) = narrated_app();
+    click(&mut app, "2 of 3  Into the yard");
+    assert_eq!(
+        app.session.as_ref().unwrap().popup.as_ref().unwrap().0,
+        Popup::Chapters
+    );
+    click(&mut app, "Couplers and air");
+    assert_eq!(now(&app).position, 600.0);
+    assert!(app.session.as_ref().unwrap().popup.is_none());
+}
+
+#[test]
+fn the_narration_follows_the_voice_until_it_is_scrolled() {
+    let (mut app, _dir) = narrated_app();
+    let _ = app.event(Event::Open(Page::Narration));
+    assert_eq!(now(&app).passage(), Some(1));
+    assert!(ui(&app).find("A coupler closes.").is_ok());
+    let _ = app.event(Event::Read(Some(1)));
+    let state = report(&app, 110.0, true);
+    let _ = app.heard(state);
+    assert_eq!(app.session.as_ref().unwrap().reading, Some(2));
+    click(&mut app, "Back to the voice");
+    assert_eq!(app.session.as_ref().unwrap().reading, None);
+    click(&mut app, "Air comes up.");
+    assert_eq!(now(&app).position, 700.0);
+}
+
+#[test]
+fn a_bookmark_keeps_the_words_and_the_place() {
+    let (mut app, _dir) = narrated_app();
+    let _ = app.event(Event::Bookmark);
+    let s = app.session.as_ref().unwrap();
+    let mark = s.bookmarks[0].clone();
+    assert_eq!((mark.position, &*mark.title), (100.0, "The yard is awake."));
+    let _ = app.control(Control::SeekTo(800.0));
+    let _ = app.event(Event::Open(Page::Saved));
+    click(&mut app, "The yard is awake.");
+    assert_eq!(now(&app).position, 100.0);
+    let _ = app.event(Event::RemoveBookmark(mark.id));
+    app.load_lists();
+    assert!(app.session.as_ref().unwrap().bookmarks.is_empty());
+}
+
+#[test]
+fn speed_and_volume_are_remembered() {
+    let (mut app, _dir) = playing_app();
+    let _ = app.event(Event::Popup(Popup::Speed));
+    click(&mut app, "1.4x");
+    let _ = app.event(Event::Volume(0.5));
+    let _ = app.event(Event::Mute);
+    assert_eq!(app.prefs.volume, 0.0);
+    let _ = app.event(Event::Mute);
+    let kept = config::load_prefs(&app.dir);
+    assert_eq!((kept.speed, kept.volume), (1.4, 0.5));
+}
+
+#[test]
+fn a_finished_download_takes_over_from_the_stream_when_paused() {
+    let (mut app, dir) = app();
+    let half = Listened {
+        position: 300.0,
+        duration: 1000.0,
+        finished: false,
+    };
+    app.save(&key("2"), half);
+    let _ = app.play(key("2"));
+    assert!(!now(&app).local);
+    let _ = app.control(Control::Pause);
+    let saved = Download {
+        key: key("2"),
+        title: "A union hall in Galesburg".into(),
+        podcast: "Night Freight".into(),
+        path: dir.path().join("1.mp3"),
+        bytes: 0,
+    };
+    let _ = app.event(Event::Downloaded(saved, Ok(5)));
+    // The same place, whichever way it is played.
+    assert!(now(&app).local && now(&app).position == 300.0);
+}
+
+#[test]
+fn rows_show_where_each_episode_is() {
+    let (app, _dir) = app();
+    for label in ["On this PC", "Ready on server", "Not processed", "6:12 cut"] {
+        assert!(ui(&app).find(label).is_ok(), "{label}");
+    }
+}
+
+#[test]
+fn late_answers_are_ignored() {
+    let (mut app, _dir) = app();
+    // From a page that is no longer open.
+    app.session.as_mut().unwrap().episodes.clear();
+    let _ = app.event(episodes("another-show"));
+    assert!(app.session.as_ref().unwrap().episodes.is_empty());
+    // From a session that has ended.
+    app.generation = 2;
+    let _ = app.update(Message::In(1, episodes("night-freight")));
+    assert!(app.session.as_ref().unwrap().episodes.is_empty());
+}
+
+#[test]
+fn a_failed_poll_shows_the_server_as_not_answering() {
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Status(Err(Error::Network("down".into()))));
+    assert!(ui(&app).find("Not answering").is_ok());
+    let _ = app.event(Event::Status(Ok(ProcessingStatus::default())));
+    assert!(ui(&app).find("Connected").is_ok());
+}
+
+/// Set SUBCAST_SHOTS to a folder to keep the pictures.
+#[test]
+fn every_page_renders() {
+    let (mut app, _dir) = app();
+    let job = |id: &str, title: &str| Job {
+        slug: "night-freight".into(),
+        episode_id: id.into(),
+        title: title.into(),
+        podcast_name: "Night Freight".into(),
+        stage: "pass1:transcribing".into(),
+        progress: 62.0,
+        priority: Some(20),
+    };
+    let s = app.session.as_mut().unwrap();
+    s.episodes[1].status = EpisodeStatus::Failed;
+    s.status.jobs = vec![job("8", "What the dispatcher hears")];
+    s.status.queued_episodes = vec![job("9", "Yard dogs")];
+    s.results = Some(
+        serde_json::from_value(
+            json!([{ "title": "Small Claims", "author": "Docket Nine", "feedUrl": "x" }]),
+        )
+        .unwrap(),
+    );
+    s.shown = 50;
+    for e in &mut s.episodes {
+        e.feed_slug = Some("night-freight".into());
+        e.published = Some("2026-12-24T03:00:00Z".into());
+        e.original_duration = Some(2811.0);
+    }
+    s.charts
+        .insert(None, vec![show("Small Claims", "https://claims.test/rss")]);
+    let _ = app.event(Event::Queue(key("1"), Place::Last));
+    let _ = app.event(Event::Queue(key("2"), Place::Last));
+    app.session.as_mut().unwrap().unfinished = vec![key("1")];
+    let shot = |app: &App, name: &str| {
+        let picture = ui(app).snapshot(&theme::theme(app)).unwrap();
+        if let Some(dir) = std::env::var_os("SUBCAST_SHOTS") {
+            assert!(
+                picture
+                    .matches_image(PathBuf::from(dir).join(name))
+                    .unwrap(),
+                "{name} changed"
+            );
+        }
+    };
+    let _ = app.event(Event::SetMark(key("1"), Mark::Starred, true));
+    let pages = [
+        ("podcasts", Page::Podcasts),
+        ("podcast", Page::Podcast("night-freight".into())),
+        ("downloads", Page::Downloads),
+        ("processing", Page::Processing),
+        ("discover", Page::Discover),
+        ("new", Page::NewReleases),
+        ("up-next", Page::UpNext),
+        ("in-progress", Page::InProgress),
+        ("saved", Page::Saved),
+        ("connection", Page::Connection),
+    ];
+    for (name, page) in pages {
+        app.session.as_mut().unwrap().page = page;
+        shot(&app, name);
+    }
+    let half = Listened {
+        position: 1115.0,
+        duration: 2811.0,
+        finished: false,
+    };
+    app.store
+        .as_ref()
+        .unwrap()
+        .save_listened("http://minuspod.test:8000", &key("1"), half)
+        .unwrap();
+    let _ = app.restore_last_played();
+    shot(&app, "player");
+    let small = Simulator::with_size(iced::Settings::default(), [960.0, 600.0], view::root(&app))
+        .snapshot(&theme::theme(&app))
+        .unwrap();
+    if let Some(dir) = std::env::var_os("SUBCAST_SHOTS") {
+        assert!(
+            small
+                .matches_image(PathBuf::from(dir).join("small"))
+                .unwrap()
+        );
+    }
+    let menus = [
+        Popup::Episode(key("1")),
+        Popup::Podcast("night-freight".into()),
+        Popup::Player,
+        Popup::Speed,
+        Popup::Chapters,
+        Popup::Queue,
+        Popup::Sleep,
+        Popup::Redo(key("1")),
+    ];
+    for (i, menu) in menus.into_iter().enumerate() {
+        app.pointer = Point::new(900.0, 700.0);
+        let _ = app.event(Event::Popup(menu));
+        shot(&app, &format!("popup-{i}"));
+    }
+    let _ = app.event(Event::ClosePopup);
+    use crate::review::ReviewEvent as R;
+    let _ = app.event(Event::Review(R::Miss(key("1"), 90.0)));
+    let _ = app.event(Event::Review(R::Located(key("1"), Ok(cut(1, false)))));
+    shot(&app, "missed");
+    let _ = app.event(Event::Open(Page::Settings));
+    let _ = app.server(SE::Front(true));
+    shot(&app, "settings-server");
+    let _ = app.server(SE::Find("temperature".into()));
+    shot(&app, "settings-found");
+    app.session = None;
+    shot(&app, "welcome");
+    app.setup = true;
+    shot(&app, "connect");
+}
+
+/// What the audio thread reports back after the latest order.
+fn report(app: &App, position: f64, playing: bool) -> State {
+    let order = app.audio.last_order();
+    let duration = Some(1000.0);
+    State {
+        order,
+        position,
+        duration,
+        playing,
+        ..State::default()
+    }
+}
+
+fn now(app: &App) -> &Now {
+    app.session.as_ref().unwrap().now.as_ref().unwrap()
+}
+
+fn saved(app: &App, id: &str) -> Option<Listened> {
+    let store = app.store.as_ref().unwrap();
+    store
+        .listened("http://minuspod.test:8000")
+        .unwrap()
+        .get(&key(id))
+        .copied()
+}
+
+/// Loads episode 1 paused, so that no test ever makes a sound.
+fn playing_app() -> (App, tempfile::TempDir) {
+    let (mut app, dir) = app();
+    let unfinished = Listened {
+        position: 100.0,
+        duration: 1000.0,
+        finished: false,
+    };
+    app.store
+        .as_ref()
+        .unwrap()
+        .save_listened("http://minuspod.test:8000", &key("1"), unfinished)
+        .unwrap();
+    let _ = app.restore_last_played();
+    let state = report(&app, 100.0, true);
+    let _ = app.heard(state);
+    (app, dir)
+}
+
+#[test]
+fn the_last_episode_comes_back_paused_where_it_was() {
+    let (app, _dir) = playing_app();
+    assert_eq!(
+        (now(&app).key.clone(), now(&app).position),
+        (key("1"), 100.0)
+    );
+    assert!(ui(&app).find("1:40").is_ok() && ui(&app).find("-15:00").is_ok());
+    assert!(ui(&app).find("15:00 left").is_ok());
+}
+
+#[test]
+fn skipping_and_dragging_move_and_save_the_position() {
+    let (mut app, _dir) = playing_app();
+    click(&mut app, "30");
+    assert_eq!(
+        (now(&app).position, saved(&app, "1").unwrap().position),
+        (130.0, 130.0)
+    );
+    click(&mut app, "10");
+    assert_eq!(now(&app).position, 120.0);
+    let _ = app.control(Control::Drag(400.0));
+    assert_eq!((now(&app).shown(), now(&app).position), (400.0, 120.0));
+    let _ = app.control(Control::Drop);
+    assert_eq!(saved(&app, "1").unwrap().position, 400.0);
+    let _ = app.control(Control::Skip(-9999.0));
+    assert_eq!(now(&app).position, 0.0);
+    let _ = app.control(Control::SeekTo(9999.0));
+    assert_eq!(now(&app).position, 999.0);
+}
+
+#[test]
+fn an_old_report_does_not_undo_a_seek() {
+    let (mut app, _dir) = playing_app();
+    let old = report(&app, 101.0, true);
+    let _ = app.control(Control::SeekTo(500.0));
+    let _ = app.heard(old);
+    assert_eq!(now(&app).position, 500.0);
+}
+
+#[test]
+fn the_position_is_saved_while_playing_and_reset_at_the_end() {
+    let (mut app, _dir) = playing_app();
+    for (heard, kept) in [(103.0, 100.0), (106.0, 106.0)] {
+        let state = report(&app, heard, true);
+        let _ = app.heard(state);
+        assert_eq!(saved(&app, "1").unwrap().position, kept);
+    }
+    let state = State {
+        ended: true,
+        ..report(&app, 1000.0, false)
+    };
+    let _ = app.heard(state);
+    let done = Listened {
+        position: 0.0,
+        duration: 1000.0,
+        finished: true,
+    };
+    assert_eq!(saved(&app, "1"), Some(done));
+    let _ = app.update(Message::Close);
+    assert_eq!(saved(&app, "1"), Some(done));
+    assert!(ui(&app).find("Played").is_ok());
+}
+
+#[test]
+fn deleting_the_copy_that_plays_stops_it_first() {
+    let (mut app, _dir) = playing_app();
+    // It plays from this PC, so the server's copy does not matter.
+    let _ = app.event(Event::Delete(vec![key("1")], From::Server));
+    assert!(app.session.as_ref().unwrap().now.is_some());
+    app.session.as_mut().unwrap().deleting.clear();
+    let _ = app.event(Event::Delete(vec![key("1")], From::ThisPc));
+    assert!(app.session.as_ref().unwrap().now.is_none());
+    assert_eq!(saved(&app, "1").unwrap().position, 100.0);
+}
+
+#[test]
+fn play_streams_from_the_server_and_prefers_the_copy_on_this_pc() {
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Queue(key("2"), Place::Last));
+    let _ = app.event(Event::Play(key("2")));
+    let s = app.session.as_ref().unwrap();
+    assert!(s.active.is_empty() && !now(&app).local && now(&app).playing);
+    // It leaves Up next when it is heard, not when it is asked for.
+    assert_eq!(up_next(&app), ["2"]);
+    let waiting = State {
+        waiting: true,
+        ..report(&app, 0.0, true)
+    };
+    let _ = app.heard(waiting);
+    assert!(up_next(&app) == ["2"] && ui(&app).find("Loading from the server").is_ok());
+    let state = report(&app, 0.2, true);
+    let _ = app.heard(state);
+    assert!(up_next(&app).is_empty() && ui(&app).find("Streaming").is_ok());
+    let _ = app.event(Event::Play(key("1")));
+    assert!(now(&app).local);
+}
+
+#[test]
+fn one_click_processes_a_single_new_or_failed_episode() {
+    let (mut app, _dir) = app();
+    // A real server lists never-processed episodes as pending, with no job.
+    app.session.as_mut().unwrap().episodes[2].status = EpisodeStatus::Pending;
+    assert!(ui(&app).find("Retry").is_err());
+    click(&mut app, "Process");
+    let s = app.session.as_ref().unwrap();
+    assert_eq!(s.episodes[2].job_state, JobState::Queued);
+    assert!(ui(&app).find("Queued").is_ok() && ui(&app).find("Process").is_err());
+    app.session.as_mut().unwrap().episodes[1].status = EpisodeStatus::Failed;
+    click(&mut app, "Retry");
+    assert_eq!(
+        app.session.as_ref().unwrap().episodes[1].job_state,
+        JobState::Queued
+    );
+}
+
+#[test]
+fn each_cover_is_asked_for_once_and_again_after_a_failure() {
+    let (mut app, _dir) = app();
+    let cover = || Cover::Episode(key("2"));
+    assert_eq!(app.fetch_covers(vec![cover(), cover()]).units(), 1);
+    assert_eq!(app.fetch_covers(vec![cover()]).units(), 0);
+    let _ = app.event(Event::Artwork(cover(), Err(Error::Network("down".into()))));
+    assert_eq!(app.fetch_covers(vec![cover()]).units(), 1);
+}
+
+#[test]
+fn up_next_can_be_reordered_and_survives_a_restart() {
+    let (mut app, _dir) = app();
+    for (id, place) in [("1", Place::Last), ("2", Place::Last), ("3", Place::Next)] {
+        let _ = app.event(Event::Queue(key(id), place));
+    }
+    assert_eq!(up_next(&app), ["3", "1", "2"]);
+    // Adding again moves an episode instead of listing it twice.
+    let _ = app.event(Event::Queue(key("2"), Place::Next));
+    assert_eq!(up_next(&app), ["2", "3", "1"]);
+    let _ = app.event(Event::MoveInQueue(key("2"), 1));
+    let _ = app.event(Event::MoveInQueue(key("1"), 1));
+    let _ = app.event(Event::MoveInQueue(key("3"), -1));
+    let _ = app.event(Event::Unqueue(key("2")));
+    assert_eq!(up_next(&app), ["3", "1"]);
+
+    let s = app.session.as_mut().unwrap();
+    (s.up_next, s.known) = Default::default();
+    app.load_lists();
+    let _ = app.event(Event::Open(Page::UpNext));
+    assert_eq!(up_next(&app), ["3", "1"]);
+    // The titles are known without the podcast being open.
+    assert!(ui(&app).find("Bonus: scanner tape").is_ok());
+    click(&mut app, "Clear");
+    assert!(up_next(&app).is_empty() && ui(&app).find("Nothing lined up").is_ok());
+}
+
+fn end(app: &mut App) {
+    let state = State {
+        ended: true,
+        ..report(app, 1000.0, false)
+    };
+    let _ = app.heard(state);
+}
+
+#[test]
+fn the_next_episode_follows_when_one_ends() {
+    let (mut app, _dir) = playing_app();
+    let _ = app.event(Event::Queue(key("2"), Place::Last));
+    end(&mut app);
+    // It is only on the server, so it is streamed.
+    assert_eq!((now(&app).key.clone(), now(&app).local), (key("2"), false));
+    // It stays lined up when the server does not answer.
+    let failed = State {
+        error: Some("Could not reach the server.".into()),
+        ..report(&app, 0.0, false)
+    };
+    let _ = app.heard(failed);
+    assert_eq!(up_next(&app), ["2"]);
+    assert!(ui(&app).find("Could not reach the server.").is_ok());
+}
+
+#[test]
+fn marking_as_played_wins_over_the_position_being_saved() {
+    let (mut app, _dir) = playing_app();
+    let _ = app.event(Event::Queue(key("1"), Place::Last));
+    let _ = app.control(Control::SeekTo(500.0));
+    let _ = app.event(Event::SetPlayed(key("1"), true));
+    let s = app.session.as_ref().unwrap();
+    assert!(s.now.is_none() && s.unfinished.is_empty() && s.up_next.is_empty());
+    assert!(saved(&app, "1").unwrap().finished);
+    assert!(ui(&app).find("Played").is_ok());
+    let _ = app.event(Event::SetPlayed(key("1"), false));
+    assert!(ui(&app).find("Played").is_err());
+    // Nothing is left to go back to after a restart.
+    let _ = app.restore_last_played();
+    assert!(app.session.as_ref().unwrap().now.is_none());
+}
+
+#[test]
+fn started_episodes_are_in_progress_until_they_end() {
+    let (mut app, _dir) = playing_app();
+    let _ = app.event(Event::Open(Page::InProgress));
+    assert!(ui(&app).find("15:00 left").is_ok());
+    end(&mut app);
+    assert!(ui(&app).find("Nothing started").is_ok());
+}
+
+#[test]
+fn only_the_latest_search_and_order_are_shown() {
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Filter("yard".into()));
+    // The answer to the unfiltered list comes in late.
+    app.session.as_mut().unwrap().episodes.clear();
+    let _ = app.event(episodes("night-freight"));
+    assert!(app.session.as_ref().unwrap().episodes.is_empty());
+    app.session.as_mut().unwrap().loading = false;
+    assert!(ui(&app).find("No matches").is_ok());
+    // Still typing, so nothing is asked yet.
+    assert_eq!(app.event(Event::Filtered("yar".into())).units(), 0);
+    assert_eq!(app.event(Event::Filtered("yard".into())).units(), 1);
+}
+
+#[test]
+fn new_releases_act_on_the_right_podcast() {
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Open(Page::NewReleases));
+    // Two podcasts can use the same episode id.
+    let same = |slug: &str| json!({ "feedSlug": slug, "episodeId": "7", "title": slug });
+    let list = serde_json::from_value(json!([same("other"), same("night-freight")])).unwrap();
+    let _ = app.event(Event::Released(Ok(list)));
+    assert!(ui(&app).find("Night Freight").is_ok());
+    let _ = app.event(Event::Process(key("7")));
+    let s = app.session.as_ref().unwrap();
+    let states: Vec<_> = s.episodes.iter().map(|e| e.job_state).collect();
+    assert_eq!(states, [JobState::Idle, JobState::Queued]);
+}
+
+#[test]
+fn discover_knows_what_is_already_on_the_server() {
+    let (mut app, _dir) = app();
+    let s = app.session.as_mut().unwrap();
+    s.feeds[0].source_url = "http://Freight.test/rss/".into();
+    let _ = app.event(Event::Open(Page::Discover));
+    let chart = vec![show("Night Freight", "https://freight.test/rss")];
+    let _ = app.event(Event::Chart(None, Ok(chart)));
+    assert!(ui(&app).find("On your server").is_ok() && ui(&app).find("Add to server").is_err());
+    // Another category that cannot be loaded says so and can be tried again.
+    click(&mut app, "Comedy");
+    let _ = app.event(Event::Chart(
+        Some(1303),
+        Err(Error::Directory("down".into())),
+    ));
+    assert!(ui(&app).find("Try again").is_ok());
+    let chart = vec![show("Small Claims", "https://claims.test/rss")];
+    let _ = app.event(Event::Chart(Some(1303), Ok(chart)));
+    click(&mut app, "Add to server");
+    assert!(ui(&app).find("Adding").is_ok());
+    // Going back to a chart that was loaded before asks nobody.
+    assert_eq!(app.event(Event::Genre(None)).units(), 0);
+}
+
+#[test]
+fn an_episode_opens_with_its_notes_chapters_and_offline_copy() {
+    let (mut app, _dir) = app();
+    click(&mut app, "The 3 a.m. switchyard");
+    let s = app.session.as_ref().unwrap();
+    assert_eq!(s.page, Page::Episode(key("1")));
+    // What the list knew is there before the server answers.
+    assert!(ui(&app).find("On this PC").is_ok());
+    let episode = app.session.as_ref().unwrap().episodes[0].clone();
+    let chapter = |start_time, title: &str| minuspod_core::Chapter {
+        start_time,
+        title: title.into(),
+        ..Default::default()
+    };
+    let details = Details {
+        description: "<p>Yard limits</p>".into(),
+        chapters: vec![chapter(0.0, "Intro"), chapter(600.0, "Couplers")],
+        transcript: "Good evening".into(),
+        ..Details::default()
+    };
+    let _ = app.event(Event::EpisodeDetails(key("1"), Ok((episode, details))));
+    assert!(ui(&app).find("Couplers").is_ok() && ui(&app).find("Good evening").is_err());
+    click(&mut app, "Show transcript");
+    assert!(ui(&app).find("Good evening").is_ok());
+    // The podcast's feed adds what the episode's own answer left out.
+    let fed = Details {
+        copyright: "Ona Marsh 2026".into(),
+        ..Details::default()
+    };
+    let show = ShowDetails {
+        episodes: [("1".to_owned(), fed)].into(),
+        ..Default::default()
+    };
+    let _ = app.event(Event::ShowDetails("night-freight".into(), Ok(show)));
+    assert!(ui(&app).find("Ona Marsh 2026").is_ok());
+
+    // After a restart without the server, all of it is still there.
+    let s = app.session.as_mut().unwrap();
+    (s.shows, s.details) = Default::default();
+    app.read_details(key("1"));
+    assert!(ui(&app).find("Couplers").is_ok() && ui(&app).find("Ona Marsh 2026").is_ok());
+    click(&mut app, "Night Freight");
+    assert_eq!(
+        app.session.as_ref().unwrap().page,
+        Page::Podcast("night-freight".into())
+    );
+}
+
+#[test]
+fn status_requests_stay_within_what_the_server_allows() {
+    let (mut app, _dir) = app();
+    let s = app.session.as_mut().unwrap();
+    assert_eq!(s.poll_every().as_secs(), 30);
+    s.status.queue_length = 1;
+    s.page = Page::Processing;
+    // 1000 an hour for everyone at one address.
+    assert!(3600 / s.poll_every().as_secs() < 1000);
+    let asks =
+        |app: &mut App| iced_test::runtime::task::into_stream(app.event(Event::Poll)).is_some();
+    assert!(asks(&mut app));
+    let limited = Error::RateLimited {
+        retry_after_secs: Some(900),
+    };
+    let _ = app.event(Event::Status(Err(limited)));
+    assert!(app.session.as_ref().unwrap().online);
+    assert!(!asks(&mut app));
+}
+
+#[test]
+fn new_releases_show_the_last_list_while_a_new_one_is_made() {
+    let (mut app, _dir) = app();
+    let list = app.session.as_ref().unwrap().episodes.clone();
+    let _ = app.event(Event::Open(Page::NewReleases));
+    let _ = app.event(Event::Open(Page::Podcasts));
+    // It is kept although the page was left before the answer came.
+    let _ = app.event(Event::Released(Ok(list)));
+    assert!(app.session.as_ref().unwrap().episodes.is_empty());
+    let _ = app.event(Event::Open(Page::NewReleases));
+    assert_eq!(app.session.as_ref().unwrap().episodes.len(), 3);
+}
+
+#[test]
+fn sync_follows_other_devices_without_talking_back() {
+    use crate::sync::{State as Syncing, SyncEvent};
+    let (mut app, _dir) = app();
+    let done = |app: &mut App, keys: Option<Vec<EpisodeKey>>| {
+        let _ = app.event(Event::Sync(SyncEvent::Finished(Ok(keys))));
+    };
+    let _ = app.play(key("1"));
+    let now = |app: &App| app.session.as_ref().unwrap().now.clone().unwrap();
+    let elsewhere = Listened {
+        position: 300.0,
+        duration: 600.0,
+        finished: false,
+    };
+    let server = app.session.as_ref().unwrap().client.address().to_owned();
+    let db = app.store.clone().unwrap();
+    db.save_listened(&server, &key("1"), elsewhere).unwrap();
+    // What is playing here right now is never moved.
+    done(&mut app, Some(vec![key("1")]));
+    assert_eq!(now(&app).position, 0.0);
+    let _ = app.control(Control::Pause);
+    done(&mut app, Some(vec![key("1")]));
+    assert_eq!(now(&app).position, 300.0);
+    // Landing a little beside the mark is no new progress.
+    let state = report(&app, 300.3, false);
+    let _ = app.heard(state);
+    let saved = app.store.as_ref().unwrap().listened(&server).unwrap();
+    assert_eq!(saved[&key("1")].position, 300.0);
+    assert_eq!(app.session.as_ref().unwrap().sync.state, Syncing::Done);
+}
+
+#[test]
+fn sync_explains_itself_and_asks_for_the_service_only_when_needed() {
+    use crate::sync::SyncEvent;
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Open(Page::Sync));
+    let missing = || SyncEvent::Finished(Err(Error::NotFound(String::new())));
+    let _ = app.event(Event::Sync(missing()));
+    assert!(ui(&app).find("Only on this PC").is_ok());
+    // Without anybody to ask, it does not ask every minute.
+    assert_eq!(app.session.as_ref().unwrap().sync.every(), None);
+    let _ = app.event(Event::Sync(SyncEvent::Address("minuspod.test:8000".into())));
+    click(&mut app, "Turn on sync");
+    let s = app.session.as_ref().unwrap();
+    assert!(
+        s.sync
+            .form_error
+            .as_ref()
+            .unwrap()
+            .contains("your MinusPod server")
+    );
+    let _ = app.event(Event::Sync(SyncEvent::Finished(Ok(None))));
+    assert!(ui(&app).find("In sync").is_ok() && ui(&app).find("Turn on sync").is_err());
+}
+
+/// Clicks like the running app: the press is handled and the page built anew before the release.
+fn real_click(app: &mut App, label: &str) {
+    use iced::{Event as Raw, Size, mouse};
+    use iced_test::runtime::{UserInterface, user_interface::Cache};
+    let at = ui(app).find(label).expect(label).visible_bounds().unwrap();
+    let cursor = mouse::Cursor::Available(at.center());
+    let mut renderer = iced_test::futures::futures::executor::block_on(
+        <iced::Renderer as iced_test::renderer::core::renderer::Headless>::new(
+            theme::FONT,
+            iced::Pixels(16.0),
+            None,
+        ),
+    )
+    .unwrap();
+    let mut cache = Cache::new();
+    let button = mouse::Button::Left;
+    for event in [
+        mouse::Event::CursorMoved {
+            position: at.center(),
+        },
+        mouse::Event::ButtonPressed(button),
+        mouse::Event::ButtonReleased(button),
+    ] {
+        let mut messages = Vec::new();
+        let size = Size::new(1280.0, 820.0);
+        let mut page = UserInterface::build(view::root(app), size, cache, &mut renderer);
+        let _ = page.update(
+            &[Raw::Mouse(event)],
+            cursor,
+            &mut renderer,
+            &mut iced_test::core::clipboard::Null,
+            &mut messages,
+        );
+        cache = page.into_cache();
+        for message in messages {
+            let _ = app.update(message);
+        }
+    }
+}
+
+#[test]
+fn a_press_survives_the_page_being_built_anew() {
+    for layout in [Layout::List, Layout::Tiles] {
+        for playing in [false, true] {
+            let (mut app, _dir) = if playing { playing_app() } else { app() };
+            app.prefs.layout = layout;
+            let _ = app.event(Event::Open(Page::Podcasts));
+            real_click(&mut app, "New releases");
+            let page = &app.session.as_ref().unwrap().page;
+            assert_eq!(*page, Page::NewReleases, "{layout:?} {playing}");
+        }
+    }
+}
+
+#[test]
+fn a_star_is_one_click_away_and_leads_to_the_starred_page() {
+    use iced::{Event as Raw, Point, mouse};
+    // The star stands right before the state of the episode.
+    let press_star = |app: &mut App| {
+        let mut ui = ui(app);
+        let row = ui.find("A union hall in Galesburg").unwrap();
+        let y = row.visible_bounds().unwrap().center_y();
+        let state = ui
+            .find("Ready on server")
+            .unwrap()
+            .visible_bounds()
+            .unwrap();
+        ui.point_at(Point::new(state.x - 12.0 - 17.0, y));
+        ui.simulate([
+            Raw::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Raw::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ]);
+        let messages: Vec<_> = ui.into_messages().collect();
+        for m in messages {
+            let _ = app.update(m);
+        }
+    };
+    let starred = |app: &App| app.session.as_ref().unwrap().starred.clone();
+    let (mut app, _dir) = app();
+    press_star(&mut app);
+    assert_eq!(starred(&app), [key("2")]);
+    press_star(&mut app);
+    assert!(starred(&app).is_empty());
+
+    // Many at once: first all get one, then all lose it.
+    let _ = app.event(Event::SetMark(key("2"), Mark::Starred, true));
+    let _ = app.event(Event::SelectAll(true));
+    click(&mut app, "Star");
+    assert_eq!(starred(&app).len(), 3);
+    let _ = app.event(Event::Open(Page::Saved));
+    assert!(ui(&app).find("Bonus: scanner tape").is_ok());
+    // They are still there after a restart.
+    app.session.as_mut().unwrap().starred.clear();
+    app.load_lists();
+    assert_eq!(starred(&app).len(), 3);
+}
+
+#[test]
+fn a_password_is_forgotten_once_there_is_a_token() {
+    let (mut app, _dir) = app();
+    app.session = None;
+    app.setup = true;
+    assert!(ui(&app).find("MinusPod password").is_ok());
+    let _ = app.update(Message::Address("minuspod.test:8000".into()));
+    let _ = app.update(Message::Password("test-only".into()));
+    assert_eq!(app.update(Message::Connect).units(), 1);
+    // A wrong one can be corrected.
+    let _ = app.update(Message::NotSignedIn(Error::WrongPassword));
+    let refused = "The server did not accept that password.";
+    assert!(ui(&app).find(refused).is_ok() && app.form.password == "test-only");
+    // Signed in, but the podcasts did not come. The token is kept for the next try.
+    let _ = app.update(Message::Connect);
+    let client = Client::new("minuspod.test:8000", Token::new("mp_new")).unwrap();
+    let lost = Err(Error::Network("down".into()));
+    let _ = app.update(Message::Connected(client, lost));
+    assert!(app.form.password.is_empty() && app.form.token == "mp_new");
+    assert_eq!(app.form.token_for, "http://minuspod.test:8000");
+    click(&mut app, "Use an API token instead");
+    assert!(ui(&app).find("API token").is_ok());
+}
+
+// Search, playlists, statistics and settings.
+
+/// Puts the three episodes in the index that playlists and search use.
+fn index(app: &App) {
+    let s = app.session.as_ref().unwrap();
+    let mut all = s.episodes.clone();
+    for (i, e) in all.iter_mut().enumerate() {
+        e.feed_slug = Some("night-freight".into());
+        e.original_duration = Some(600.0 * (i + 1) as f64);
+        e.published = Some(format!("2026-12-2{}T03:00:00Z", 4 - i));
+    }
+    let store = app.store.as_ref().unwrap();
+    store.save_catalog(s.client.address(), None, &all).unwrap();
+}
+
+fn listed(app: &App) -> Vec<&str> {
+    let s = app.session.as_ref().unwrap();
+    s.episodes.iter().map(|e| e.episode_id.as_str()).collect()
+}
+
+fn send(app: &mut App, event: More) -> usize {
+    app.event(Event::More(event)).units()
+}
+
+#[test]
+fn search_shows_what_is_known_here_at_once_and_adds_the_servers_answer() {
+    let (mut app, _dir) = app();
+    index(&app);
+    send(&mut app, More::SearchFor("galesburg".into()));
+    assert_eq!(app.session.as_ref().unwrap().page, Page::Search);
+    assert_eq!(listed(&app), ["2"]);
+    // The pause asks the server and the directory once, not again on Enter.
+    assert_eq!(send(&mut app, More::SearchPaused("galesburg".into())), 2);
+    assert_eq!(send(&mut app, More::SearchNow), 0);
+    let found: Episode = serde_json::from_value(json!({
+        "feedSlug": "night-freight", "episodeId": "3", "title": "x", "status": "completed" }))
+    .unwrap();
+    let spoken = minuspod_core::Spoken {
+        key: key("1"),
+        title: "The 3 a.m. switchyard".into(),
+        podcast: String::new(),
+        words: "we are in Galesburg tonight".into(),
+    };
+    let found = minuspod_core::Found {
+        podcasts: vec!["night-freight".into()],
+        episodes: vec![found],
+        spoken: vec![spoken],
+    };
+    // An answer to something typed before is dropped.
+    send(&mut app, More::Found("gales".into(), Ok(found.clone())));
+    assert_eq!(listed(&app), ["2"]);
+    send(&mut app, More::Found("galesburg".into(), Ok(found)));
+    send(
+        &mut app,
+        More::Shows(
+            "galesburg".into(),
+            Ok(vec![show("Rail Talk", "https://r.test")]),
+        ),
+    );
+    assert_eq!(listed(&app), ["2", "3"]);
+    for text in [
+        "A union hall in Galesburg",
+        "Bonus: scanner tape",
+        "we are in Galesburg tonight",
+        "Rail Talk",
+    ] {
+        assert!(ui(&app).find(text).is_ok(), "{text}");
+    }
+    click(&mut app, "Podcasts");
+    assert!(ui(&app).find("Rail Talk").is_err());
+    let _ = app.event(Event::Open(Page::Search));
+    send(&mut app, More::SearchFor(String::new()));
+    assert!(ui(&app).find("Recent searches").is_ok());
+    click(&mut app, "galesburg");
+    assert_eq!(listed(&app), ["2"]);
+    send(&mut app, More::SearchFor(String::new()));
+    click(&mut app, "Clear all");
+    assert!(ui(&app).find("galesburg").is_err());
+}
+
+#[test]
+fn an_address_in_the_search_box_is_added_as_a_podcast() {
+    let (mut app, _dir) = app();
+    send(&mut app, More::SearchFor("https://feeds.test/a".into()));
+    assert_eq!(
+        send(&mut app, More::SearchPaused("https://feeds.test/a".into())),
+        0
+    );
+    click(&mut app, "Add to server");
+    let s = app.session.as_ref().unwrap();
+    assert!(s.adding.contains("https://feeds.test/a") && s.search.before.is_empty());
+}
+
+#[test]
+fn a_smart_playlist_is_made_changed_deleted_and_brought_back() {
+    let (mut app, _dir) = app();
+    index(&app);
+    app.session.as_mut().unwrap().feeds_known = false;
+    let _ = app.event(Event::Open(Page::Playlists));
+    app.reload_playlists();
+    assert!(ui(&app).find("New smart playlist").is_ok());
+    click(&mut app, "New smart playlist");
+    send(
+        &mut app,
+        More::Draft(crate::extras::Draft::Name("Short ones".into())),
+    );
+    let rules = minuspod_core::Rules {
+        shorter_than_minutes: Some(20),
+        ..Default::default()
+    };
+    send(&mut app, More::Draft(crate::extras::Draft::Rules(rules)));
+    send(&mut app, More::KeepDraft);
+    assert_eq!(listed(&app), ["1", "2"]);
+    assert!(ui(&app).find("Short ones").is_ok());
+    let Page::Playlist(id) = app.session.as_ref().unwrap().page else {
+        panic!("not opened");
+    };
+    send(
+        &mut app,
+        More::SortPlaylist(id, minuspod_core::ListSort::Longest),
+    );
+    assert_eq!(listed(&app), ["2", "1"]);
+    // Archiving takes an episode out at once.
+    let _ = app.event(Event::SetMark(key("2"), Mark::Archived, true));
+    assert_eq!(listed(&app), ["1"]);
+    send(&mut app, More::DeletePlaylist(id));
+    assert_eq!(app.session.as_ref().unwrap().page, Page::Playlists);
+    assert!(ui(&app).find("Short ones").is_err());
+    click(&mut app, "Undo");
+    assert!(ui(&app).find("Short ones").is_ok());
+}
+
+#[test]
+fn a_playlist_filled_by_hand_is_played_in_its_order() {
+    let (mut app, _dir) = app();
+    index(&app);
+    for id in ["1", "2", "3"] {
+        let _ = app.event(Event::Select(key(id), true));
+    }
+    click(&mut app, "Add to playlist");
+    click(&mut app, "New playlist");
+    assert_eq!(listed(&app), ["1", "2", "3"]);
+    send(
+        &mut app,
+        More::Draft(crate::extras::Draft::Name("Trip".into())),
+    );
+    send(&mut app, More::KeepDraft);
+    let Page::Playlist(id) = app.session.as_ref().unwrap().page else {
+        panic!("not opened");
+    };
+    send(&mut app, More::MoveEpisode(id, key("2"), -1));
+    assert_eq!(listed(&app), ["2", "1", "3"]);
+    let _ = app.event(Event::Queue(key("3"), Place::Last));
+    click(&mut app, "Play all");
+    // The third has no sound yet, so it stays where it was in Up next.
+    assert_eq!(
+        (now(&app).key.clone(), up_next(&app)),
+        (key("2"), vec!["1", "3"])
+    );
+    let _ = app.event(Event::Popup(Popup::Episode(key("3"))));
+    click(&mut app, "Take out of playlist");
+    assert_eq!(listed(&app), ["2", "1"]);
+}
+
+#[test]
+fn listening_counts_for_the_statistics_and_the_history() {
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Play(key("1")));
+    let state = report(&app, 1.0, true);
+    let _ = app.heard(state);
+    std::thread::sleep(Duration::from_millis(300));
+    let state = report(&app, 1.6, true);
+    let _ = app.heard(state);
+    // A jump is not listening, but it is time saved.
+    let _ = app.event(Event::Control(Control::Jump(true)));
+    let _ = app.event(Event::Open(Page::Stats));
+    let s = &app.session.as_ref().unwrap().stats;
+    assert!((0.3..0.6).contains(&s.listened), "{}", s.listened);
+    assert!((0.0..0.31).contains(&s.faster), "{}", s.faster);
+    assert_eq!(s.skipped, 30.0);
+    assert!(ui(&app).find("Time saved").is_ok());
+    let _ = app.event(Event::Open(Page::History));
+    assert!(ui(&app).find("The 3 a.m. switchyard").is_ok());
+    click(&mut app, "Clear history");
+    assert!(ui(&app).find("Nothing heard yet").is_ok());
+}
+
+#[test]
+fn the_settings_change_how_the_player_works() {
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Play(key("1")));
+    let state = report(&app, 100.0, true);
+    let _ = app.heard(state);
+    let _ = app.event(Event::Open(Page::Settings));
+    let set = |app: &mut App, change: fn(&mut Prefs)| {
+        let mut p = app.prefs;
+        change(&mut p);
+        send(app, More::Set(p));
+    };
+    set(&mut app, |p| (p.skip_back, p.skip_forward) = (15, 45));
+    let _ = app.event(Event::Control(Control::Jump(true)));
+    assert_eq!(now(&app).position, 145.0);
+    let _ = app.event(Event::Control(Control::Jump(false)));
+    assert_eq!(now(&app).position, 130.0);
+    let s = app.session.as_mut().unwrap();
+    let chapters = json!([{ "startTime": 0, "title": "a" }, { "startTime": 500, "title": "b" }]);
+    s.now.as_mut().unwrap().chapters = serde_json::from_value(chapters).unwrap();
+    let _ = app.event(Event::Control(Control::Key(true)));
+    assert_eq!(now(&app).position, 175.0);
+    set(&mut app, |p| p.chapter_keys = true);
+    let _ = app.event(Event::Control(Control::Key(true)));
+    assert_eq!(now(&app).position, 500.0);
+    // After the last chapter the key skips.
+    let _ = app.event(Event::Control(Control::Key(true)));
+    assert_eq!(now(&app).position, 545.0);
+    assert_eq!(config::load_prefs(&app.dir).skip_forward, 45);
+}
+
+#[test]
+fn an_empty_queue_goes_on_with_the_list_only_if_wanted() {
+    let end = |app: &mut App| {
+        let state = State {
+            ended: true,
+            ..report(app, 1000.0, false)
+        };
+        let _ = app.heard(state);
+    };
+    for autoplay in [false, true] {
+        let (mut app, _dir) = app();
+        app.prefs.autoplay = autoplay;
+        let _ = app.event(Event::Play(key("1")));
+        end(&mut app);
+        let next = if autoplay { "2" } else { "1" };
+        assert_eq!(now(&app).key, key(next));
+        // The third is not processed, so the list ends here.
+        end(&mut app);
+        assert_eq!(now(&app).key, key(next));
+    }
+}
+
+#[test]
+fn played_episodes_are_archived_and_can_be_hidden() {
+    let (mut app, _dir) = app();
+    app.prefs.archive_after = Some(0);
+    let _ = app.event(Event::SetPlayed(key("2"), true));
+    let s = app.session.as_ref().unwrap();
+    assert!(s.archived.contains(&key("2")));
+    assert!(ui(&app).find("A union hall in Galesburg").is_ok());
+    click(&mut app, "Hide archived");
+    assert!(ui(&app).find("A union hall in Galesburg").is_err());
+    let _ = app.event(Event::SelectAll(true));
+    assert!(!app.session.as_ref().unwrap().selected.contains(&key("2")));
+    // Taken out by hand, it stays out.
+    let _ = app.event(Event::SetMark(key("2"), Mark::Archived, false));
+    app.auto_archive();
+    assert!(app.session.as_ref().unwrap().archived.is_empty());
+}
+
+#[test]
+fn own_files_are_listed_apart_and_never_offered_to_the_server() {
+    let (mut app, dir) = app();
+    let from = dir.path().join("Lecture.mp3");
+    std::fs::write(&from, "sound").unwrap();
+    let store = app.store.clone().unwrap();
+    let server = "http://minuspod.test:8000";
+    let d = store
+        .add_file(server, &dir.path().join("episodes"), &from, "Lecture")
+        .unwrap();
+    app.prefs.queue_files = true;
+    send(&mut app, More::FilesAdded(vec![d.key.clone()], None));
+    assert_eq!(up_next(&app).len(), 1);
+    let _ = app.event(Event::Open(Page::Downloads));
+    assert!(ui(&app).find("Lecture").is_err());
+    let _ = app.event(Event::Open(Page::Files));
+    assert!(ui(&app).find("Lecture").is_ok());
+    let _ = app.event(Event::Popup(Popup::Episode(d.key.clone())));
+    assert!(ui(&app).find("Delete from server").is_err());
+    assert!(ui(&app).find("Process on server").is_err());
+    let _ = app.event(Event::ClosePopup);
+    app.prefs.delete_played_files = true;
+    let _ = app.event(Event::Play(d.key.clone()));
+    let state = State {
+        ended: true,
+        ..report(&app, 1000.0, false)
+    };
+    let _ = app.heard(state);
+    assert!(app.session.as_ref().unwrap().deleting.contains(&d.key));
+}
+
+/// Set SUBCAST_SHOTS to a folder to keep the pictures.
+#[test]
+fn the_new_pages_render_in_both_looks() {
+    let (mut app, _dir) = app();
+    index(&app);
+    app.reload_playlists();
+    for light in [false, true] {
+        theme::set_light(light);
+        let shot = |app: &App, name: &str| {
+            let picture = ui(app).snapshot(&theme::theme(app)).unwrap();
+            if let Some(dir) = std::env::var_os("SUBCAST_SHOTS") {
+                let name = format!("{name}{}", if light { "-light" } else { "" });
+                assert!(
+                    picture
+                        .matches_image(PathBuf::from(dir).join(name))
+                        .unwrap()
+                );
+            }
+        };
+        send(&mut app, More::SearchFor("in".into()));
+        app.session.as_mut().unwrap().search.shows =
+            vec![show("Small Claims", "https://claims.test/rss")];
+        shot(&app, "search");
+        let _ = app.event(Event::Open(Page::Playlists));
+        shot(&app, "playlists");
+        send(&mut app, More::New(true));
+        shot(&app, "editor");
+        send(&mut app, More::DropDraft);
+        let first = app.session.as_ref().unwrap().playlists[0].0.id;
+        let _ = app.event(Event::Open(Page::Playlist(first)));
+        shot(&app, "playlist");
+        let _ = app.event(Event::Open(Page::Settings));
+        shot(&app, "settings");
+        for (accent, name) in [
+            (config::Accent::Green, "green"),
+            (config::Accent::Red, "red"),
+            (config::Accent::Purple, "purple"),
+        ] {
+            let mut p = app.prefs;
+            p.accent = accent;
+            send(&mut app, More::Set(p));
+            theme::set_light(light);
+            assert_eq!(config::load_prefs(&app.dir).accent, accent);
+            shot(&app, &format!("accent-{name}"));
+        }
+        send(&mut app, More::Set(config::Prefs::default()));
+        theme::set_light(light);
+        let _ = app.event(Event::Play(key("1")));
+        let _ = app.event(Event::Open(Page::Stats));
+        let days = (0..200).map(|n| minuspod_core::Day {
+            day: crate::format::day_name(20_812 - n * 7 / 5),
+            listened: (n * n % 17) as f64 * 600.0,
+        });
+        let mut days: Vec<_> = days.collect();
+        days.reverse();
+        app.session.as_mut().unwrap().stats = Stats {
+            today: Some("2026-12-25".into()),
+            days,
+            listened: 987_000.0,
+            faster: 71_000.0,
+            trimmed: 12_000.0,
+            skipped: 5_400.0,
+            ads: 45_000.0,
+            podcasts: vec![minuspod_core::MostHeard {
+                slug: "night-freight".into(),
+                listened: 500_000.0,
+            }],
+            finished: 212,
+            devices: 2,
+        };
+        shot(&app, "stats");
+        app.close_player();
+    }
+    theme::set_light(false);
+}
+
+/// Plays on for a moment and reports where the sound is then.
+fn play_to(app: &mut App, position: f64) {
+    std::thread::sleep(Duration::from_millis(30));
+    let state = report(app, position, true);
+    let _ = app.heard(state);
+}
+
+#[test]
+fn the_sleep_timer_pauses_and_the_next_play_goes_on() {
+    use crate::playback::Sleep;
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Play(key("1")));
+    play_to(&mut app, 1.0);
+    let _ = app.event(Event::Popup(Popup::Sleep));
+    click(&mut app, "15 min");
+    assert_eq!(app.sleep, Some(Sleep::After(900.0)));
+    // Time only goes by while it plays.
+    let state = report(&app, 1.0, false);
+    let _ = app.heard(state);
+    std::thread::sleep(Duration::from_millis(30));
+    play_to(&mut app, 1.1);
+    assert_eq!(app.sleep, Some(Sleep::After(900.0)));
+    let _ = app.event(Event::Sleep(Some(Sleep::After(0.01))));
+    play_to(&mut app, 1.2);
+    assert!(!now(&app).playing && app.sleep.is_none());
+    let _ = app.event(Event::Control(Control::Play));
+    play_to(&mut app, 1.3);
+    assert!(now(&app).playing);
+}
+
+#[test]
+fn it_can_stop_after_the_chapter_or_the_episode() {
+    use crate::playback::Sleep;
+    let (mut app, _dir) = narrated_app();
+    let _ = app.control(Control::Play);
+    let starts: Vec<f64> = now(&app).chapters.iter().map(|c| c.start_time).collect();
+    let _ = app.event(Event::Popup(Popup::Sleep));
+    play_to(&mut app, starts[0] + 1.0);
+    click(&mut app, "End of chapter");
+    // A jump into the next chapter is not the end of this one.
+    let _ = app.control(Control::SeekTo(starts[1] + 1.0));
+    play_to(&mut app, starts[1] + 1.0);
+    assert!(now(&app).playing);
+    assert_eq!(app.sleep, Some(Sleep::Chapter(1)));
+    let _ = app.control(Control::SeekTo(starts[1] - 1.0));
+    play_to(&mut app, starts[1] - 1.0);
+    play_to(&mut app, starts[1] + 0.1);
+    assert!(!now(&app).playing && app.sleep.is_none());
+
+    let _ = app.event(Event::Queue(key("2"), Place::Last));
+    let _ = app.event(Event::Sleep(Some(Sleep::Episodes(1))));
+    let playing = now(&app).key.clone();
+    let state = State {
+        ended: true,
+        ..report(&app, 1000.0, false)
+    };
+    let _ = app.heard(state);
+    assert_eq!(now(&app).key, playing);
+    assert!(app.sleep.is_none());
+}
+
+#[test]
+fn trimmed_silence_is_time_saved_of_its_own() {
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Play(key("1")));
+    play_to(&mut app, 1.0);
+    std::thread::sleep(Duration::from_millis(300));
+    let state = State {
+        trimmed: 9.0,
+        ..report(&app, 10.3, true)
+    };
+    let _ = app.heard(state);
+    app.note_heard();
+    let store = app.store.as_ref().unwrap();
+    let s = store.stats("http://minuspod.test:8000").unwrap();
+    assert!((s.trimmed - 9.0).abs() < 1e-6 && s.faster < 0.1, "{s:?}");
+    let _ = app.event(Event::Popup(Popup::Speed));
+    assert!(ui(&app).find("Trim silence").is_ok());
+}
+
+#[test]
+fn the_whole_menu_shows_in_the_smallest_window() {
+    let (app, _dir) = playing_app();
+    let mut small =
+        Simulator::with_size(iced::Settings::default(), [960.0, 600.0], view::root(&app));
+    let mut bottom = |label: &str| {
+        let found = small.find(label).unwrap();
+        let place = found.visible_bounds().expect(label);
+        assert!(place.height > 14.0, "{label} is cut off: {place:?}");
+        place.y + place.height
+    };
+    let sync = bottom("Sync");
+    let settings = bottom("Settings");
+    let server = bottom("Connected");
+    assert!(
+        sync < settings && settings < server - 30.0,
+        "{settings} {server}"
+    );
+}
+
+#[test]
+fn the_cross_empties_each_search_box() {
+    let (mut app, _dir) = playing_app();
+    // Its name is only in its tip, so it is clicked where it should be.
+    let cross = |app: &mut App, x: f32, y: f32| {
+        let mut ui = ui(app);
+        ui.point_at(iced::Point::new(x, y));
+        let _ = ui.simulate(iced_test::simulator::click());
+        let all: Vec<_> = ui.into_messages().collect();
+        for message in all {
+            let _ = app.update(message);
+        }
+    };
+    app.session.as_mut().unwrap().search.text = "freight".into();
+    let page = app.session.as_ref().unwrap().page.clone();
+    cross(&mut app, 216.0, 32.0);
+    let s = app.session.as_ref().unwrap();
+    assert_eq!((s.search.text.as_str(), &s.page), ("", &page));
+
+    let _ = app.event(Event::Open(Page::Discover));
+    app.session.as_mut().unwrap().results = Some(Vec::new());
+    let _ = app.event(Event::Query("freight".into()));
+    let _ = app.event(Event::ClearQuery);
+    let s = app.session.as_ref().unwrap();
+    assert!(s.query.is_empty() && s.results.is_none());
+    let _ = app.event(Event::Filter("freight".into()));
+    let _ = app.event(Event::ClearFilter);
+    assert!(app.session.as_ref().unwrap().filter.is_empty());
+}
+
+fn cut(n: usize, held: bool) -> minuspod_core::Cut {
+    minuspod_core::Cut {
+        key: key("1"),
+        title: format!("Episode {n}"),
+        podcast: "Night Freight".into(),
+        start: 100.0 * n as f64,
+        end: 100.0 * n as f64 + 30.0,
+        duration: Some(1000.0),
+        sponsor: "Acme".into(),
+        reason: "Reads a code".into(),
+        held: if held {
+            "Not sure".into()
+        } else {
+            String::new()
+        },
+        confidence: Some(0.62),
+        decided: None,
+        original: true,
+        settled: false,
+        pattern: None,
+    }
+}
+
+#[test]
+fn cuts_are_looked_over_one_after_the_other() {
+    use crate::review::ReviewEvent as R;
+    use minuspod_core::{CutPage, Segment};
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Open(Page::Review));
+    let page = CutPage {
+        cuts: vec![cut(1, true), cut(2, true), cut(3, true)],
+        total: 3,
+        waiting: 3,
+        more: false,
+    };
+    // Late answers to an earlier question do not count.
+    let _ = app.event(Event::Review(R::Got(0, Ok(page.clone()))));
+    assert!(ui(&app).find("Loading").is_ok());
+    let _ = app.event(Event::Review(R::Got(1, Ok(page))));
+    let words = vec![Segment {
+        start: 105.0,
+        end: 109.0,
+        text: "Use code FREIGHT".into(),
+    }];
+    let _ = app.event(Event::Review(R::Words(key("1"), Ok(words))));
+    assert!(ui(&app).find("Sponsor: Acme").is_ok());
+
+    let ends = |app: &App| app.session.as_ref().unwrap().review.ends;
+    let _ = app.event(Event::Review(R::Move(true, 110.0)));
+    assert_eq!(ends(&app), (110.0, 130.0));
+    // The ends never cross, and stay in the part that is shown.
+    let _ = app.event(Event::Review(R::Move(true, 500.0)));
+    assert_eq!(ends(&app), (129.0, 130.0));
+    let _ = app.event(Event::Review(R::Move(false, 5000.0)));
+    assert_eq!(ends(&app), (129.0, 145.0));
+
+    click(&mut app, "Yes, cut it");
+    let _ = app.event(Event::Review(R::Decided(cut(1, true), true, Ok(()))));
+    let r = &app.session.as_ref().unwrap().review;
+    assert_eq!((r.waiting, r.open), (2, Some(0)));
+    assert_eq!(r.cut(), Some(&cut(2, true)));
+    assert_eq!(r.ends, (200.0, 230.0));
+
+    // The third is opened while the server still works on the second.
+    click(&mut app, "Not an ad");
+    click(&mut app, "Episode 3");
+    let _ = app.event(Event::Review(R::Decided(cut(2, true), false, Ok(()))));
+    let r = &app.session.as_ref().unwrap().review;
+    assert_eq!(r.cut(), Some(&cut(3, true)));
+    let _ = app.event(Event::Review(R::Decided(cut(3, true), false, Ok(()))));
+    assert!(ui(&app).find("Nothing waits for you").is_ok());
+
+    click(&mut app, "Cut");
+    let gone = Err(Error::NotFound("detections".into()));
+    let _ = app.event(Event::Review(R::Got(2, gone)));
+    assert!(ui(&app).find("Cut review does not work here").is_ok());
+}
+
+#[test]
+fn the_sleep_timer_counts_episodes() {
+    use crate::playback::Sleep;
+    let (mut app, _dir) = narrated_app();
+    let _ = app.control(Control::Play);
+    let _ = app.event(Event::Queue(key("2"), Place::Last));
+    let _ = app.event(Event::Popup(Popup::Sleep));
+    click(&mut app, "2 episodes");
+    assert_eq!(app.sleep, Some(Sleep::Episodes(2)));
+    let ended = State {
+        ended: true,
+        ..report(&app, 1000.0, false)
+    };
+    let _ = app.heard(ended);
+    assert_eq!(app.sleep, Some(Sleep::Episodes(1)));
+    assert_eq!(now(&app).key, key("2"));
+}
+
+#[test]
+fn stars_and_playlists_are_shared_soon() {
+    use crate::sync::{State as Syncing, SyncEvent};
+    let (mut app, _dir) = app();
+    let server = "http://minuspod.test:8000";
+    // A service that keeps such things has answered before.
+    let _ = app.event(Event::Sync(SyncEvent::Finished(Ok(Some(vec![])))));
+    let s = app.session.as_mut().unwrap();
+    assert_eq!(s.sync.state, Syncing::Done);
+    assert!(!s.sync.wanted);
+    let star = Event::SetMark(key("1"), Mark::Starred, true);
+    let _ = app.update(Message::Ui(star));
+    let kept = app.store.as_ref().unwrap().has_unsynced(server).unwrap();
+    // Without a service that keeps stars there is nobody to tell.
+    assert_eq!(app.session.as_ref().unwrap().sync.wanted, kept);
+
+    // What another device added shows without opening the page again.
+    let _ = app.event(Event::Open(Page::Playlists));
+    let list = minuspod_core::Playlist {
+        name: "From the phone".into(),
+        ..Default::default()
+    };
+    let db = app.store.as_ref().unwrap();
+    db.save_playlist(server, &list).unwrap();
+    db.set_mark(server, &key("2"), Mark::Starred, true).unwrap();
+    assert!(ui(&app).find("From the phone").is_err());
+    let _ = app.event(Event::Sync(SyncEvent::Finished(Ok(Some(vec![])))));
+    assert!(ui(&app).find("From the phone").is_ok());
+    assert_eq!(app.session.as_ref().unwrap().starred.len(), 2);
+}
+
+#[test]
+fn a_missed_ad_is_marked_and_cut() {
+    use crate::review::ReviewEvent as R;
+    let (mut app, _dir) = app();
+    let send = |app: &mut App, e| {
+        let _ = app.event(Event::Review(e));
+    };
+    let review = |app: &App| {
+        let r = &app.session.as_ref().unwrap().review;
+        (r.ends, r.missed.is_some())
+    };
+    send(&mut app, R::Miss(key("1"), 90.0));
+    let mut found = cut(1, false);
+    found.sponsor.clear();
+    // An answer about another episode comes too late.
+    send(&mut app, R::Located(key("2"), Ok(cut(2, false))));
+    assert!(
+        ui(&app)
+            .find("Looking for the place in the original")
+            .is_ok()
+    );
+    send(&mut app, R::Located(key("1"), Ok(found)));
+    send(&mut app, R::Move(true, 20.0));
+    assert_eq!(review(&app).0, (85.0, 130.0));
+    click(&mut app, "Show earlier");
+    send(&mut app, R::Move(true, 20.0));
+    assert_eq!(review(&app).0, (25.0, 130.0));
+
+    // Without a sponsor nothing is sent.
+    click(&mut app, "Only mark it");
+    send(&mut app, R::Sponsor("Acme".into()));
+    assert!(ui(&app).find("Mark and cut it now").is_ok());
+    let failed = Err(Error::TooShort);
+    send(&mut app, R::Marked(key("1"), true, failed, Ok(())));
+    assert!(review(&app).1);
+    send(&mut app, R::Marked(key("1"), true, Ok(()), Ok(())));
+    assert!(!review(&app).1);
+    let back = Page::Podcast("night-freight".into());
+    assert_eq!(app.session.as_ref().unwrap().page, back);
+}
+
+#[test]
+fn the_server_is_told_what_to_do_next() {
+    use minuspod_core::Checked;
+    let (mut app, _dir) = app();
+    click(&mut app, "Check for episodes");
+    assert!(ui(&app).find("Checking").is_ok());
+    let found = Checked { new: 2, failed: 1 };
+    let _ = app.event(Event::Checked(Ok(found)));
+    let said = "Found 2 new episodes. The server could not read 1 podcast.";
+    assert_eq!(app.notice.as_ref().unwrap().text, said);
+    assert!(ui(&app).find("Check for episodes").is_ok());
+
+    let _ = app.event(Event::Popup(Popup::Episode(key("1"))));
+    click(&mut app, "Redo the cuts");
+    click(&mut app, "Look for ads again");
+    let s = app.session.as_ref().unwrap();
+    assert!(s.popup.is_none() && s.episodes[0].is_busy());
+}
+
+use crate::server::{Place as In, ServerEvent as SE, What, area_of, key as address};
+use minuspod_core::admin::{self, FieldKind, PartKind};
+use serde_json::Value;
+
+/// A row with something in every column.
+fn sample(p: &admin::Part) -> Value {
+    let mut row = json!({ "id": 7, "isActive": true });
+    let keys = p.columns.iter().map(|c| c.key.as_str());
+    for k in keys.filter(|k| !k.contains('.')) {
+        row[k] = json!("2026-12-01T10:20:30Z");
+    }
+    row
+}
+
+/// Opens a page and gives it answers, from the server at SUBCAST_LIVE if there is one.
+fn open_server(app: &mut App, a: usize, t: usize) {
+    let live = std::env::var("SUBCAST_LIVE").ok().map(|url| {
+        assert!(url.starts_with("http://127.0.0.1:"), "only a test server");
+        let token = std::env::var("SUBCAST_LIVE_TOKEN").unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        (rt, Client::new(&url, Token::new(&token)).unwrap())
+    });
+    let _ = app.event(Event::Open(Page::Server(a, t)));
+    let tab = &admin::areas()[a].tabs[t];
+    for (i, p) in tab.parts.iter().enumerate() {
+        let s = app.session.as_mut().unwrap();
+        let mut asks: Vec<_> = s.server.ask((a, t, i)).into_iter().collect();
+        asks.extend(s.server.episodes());
+        asks.extend(p.fields.iter().filter_map(|f| s.server.suggestions(f)));
+        for ask in asks {
+            let answer = match &live {
+                Some((rt, client)) => rt.block_on(client.ask(&ask)),
+                None if p.kind == PartKind::Table => {
+                    let rows = json!([sample(p)]);
+                    let mut keys: Vec<_> = p.at.split('.').filter(|k| !k.is_empty()).collect();
+                    keys.reverse();
+                    Ok(keys.into_iter().fold(rows, |v, k| json!({ k: v })))
+                }
+                None => Ok(json!({})),
+            };
+            let s = app.session.as_mut().unwrap();
+            s.server.answers.insert(address(&ask), answer);
+        }
+    }
+    app.prepare_forms();
+}
+
+/// All pages about the server, split so that the parts run at the same time.
+fn server_pages(third: usize) {
+    let (mut app, _dir) = app();
+    let s = app.session.as_mut().unwrap();
+    s.server.slug = "night-freight".into();
+    s.server.episode = "000000000001".into();
+    for (a, area) in admin::areas().iter().enumerate() {
+        if a % 3 != third {
+            continue;
+        }
+        for (t, tab) in area.tabs.iter().enumerate() {
+            open_server(&mut app, a, t);
+            let mut page = Simulator::with_size(
+                iced::Settings::default(),
+                [1280.0, 1500.0],
+                view::root(&app),
+            );
+            assert!(
+                page.find(tab.name.as_str()).is_ok(),
+                "{} {}",
+                area.id,
+                tab.name
+            );
+            if let Some(dir) = std::env::var_os("SUBCAST_SHOTS") {
+                let name = format!("server-{a:02}-{}-{t}", area.id);
+                let picture = page.snapshot(&theme::theme(&app)).unwrap();
+                assert!(
+                    picture
+                        .matches_image(PathBuf::from(dir).join(name))
+                        .unwrap()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn server_pages_render_1() {
+    server_pages(0);
+}
+
+#[test]
+fn server_pages_render_2() {
+    server_pages(1);
+}
+
+#[test]
+fn server_pages_render_3() {
+    server_pages(2);
+}
+
+/// The first part of the server's pages that fits.
+fn find_part(want: impl Fn(&admin::Part) -> bool) -> (usize, usize, usize) {
+    let areas = admin::areas().iter().enumerate();
+    areas
+        .flat_map(|(a, area)| {
+            let tabs = area.tabs.iter().enumerate();
+            tabs.flat_map(move |(t, tab)| (0..tab.parts.len()).map(move |i| (a, t, i)))
+        })
+        .find(|at| want(&admin::areas()[at.0].tabs[at.1].parts[at.2]))
+        .unwrap()
+}
+
+#[test]
+fn a_server_setting_is_only_saved_after_a_change() {
+    let (mut app, _dir) = app();
+    let at = find_part(|p| {
+        p.kind == PartKind::Form && p.fields.iter().any(|f| f.kind == FieldKind::Switch)
+    });
+    app.session.as_mut().unwrap().server.slug = "night-freight".into();
+    open_server(&mut app, at.0, at.1);
+    let p = &admin::areas()[at.0].tabs[at.1].parts[at.2];
+    let f = p
+        .fields
+        .iter()
+        .find(|f| f.kind == FieldKind::Switch)
+        .unwrap();
+    let _ = app.server(SE::Save(at));
+    assert!(app.session.as_ref().unwrap().server.busy.is_empty());
+    let now = app.session.as_ref().unwrap().server.answer(at);
+    let now = f.value(now.unwrap().as_ref().unwrap());
+    let new = json!(!now.and_then(Value::as_bool).unwrap_or_default());
+    let _ = app.server(SE::Pick(In::Form(at), &f.key, new));
+    assert!(ui(&app).find("Discard changes").is_ok());
+    let _ = app.server(SE::Save(at));
+    assert_eq!(app.session.as_ref().unwrap().server.busy.len(), 1);
+}
+
+#[test]
+fn a_dangerous_action_on_the_server_can_be_taken_back() {
+    let (mut app, _dir) = app();
+    let at = find_part(|p| p.actions.iter().any(|a| a.danger && a.fields.is_empty()));
+    let p = &admin::areas()[at.0].tabs[at.1].parts[at.2];
+    let i = p
+        .actions
+        .iter()
+        .position(|a| a.danger && a.fields.is_empty());
+    let go = SE::Do(
+        at,
+        What::Act(i.unwrap()),
+        Some((0, Box::new(json!({ "id": 7 })))),
+    );
+    let state = |app: &App| {
+        let server = &app.session.as_ref().unwrap().server;
+        (server.waiting.is_some(), server.busy.len())
+    };
+    let _ = app.server(go.clone());
+    assert_eq!(state(&app), (true, 0));
+    click(&mut app, "Undo");
+    assert_eq!(state(&app), (false, 0));
+    // Without that, it happens when the time is over, and an old timer does nothing.
+    let _ = app.server(go);
+    let id = app
+        .session
+        .as_ref()
+        .unwrap()
+        .server
+        .waiting
+        .as_ref()
+        .unwrap()
+        .0;
+    let _ = app.server(SE::Now(id - 1));
+    assert_eq!(state(&app), (true, 0));
+    let _ = app.server(SE::Now(id));
+    assert_eq!(state(&app), (false, 1));
+}
+
+#[test]
+fn server_settings_are_found_from_the_settings_page() {
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Open(Page::Settings));
+    click(&mut app, "Your MinusPod server");
+    let _ = app.server(SE::Find("webhook".into()));
+    let spot = admin::find("webhook").remove(0);
+    click(&mut app, &spot.name);
+    let page = &app.session.as_ref().unwrap().page;
+    assert_eq!(*page, Page::Server(spot.area, spot.tab));
+}
+
+#[test]
+fn the_menus_lead_to_the_server_pages() {
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Popup(Popup::Podcast("night-freight".into())));
+    click(&mut app, "Server settings");
+    let s = app.session.as_ref().unwrap();
+    assert_eq!(s.page, Page::Server(area_of("podcast"), 0));
+    assert_eq!(s.server.slug, "night-freight");
+    let _ = app.event(Event::Popup(Popup::Episode(key("1"))));
+    click(&mut app, "Server tools");
+    let s = app.session.as_ref().unwrap();
+    assert_eq!(s.page, Page::Server(area_of("episode"), 0));
+    assert_eq!(s.server.episode, "1");
+}
+
+#[test]
+fn technical_details_stay_folded_until_asked_for() {
+    let (mut app, _dir) = app();
+    let at = find_part(|p| p.read == "system/status" && p.only.is_empty());
+    open_server(&mut app, at.0, at.1);
+    let s = app.session.as_mut().unwrap();
+    let ask = s.server.ask(at).unwrap();
+    let answer = json!({
+        "stats": { "totalTimeSaved": 148320.0, "totalLlmCost": 6.84 },
+        "episodes": { "total": 318, "byStatus": { "failed": 1, "pending": 2 } },
+        "podping": { "listenerEnabled": false },
+        "database": { "journalMode": "wal" },
+    });
+    s.server.answers.insert(address(&ask), Ok(answer));
+    for text in ["41 h 12 min", "1 failed, 2 waiting", "$6.84", "Podping"] {
+        assert!(ui(&app).find(text).is_ok(), "{text}");
+    }
+    assert!(ui(&app).find("Journal mode").is_err());
+    click(&mut app, "Technical details");
+    assert!(ui(&app).find("Journal mode").is_ok());
+    // Another page starts folded.
+    let _ = app.event(Event::Open(Page::Server(at.0, at.1 + 1)));
+    let _ = app.event(Event::Open(Page::Server(at.0, at.1)));
+    assert!(ui(&app).find("Journal mode").is_err());
+}
