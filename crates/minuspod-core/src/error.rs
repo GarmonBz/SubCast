@@ -45,6 +45,22 @@ fn wait(secs: Option<u64>) -> String {
     secs.map_or_else(|| "a minute".into(), |s| format!("{s} seconds"))
 }
 
+impl Error {
+    /// For an answer that began but did not come to its end. reqwest calls that a decoding error.
+    pub(crate) fn broken_off(e: reqwest::Error) -> Self {
+        let mut cause: Option<&dyn std::error::Error> = Some(&e);
+        while let Some(e) = cause {
+            if e.downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_timeout)
+            {
+                return Self::Network("It took too long to answer.".into());
+            }
+            cause = e.source();
+        }
+        Self::Network("The connection broke off. Try again.".into())
+    }
+}
+
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
         if e.is_decode() {

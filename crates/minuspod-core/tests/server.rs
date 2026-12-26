@@ -1232,3 +1232,24 @@ async fn a_missed_ad_is_found_and_marked() {
     let short = client.mark_ad(&key, (0.0, 9.0), "Rope").await;
     assert_eq!(short, Err(Error::TooShort));
 }
+
+#[tokio::test]
+async fn an_answer_that_breaks_off_is_not_called_unreadable() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let _ = socket.read(&mut [0; 4096]).await;
+            let half = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                Content-Length: 900\r\n\r\n{\"feeds\": [";
+            let _ = socket.write_all(half.as_bytes()).await;
+        }
+    });
+    let e = Client::new(&address, None)
+        .unwrap()
+        .feeds()
+        .await
+        .unwrap_err();
+    assert!(matches!(e, Error::Network(_)), "{e}");
+}

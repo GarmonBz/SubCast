@@ -30,6 +30,8 @@ pub(crate) fn http() -> reqwest::ClientBuilder {
 /// The server accepts at most this many episodes in one bulk call.
 pub(crate) const BULK_LIMIT: usize = 500;
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// A big library takes a while, above all while the server looks for ads.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// An API token. Its value never shows in debug output.
@@ -64,7 +66,7 @@ pub struct Client {
 
 impl Client {
     pub fn new(address: &str, token: Option<Token>) -> Result<Self> {
-        let http = http().read_timeout(REQUEST_TIMEOUT).build()?;
+        let http = http().read_timeout(ANSWER_TIMEOUT).build()?;
         Ok(Self {
             http,
             base: parse_address(address)?,
@@ -84,7 +86,7 @@ impl Client {
     /// The same server through new connections, for use on another runtime.
     pub(crate) fn fresh(&self) -> Result<Self> {
         Ok(Self {
-            http: http().read_timeout(REQUEST_TIMEOUT).build()?,
+            http: http().read_timeout(ANSWER_TIMEOUT).build()?,
             ..self.clone()
         })
     }
@@ -550,7 +552,10 @@ fn parse_address(input: &str) -> Result<Url> {
 }
 
 pub(crate) async fn json<T: DeserializeOwned>(req: RequestBuilder) -> Result<T> {
-    Ok(send(req.timeout(REQUEST_TIMEOUT)).await?.json().await?)
+    // Read first, so that an answer that breaks off is not taken for one that makes no sense.
+    let res = send(req.timeout(ANSWER_TIMEOUT)).await?;
+    let body = res.bytes().await.map_err(Error::broken_off)?;
+    serde_json::from_slice(&body).map_err(|e| Error::Decode(e.to_string()))
 }
 
 pub(crate) async fn image(req: RequestBuilder) -> Result<Option<Vec<u8>>> {

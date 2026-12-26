@@ -12,7 +12,7 @@ A Windows and Android podcast client for a [MinusPod](https://github.com/ttlequa
   ([description](docs/listening-sync.md)).
 - `install-sync.cmd`: builds and starts that service on Windows with Docker Desktop, then shows its token.
 
-Version 0.1.1 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
+Version 0.1.2 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
 
     cargo run
     cargo test
@@ -99,6 +99,19 @@ page says so. Only tried with a stand-in for the server so far.
 - **Redo the cuts:** in an episode's menu. Cut again, look for ads again, start over, or start over without what the server learned.
 - **Check for new episodes:** on a podcast, on New releases, and in the podcast menus.
 - **Queue order:** the arrows on the page with the server's jobs put a waiting episode first or last.
+
+### Windows installer
+
+`installer/subcast.iss` makes `SubCast-Setup.exe` with [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+
+```
+cargo build --release -p subcast-desktop
+ISCC /DVersion=0.1.2 installer\subcast.iss
+```
+
+`/DExe=` names the program file if it is not in `target\release`. The result is in `installer\Output`.
+It installs for the current user, without an administrator, and updates an older version in place.
+Uninstalling leaves settings, downloads and the listening history in `%LOCALAPPDATA%\SubCast`.
 
 ## Server settings in the Windows app
 

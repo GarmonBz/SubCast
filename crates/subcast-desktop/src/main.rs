@@ -12,6 +12,7 @@ mod extras;
 mod format;
 mod html;
 mod lists;
+mod once;
 mod pages;
 mod playback;
 mod player;
@@ -36,6 +37,9 @@ const ICON: &[u8] = include_bytes!("../../../assets/windows/icon-256.png");
 fn main() -> iced::Result {
     if std::env::args().any(|a| a == "--check") {
         check::run();
+        return Ok(());
+    }
+    if once::is_open_already() {
         return Ok(());
     }
     let prefs = config::load_prefs(&config::data_dir());
