@@ -11,6 +11,11 @@ sealed class Screen(val isTab: Boolean = false) {
     data object Discover : Screen(true)
     data object Profile : Screen(true)
     data class Podcast(val slug: String) : Screen()
+    /** A podcast that is not on the server yet. */
+    data class Preview(val show: app.subcast.core.Show) : Screen()
+    /** The most popular podcasts, of one category or of all. */
+    data class Chart(val genre: UInt?) : Screen()
+    data object Categories : Screen()
     data class Folder(val id: String) : Screen()
     data class EditFolder(val folder: app.subcast.Folder) : Screen() {
         var draft by mutableStateOf(folder)

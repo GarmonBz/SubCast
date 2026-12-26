@@ -8,13 +8,11 @@ use iced::{
         text::Wrapping, text_input,
     },
 };
-use minuspod_core::{
-    Details, Download, Episode, EpisodeKey, Feed, GENRES, Job, Link, Mark, Show, Sort,
-};
+use minuspod_core::{Details, Download, Episode, EpisodeKey, Feed, Job, Link, Mark, Show, Sort};
 
 use crate::{
     actions::{Each, From},
-    app::{Active, App, DISCOVER, Event, IN_PODCAST, Message, Page, Popup, Session, feed_id},
+    app::{Active, App, Event, IN_PODCAST, Message, Page, Popup, Session, feed_id},
     artwork::Cover,
     config::Layout,
     extras::{self, More},
@@ -137,7 +135,8 @@ fn window(app: &App) -> El<'_> {
         (Page::UpNext, _) => up_next(s),
         (Page::InProgress, _) => in_progress(s),
         (Page::Saved, _) => saved(s),
-        (Page::Discover, _) => discover(s),
+        (Page::Discover, _) => crate::discover::discover(s),
+        (Page::Preview, _) => crate::preview::preview(s),
         (Page::Sync, _) => sync(s),
         (Page::Downloads, _) => downloads(s),
         (Page::Processing, _) => processing(s),
@@ -342,6 +341,7 @@ fn sidebar(app: &App) -> El<'_> {
             let within = matches!(
                 (&s.page, &page),
                 (Page::Podcast(_), Page::Podcasts)
+                    | (Page::Preview, Page::Discover)
                     | (Page::Playlist(_), Page::Playlists)
                     | (Page::Server(..), Page::Settings)
             );
@@ -654,7 +654,7 @@ pub fn episode_cover<'a>(s: &'a Session, key: &EpisodeKey, podcast: &'a str, siz
     }
 }
 
-fn picture<'a>(art: &image::Handle, size: f32) -> El<'a> {
+pub fn picture<'a>(art: &image::Handle, size: f32) -> El<'a> {
     image(art.clone())
         .width(size)
         .height(size)
@@ -1014,12 +1014,12 @@ fn check_btn<'a>(s: &Session, slug: Option<&str>) -> El<'a> {
     )
 }
 
-fn open_link(url: &str) -> Message {
+pub fn open_link(url: &str) -> Message {
     Message::Ui(Event::OpenLink(url.to_owned()))
 }
 
 /// Show notes, with links that open in the browser.
-fn notes<'a>(source: &str) -> El<'a> {
+pub fn notes<'a>(source: &str) -> El<'a> {
     let all = html::paragraphs(source).into_iter().map(|p| {
         let pieces = p.into_iter().map(|piece| {
             let color = if piece.link.is_some() { ACCENT } else { TEXT2 };
@@ -1820,79 +1820,9 @@ fn processing(s: &Session) -> El<'_> {
     )
 }
 
-fn discover(s: &Session) -> El<'_> {
-    let input = finder(
-        DISCOVER,
-        "Podcast name, or the address of its feed",
-        &s.query,
-        12.0,
-        |q| Message::Ui(Event::Query(q)),
-        Some(Message::Ui(Event::Search)),
-        Event::ClearQuery,
-    );
-    let go = btn(
-        if s.searching { "Searching" } else { "Search" },
-        Kind::Primary,
-        (!s.searching).then_some(Message::Ui(Event::Search)),
-    );
-    let head = column![
-        b("Discover", 28),
-        row![input, go].spacing(10).align_y(Center)
-    ]
-    .spacing(18);
-    if let Some(found) = &s.results {
-        let back = btn(
-            "Back to charts",
-            Kind::Secondary,
-            Some(Message::Ui(Event::Genre(s.genre))),
-        );
-        let body = if found.is_empty() {
-            empty(
-                "No shows found",
-                "Check the spelling, or paste the feed address instead.",
-            )
-        } else {
-            shows(s, found, false)
-        };
-        return page(head, column![back, body].spacing(14));
-    }
-    let all = std::iter::once((None, "All")).chain(GENRES.map(|(id, name)| (Some(id), name)));
-    let genres = row(all.map(|(id, name)| {
-        button(text(name).size(13))
-            .padding([6, 12])
-            .style(theme::btn(if s.genre == id {
-                Kind::Primary
-            } else {
-                Kind::Secondary
-            }))
-            .on_press(Message::Ui(Event::Genre(id)))
-            .into()
-    }))
-    .spacing(8)
-    .wrap()
-    .vertical_spacing(8);
-    let body = match (s.charts.get(&s.genre), &s.chart_error) {
-        (Some(chart), _) if chart.is_empty() => empty("No chart", "Try another category."),
-        (Some(chart), _) => shows(s, chart, true),
-        (None, Some(error)) => column![
-            t(error, 14, DANGER_TEXT),
-            btn(
-                "Try again",
-                Kind::Secondary,
-                Some(Message::Ui(Event::Genre(s.genre)))
-            )
-        ]
-        .spacing(12)
-        .into(),
-        (None, None) => empty("Loading the chart", ""),
-    };
-    let source = t("Most popular in the US, from Apple Podcasts", 13, TEXT3);
-    page(head, column![genres, source, body].spacing(14))
-}
-
-pub fn shows<'a>(s: &'a Session, list: &'a [Show], ranked: bool) -> El<'a> {
+pub fn shows<'a>(s: &'a Session, list: impl IntoIterator<Item = &'a Show>, ranked: bool) -> El<'a> {
     let followed = s.followed();
-    let rows = list.iter().enumerate().map(|(i, show)| {
+    let rows = list.into_iter().enumerate().map(|(i, show)| {
         let rank = ranked.then(|| t((i + 1).to_string(), 15, TEXT3).width(28));
         let art = match s.artwork.get(&Cover::Show(show.artwork_url.clone())) {
             Some(art) => picture(art, 56.0),
@@ -1920,7 +1850,10 @@ pub fn shows<'a>(s: &'a Session, list: &'a [Show], ranked: bool) -> El<'a> {
             ("Add to server", Some(Message::Ui(add)))
         };
         let add = btn(label, Kind::Secondary, on);
-        container(row![rank, art, names, add].spacing(14).align_y(Center))
+        let look = mouse_area(row![rank, art, names].spacing(14).align_y(Center))
+            .interaction(iced::mouse::Interaction::Pointer)
+            .on_press(crate::preview::opener(s, show));
+        container(row![look, add].spacing(14).align_y(Center))
             .padding([8, 0])
             .into()
     });

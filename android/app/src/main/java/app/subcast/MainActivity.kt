@@ -41,7 +41,10 @@ import androidx.media3.cast.Cast
 import app.subcast.ui.BookmarksScreen
 import app.subcast.ui.ConnectScreen
 import app.subcast.ui.CutsScreen
+import app.subcast.ui.CategoriesScreen
+import app.subcast.ui.ChartScreen
 import app.subcast.ui.DiscoverScreen
+import app.subcast.ui.PreviewScreen
 import app.subcast.ui.DownloadsScreen
 import app.subcast.ui.EachScreen
 import app.subcast.ui.EditFolderScreen
@@ -189,6 +192,9 @@ class MainActivity : ComponentActivity() {
         Screen.Discover -> DiscoverScreen()
         Screen.Profile -> ProfileScreen()
         is Screen.Podcast -> PodcastScreen(screen.slug)
+        is Screen.Chart -> ChartScreen(screen.genre)
+        Screen.Categories -> CategoriesScreen()
+        is Screen.Preview -> PreviewScreen(screen.show)
         is Screen.Folder -> FolderScreen(screen.id)
         is Screen.EditFolder -> EditFolderScreen(screen)
         Screen.Cuts -> CutsScreen()

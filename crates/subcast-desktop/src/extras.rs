@@ -17,6 +17,7 @@ use crate::{
     config::{Look, Prefs},
     format,
     lists::Place,
+    preview::Peek,
     theme,
 };
 
@@ -190,7 +191,10 @@ impl App {
                 let text = s.search.text.trim().to_owned();
                 if is_address(&text) {
                     s.search.text.clear();
-                    return self.event(Event::AddFeed(text));
+                    return self.peek(Peek::Open(Show {
+                        feed_url: text,
+                        ..Show::default()
+                    }));
                 }
                 self.keep_search();
                 return self.find_everywhere();

@@ -171,7 +171,7 @@ impl Details {
         }
     }
 
-    fn from_tags(parent: Node) -> Self {
+    pub(crate) fn from_tags(parent: Node) -> Self {
         let mut d = Self::default();
         for tag in parent.children().filter(Node::is_element) {
             let name = name(tag);
@@ -297,7 +297,7 @@ fn seconds(text: &str) -> Option<f64> {
     (total > 0.0).then_some(total)
 }
 
-fn text(tag: Node) -> String {
+pub(crate) fn text(tag: Node) -> String {
     let parts = tag.children().filter(Node::is_text);
     let all: String = parts.filter_map(|n| n.text()).collect();
     all.trim().to_owned()

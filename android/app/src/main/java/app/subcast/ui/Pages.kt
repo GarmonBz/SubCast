@@ -347,43 +347,17 @@ fun Chapters(all: List<app.subcast.core.Chapter>, at: Double?, open: (Double) ->
     }
 }
 
+/** The country whose charts are shown. */
+fun country() = Locale.getDefault().country.lowercase().ifEmpty { "us" }
+
+/** For a feed address that was typed or pasted. */
 @Composable
-fun DiscoverScreen() {
+fun LookAt(address: String) {
     val m = model
-    val server = m.server ?: return
-    var typed by rememberSaveable { mutableStateOf("") }
-    var searched by rememberSaveable { mutableStateOf("") }
-    var genre by rememberSaveable { mutableStateOf<Int?>(null) }
-    val country = remember { Locale.getDefault().country.lowercase().ifEmpty { "us" } }
-    val shows = load(searched, genre) {
-        if (searched.isNotEmpty()) server.search(searched) else server.charts(country, genre?.toUInt())
-    }
-    val adding = rememberAdding()
-    Column {
-        Top("Discover", back = false) { Press(Icons.Search, "Search everywhere") { m.open(Screen.Search) } }
-        OutlinedTextField(
-            typed, { typed = it; if (it.isEmpty()) searched = "" }, Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            placeholder = { Text("Search podcasts or paste a feed address", color = colors.text3, maxLines = 1, overflow = TextOverflow.Ellipsis) }, singleLine = true, shape = androidx.compose.foundation.shape.CircleShape,
-            leadingIcon = { androidx.compose.material3.Icon(Icons.Search, null, Modifier.size(20.dp), tint = colors.text2) },
-            trailingIcon = { if (typed.isNotEmpty()) Press(Icons.Close, "Clear") { typed = ""; searched = "" } },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { defaultKeyboardAction(ImeAction.Done); searched = typed.trim() }),
-        )
-        if (searched.isEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(16.dp, 10.dp), Arrangement.spacedBy(8.dp)) {
-            Chip("Top podcasts", genre == null) { genre = null }
-            for (g in remember { genres() }) Chip(g.name, genre == g.id.toInt()) { genre = g.id.toInt() }
-        }
-        LazyColumn {
-            if (searched.startsWith("http://") || searched.startsWith("https://")) item {
-                Main("Add this feed to the server", Modifier.fillMaxWidth().padding(16.dp), Icons.Add, enabled = searched !in adding.now) { adding.add(searched, "The podcast") }
-            }
-            shows.problem?.let { item { Problem(it, again = shows.again) } }
-            if (shows.value == null && shows.problem == null) item { Waiting() }
-            if (shows.value?.isEmpty() == true) item { Problem("No podcasts found.") }
-            items(shows.value.orEmpty()) { ShowRow(it, adding) }
-            item { Text(if (searched.isEmpty()) "Charts come from Apple's public podcast directory. Adding a podcast makes your MinusPod server follow it." else "Your MinusPod server did this search.", Modifier.padding(16.dp), color = colors.text3, fontSize = 13.sp) }
-        }
-    }
+    Main("Look at this podcast", Modifier.fillMaxWidth().padding(16.dp)) { m.open(Screen.Preview(Show("", "", address, "", "", ""))) }
 }
+
+fun String.same(url: String) = address() == url.address()
 
 /** Publishers use the same feed with and without https or a slash. */
 private fun String.address() = substringAfter("://").trimEnd('/').lowercase()
@@ -392,7 +366,8 @@ private fun String.address() = substringAfter("://").trimEnd('/').lowercase()
 class Adding(private val m: app.subcast.Model) {
     val now = androidx.compose.runtime.mutableStateListOf<String>()
 
-    fun follows(url: String) = m.feeds.orEmpty().any { it.sourceUrl.address() == url.address() }
+    /** The podcast on the server with this feed. */
+    fun slug(url: String) = m.feeds.orEmpty().find { it.sourceUrl.same(url) }?.slug
 
     fun add(url: String, title: String) {
         now.add(url)
@@ -406,18 +381,23 @@ class Adding(private val m: app.subcast.Model) {
 fun rememberAdding(): Adding { val m = model; return remember { Adding(m) } }
 
 @Composable
-fun ShowRow(s: Show, adding: Adding) = Row(
-    Modifier.fillMaxWidth().padding(16.dp, 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
-) {
+fun ShowRow(s: Show, adding: Adding) {
+  val m = model
+  val there = adding.slug(s.feedUrl)
+  Row(
+    Modifier.fillMaxWidth().clickable(onClickLabel = "More about it", enabled = s.feedUrl.isNotEmpty()) { m.open(if (there != null) Screen.Podcast(there) else Screen.Preview(s)) }.padding(16.dp, 8.dp),
+    Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+  ) {
     Picture(Cover.OfShow(s.artworkUrl), s.title, Modifier.size(60.dp))
     Column(Modifier.weight(1f)) {
         Text(s.title, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text(listOf(s.author, s.category).filter { it.isNotEmpty() }.joinToString(", "), color = colors.text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
     when {
-        adding.follows(s.feedUrl) -> Text("Added", color = colors.ok, fontWeight = FontWeight.SemiBold)
+        there != null -> Text("Added", color = colors.ok, fontWeight = FontWeight.SemiBold)
         else -> (s.feedUrl in adding.now).let { busy -> Main(if (busy) "Adding…" else "Add", enabled = !busy && s.feedUrl.isNotEmpty()) { adding.add(s.feedUrl, s.title) } }
     }
+  }
 }
 
 @Composable

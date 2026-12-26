@@ -298,10 +298,60 @@ impl From<core::Show> for Show {
     }
 }
 
+/// A podcast that the server does not follow yet, as its publisher describes it.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Preview {
+    pub title: String,
+    pub artwork_url: String,
+    pub details: Details,
+    pub episodes: Vec<PreviewEpisode>,
+    /// The chart with similar podcasts.
+    pub genre: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PreviewEpisode {
+    pub title: String,
+    pub published: Option<String>,
+    /// In seconds.
+    pub duration: Option<f64>,
+    pub details: Details,
+}
+
+impl From<core::Preview> for Preview {
+    fn from(p: core::Preview) -> Self {
+        let episodes = p.episodes.iter().cloned().map(|e| PreviewEpisode {
+            title: e.title,
+            published: e.published,
+            duration: e.details.duration,
+            details: e.details.into(),
+        });
+        Self {
+            genre: p.genre(),
+            episodes: episodes.collect(),
+            title: p.title,
+            artwork_url: p.artwork_url,
+            details: p.details.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Genre {
     pub id: u32,
     pub name: String,
+    /// Red, green and blue. White text can be read on it.
+    pub color: u32,
+}
+
+/// Popular podcasts of the same category as one that is followed.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Suggestion {
+    /// The followed podcast.
+    pub slug: String,
+    pub genre: u32,
+    /// Never empty.
+    pub shows: Vec<Show>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

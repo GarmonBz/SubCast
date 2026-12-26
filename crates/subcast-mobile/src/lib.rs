@@ -34,10 +34,11 @@ pub fn trust_certificates(authorities: Vec<Vec<u8>>) {
 
 #[uniffi::export]
 pub fn genres() -> Vec<Genre> {
-    let all = core::GENRES.iter();
-    all.map(|(id, name)| Genre {
+    let all = core::GENRES.iter().zip(core::GENRE_COLORS);
+    all.map(|((id, name), color)| Genre {
         id: *id,
         name: (*name).into(),
+        color,
     })
     .collect()
 }
@@ -353,6 +354,28 @@ impl Server {
     pub async fn charts(&self, country: String, genre: Option<u32>) -> Result<Vec<Show>> {
         let found = self.directory.top(&country, genre).await?;
         Ok(found.into_iter().map(Into::into).collect())
+    }
+
+    /// Podcasts like the ones that are followed. Empty if none could be found.
+    pub async fn suggestions(&self, country: String, count: u32) -> Result<Vec<Suggestion>> {
+        let feeds = lock(&self.feeds).clone();
+        let heard = self.store.history(self.client.address())?;
+        let mut recent: Vec<String> = heard.into_iter().map(|h| h.key.slug).collect();
+        recent.dedup();
+        let (client, directory) = (&self.client, &self.directory);
+        let (count, day) = (count as usize, core::today());
+        let found = core::suggest(client, directory, &feeds, &recent, &country, count, day).await;
+        let out = found.into_iter().map(|s| Suggestion {
+            slug: s.slug,
+            genre: s.genre,
+            shows: s.shows.into_iter().map(Into::into).collect(),
+        });
+        Ok(out.collect())
+    }
+
+    /// A look at a podcast before it is added, from its publisher.
+    pub async fn preview(&self, feed_url: String) -> Result<Preview> {
+        Ok(self.directory.preview(&feed_url).await?.into())
     }
 
     /// Has the MinusPod server follow a podcast.

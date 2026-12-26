@@ -11,10 +11,12 @@ mod error;
 mod library;
 mod model;
 mod narration;
+mod preview;
 mod remote;
 mod review;
 mod sign_in;
 mod store;
+mod suggest;
 mod sync;
 mod things;
 mod when;
@@ -23,7 +25,7 @@ mod work;
 pub use client::{Client, Token};
 pub use delete::{DeleteReport, DeleteTarget, delete};
 pub use details::{Chapter, Details, Link, Person, Segment, ShowDetails};
-pub use directory::{Directory, GENRES};
+pub use directory::{Directory, GENRE_COLORS, GENRES};
 pub use error::{Error, Result};
 pub use library::{
     Day, FILES, Found, Heard, ListSort, MostHeard, Playlist, Rules, Spoken, Stats, refresh_catalog,
@@ -31,11 +33,13 @@ pub use library::{
 };
 pub use model::*;
 pub use narration::{Passage, passages};
+pub use preview::{Preview, PreviewEpisode};
 pub use remote::{Remote, RemoteReader};
 pub use review::{Cut, CutKind, CutPage, Recuts};
 pub use store::{
     Bookmark, Download, EpisodeInfo, EpisodeKey, Listened, Mark, Store, download_path,
 };
+pub use suggest::{Suggestion, feed_id, genre_of, suggest, today};
 pub use sync::sync;
 pub use when::{local_time, local_zone};
 pub use work::{Checked, Redo};

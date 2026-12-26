@@ -158,9 +158,7 @@ fun SearchScreen() {
                 }
             }
         }
-        if (isAddress(words)) return@Column Main(
-            if (words in adding.now) "Adding…" else "Add this feed to the server", Modifier.fillMaxWidth().padding(16.dp), Icons.Add, enabled = words !in adding.now,
-        ) { adding.add(words, "The podcast") }
+        if (isAddress(words)) return@Column LookAt(words)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
             for (k in Kind.entries) {
                 val n = when (k) { Kind.Episodes -> found.size; Kind.Spoken -> spoken.size; else -> 0 }

@@ -6,6 +6,7 @@ use std::{
 };
 
 use iced::{Point, Size, Subscription, Task, futures::SinkExt, task, widget::image};
+pub use minuspod_core::feed_id;
 use minuspod_core::{
     Admission, Bookmark, Checked, Client, DeleteReport, Details, Directory, Download, Episode,
     EpisodeInfo, EpisodeKey, EpisodePage, EpisodeQuery, Error, FILES, Feed, Heard, ImportReport,
@@ -19,9 +20,11 @@ use crate::{
     artwork::{self, Cover},
     audio::Audio,
     config::{self, Layout, Prefs},
+    discover::{Look, Suggestions},
     extras::{Index, More, Search, more},
     lists::Place,
     playback::{Control, Controls, Now, Sleep},
+    preview::{Peek, Peeking},
     review::{Review, ReviewEvent},
     server::{Server, ServerEvent},
     sync::{Sync, SyncEvent},
@@ -31,7 +34,7 @@ pub const PAGE_SIZE: u32 = 50;
 /// How far back New Releases looks in each podcast. The server allows up to 20.
 pub const RELEASES_PER_FEED: u32 = 10;
 /// The country whose charts Discover shows.
-const COUNTRY: &str = "us";
+pub const COUNTRY: &str = "us";
 /// How long typing must pause before the episode search runs.
 const TYPING: Duration = Duration::from_millis(300);
 /// The names of the search boxes.
@@ -55,6 +58,8 @@ pub enum Page {
     UpNext,
     InProgress,
     Discover,
+    /// A podcast that is not on the server yet.
+    Preview,
     Downloads,
     Processing,
     /// Looking over what the server took for ads.
@@ -229,8 +234,11 @@ pub struct Session {
     pub starred: Vec<EpisodeKey>,
     pub archived: HashSet<EpisodeKey>,
     pub bookmarks: Vec<Bookmark>,
-    directory: Option<Directory>,
+    pub directory: Option<Directory>,
+    pub peeking: Option<Peeking>,
     pub genre: Option<u32>,
+    pub look: Look,
+    pub suggestions: Suggestions,
     /// Charts already fetched, so that switching back and forth asks Apple only once.
     pub charts: HashMap<Option<u32>, Vec<Show>>,
     pub chart_error: Option<String>,
@@ -306,7 +314,10 @@ impl Session {
             bookmarks: Vec::new(),
             // Without it, Discover says that the directory is not available.
             directory: Directory::new().ok(),
+            peeking: None,
             genre: None,
+            look: Look::default(),
+            suggestions: Suggestions::default(),
             charts: HashMap::new(),
             chart_error: None,
             query: String::new(),
@@ -403,17 +414,18 @@ fn device_name() -> String {
     }
 }
 
-/// The same feed is often written with http or https, or with a slash at the end.
-pub fn feed_id(url: &str) -> String {
-    let url = url.trim().trim_end_matches('/');
-    let bare = url.split_once("://").map_or(url, |(_, rest)| rest);
-    bare.to_lowercase()
-}
-
 pub fn show_covers(shows: &[Show]) -> Vec<Cover> {
     let urls = shows.iter().map(|s| &s.artwork_url);
     urls.filter(|u| !u.is_empty())
         .map(|u| Cover::Show(u.clone()))
+        .collect()
+}
+
+/// The same in a size for big places.
+pub fn large_covers(shows: &[Show]) -> Vec<Cover> {
+    let urls = shows.iter().map(|s| &s.artwork_url);
+    urls.filter(|u| !u.is_empty())
+        .map(|u| Cover::Large(u.clone()))
         .collect()
 }
 
@@ -562,7 +574,10 @@ pub enum Event {
     Results(Loaded<Vec<Show>>),
     Genre(Option<u32>),
     Chart(Option<u32>, Loaded<Vec<Show>>),
+    Look(Look),
+    Suggested(Vec<minuspod_core::Suggestion>),
     AddFeed(String),
+    Peek(Peek),
     Added(String, Loaded<()>),
     Queue(EpisodeKey, Place),
     Unqueue(EpisodeKey),
@@ -890,12 +905,16 @@ impl App {
                     return Task::none();
                 };
                 // Kept while something that was found is open, for the way back.
-                if !matches!(page, Page::Search | Page::Episode(_) | Page::Podcast(_)) {
+                if !matches!(
+                    page,
+                    Page::Search | Page::Preview | Page::Episode(_) | Page::Podcast(_)
+                ) {
                     s.search.text.clear();
                 }
                 s.draft = None;
                 s.hide_archived = !self.prefs.show_archived;
                 (s.show_about, s.show_transcript) = (false, false);
+                let again = s.page == page;
                 s.page = page.clone();
                 s.selected.clear();
                 s.picked.clear();
@@ -920,7 +939,12 @@ impl App {
                         s.shown = PAGE_SIZE as usize;
                         return self.refresh_episodes();
                     }
-                    Page::Discover => return self.load_chart(),
+                    Page::Discover => {
+                        if again {
+                            (s.look, s.genre, s.results) = (Look::Home, None, None);
+                        }
+                        return Task::batch([self.load_chart(), self.load_suggestions()]);
+                    }
                     Page::Search => {
                         self.find_here();
                         return self.find_everywhere();
@@ -968,6 +992,15 @@ impl App {
                 if !first {
                     return covers;
                 }
+                let discover = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.page == Page::Discover);
+                let suggestions = if discover {
+                    self.load_suggestions()
+                } else {
+                    Task::none()
+                };
                 // Details can only be asked for once the podcasts are known.
                 return Task::batch([
                     covers,
@@ -975,6 +1008,7 @@ impl App {
                     self.load_now(),
                     self.refresh_index(),
                     self.count_cuts(),
+                    suggestions,
                 ]);
             }
             // A missing cover is not worth a message: the title is shown in its place.
@@ -1083,6 +1117,7 @@ impl App {
             Event::Sync(event) => return self.sync_event(event),
             Event::Review(event) => return self.review(event),
             Event::More(event) => return self.more(event),
+            Event::Peek(event) => return self.peek(event),
             Event::Poll => {
                 if s.quiet_until.is_some_and(|t| t > Instant::now()) {
                     return Task::none();
@@ -1441,7 +1476,11 @@ impl App {
                     return Task::none();
                 }
                 if q.starts_with("http://") || q.starts_with("https://") {
-                    return self.event(Event::AddFeed(q));
+                    let feed_url = q;
+                    return self.peek(Peek::Open(Show {
+                        feed_url,
+                        ..Show::default()
+                    }));
                 }
                 s.searching = true;
                 return self.call(move |c| async move { Event::Results(c.search(&q).await) });
@@ -1458,11 +1497,19 @@ impl App {
                 }
             }
             Event::Genre(genre) => {
-                s.genre = genre;
-                s.results = None;
+                (s.genre, s.results) = (genre, None);
+                if s.look != Look::Home || genre.is_some() || s.charts.contains_key(&None) {
+                    s.look = Look::Chart;
+                }
                 s.query.clear();
                 return self.load_chart();
             }
+            Event::Look(look) => {
+                (s.look, s.genre, s.results) = (look, None, None);
+                s.query.clear();
+                return self.load_chart();
+            }
+            Event::Suggested(found) => return self.suggested(found),
             Event::Chart(genre, Ok(shows)) => {
                 let covers = show_covers(&shows);
                 s.charts.insert(genre, shows);

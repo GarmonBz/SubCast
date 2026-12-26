@@ -12,7 +12,7 @@ A Windows and Android podcast client for a [MinusPod](https://github.com/ttlequa
   ([description](docs/listening-sync.md)).
 - `install-sync.cmd`: builds and starts that service on Windows with Docker Desktop, then shows its token.
 
-Version 0.1.0 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
+Version 0.1.1 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
 
     cargo run
     cargo test
@@ -144,6 +144,11 @@ Both apps do this the same way; the code is `crates/minuspod-core/src/library.rs
 Where things come from:
 
 - Adding a podcast in Discover subscribes the MinusPod server to its feed.
+- A click on a podcast in Discover or the search shows it before it is added (`preview.rs`): description,
+  website, episodes with their notes, and the chart of its category. This comes from the publisher's own feed,
+  so the publisher sees the address of the device, as with any podcast app. MinusPod is not asked.
+- Discover starts with podcasts of the same categories as followed ones (`suggest.rs`), others each day. The
+  categories come from the MinusPod server. Apple is asked for a category's chart and never hears what is followed.
 - Discover's charts, categories and covers come straight from Apple's public podcast directory. Only the
   chosen category and podcast numbers are sent there, never the server's address or token. The search
   box asks the MinusPod server.

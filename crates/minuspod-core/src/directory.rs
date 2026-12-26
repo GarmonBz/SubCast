@@ -9,8 +9,9 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::{
-    Error, Result, Show,
+    Error, Preview, Result, Show,
     client::{http, image, json},
+    preview,
 };
 
 const CHART_SIZE: u32 = 50;
@@ -36,6 +37,13 @@ pub const GENRES: [(u32, &str); 19] = [
     (1318, "Technology"),
     (1488, "True Crime"),
     (1309, "TV & Film"),
+];
+
+/// A colour for each of the `GENRES`, dark enough for white text.
+pub const GENRE_COLORS: [u32; 19] = [
+    0x8A5A1F, 0x2F6B8F, 0xB04A36, 0x4A6B2A, 0x6B4FB0, 0x5A6170, 0x9A3F5C, 0x86652A, 0xA84D1C,
+    0x2E7552, 0xA33B7D, 0x4C5A6B, 0x7A5C3A, 0x1F746E, 0x6D4AA8, 0x2F7038, 0x3D5BB5, 0x7A2F4B,
+    0x943A3A,
 ];
 
 #[derive(Debug, Clone)]
@@ -96,6 +104,12 @@ impl Directory {
                 })
             })
             .collect())
+    }
+
+    /// What a podcast is about and its episodes, straight from the publisher. The MinusPod server
+    /// does not hear of it.
+    pub async fn preview(&self, feed_url: &str) -> Result<Preview> {
+        preview::fetch(&self.http, feed_url).await
     }
 
     /// The cover of a show from the charts or a search.

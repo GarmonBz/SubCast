@@ -62,6 +62,7 @@ object Icons {
     val Details by lazy { icon("M4 5 H20 V19 H4 Z M4 9.7 H20 M4 14.3 H20 M10 5 V19") }
     val Import by lazy { icon("M12 4 V14 M8 10.5 L12 14.5 L16 10.5 M4.5 14 V19.5 H19.5 V14") }
     val Export by lazy { icon("M12 14.5 V4 M8 8 L12 4 L16 8 M4.5 14 V19.5 H19.5 V14") }
+    val Mic by lazy { icon("M12 3.5 C13.7 3.5 15 4.8 15 6.5 V11.5 C15 13.2 13.7 14.5 12 14.5 C10.3 14.5 9 13.2 9 11.5 V6.5 C9 4.8 10.3 3.5 12 3.5 Z M5.5 11.5 C5.5 15 8.4 17.5 12 17.5 C15.6 17.5 18.5 15 18.5 11.5 M12 17.5 V21") }
     val Link by lazy { icon("M10 14 L14 10 M9 8 L11.5 5.5 C13.4 3.6 16.6 3.6 18.5 5.5 C20.4 7.4 20.4 10.6 18.5 12.5 L16 15 M15 16 L12.5 18.5 C10.6 20.4 7.4 20.4 5.5 18.5 C3.6 16.6 3.6 13.4 5.5 11.5 L8 9") }
     val Select by lazy { icon("M4 4.5 H10 V10.5 H4 Z M5 16.5 L7 18.5 L10.5 14.5 M13.5 7.5 H20 M13.5 16.5 H20") }
     val TrashServer by lazy { icon("M3 6 H16 M7.5 6 V3.5 H11.5 V6 M4.5 6 L5.3 19.5 H9 M14.5 6 L14.2 9.5 M11.5 12 H22.5 V16.5 H11.5 Z M11.5 18 H22.5 V22.5 H11.5 Z M14 14.25 H14.1 M14 20.25 H14.1", width = 1.6f) }

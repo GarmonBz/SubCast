@@ -100,6 +100,7 @@ class Model(val app: Application) {
     val settings = Settings(app)
     val art = Art(this)
     val player = PlayerLink(this)
+    val discover = Discover(this)
 
     var server by mutableStateOf<Server?>(null)
         private set
@@ -548,7 +549,11 @@ class Model(val app: Application) {
         val found = s.episodeDetails(key)
         val link = found.details.link
         if (!link.startsWith("http://") && !link.startsWith("https://")) return@ask tell("The publisher gives no link for this episode.")
-        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, if (at == null) link else shared(found.episode?.title ?: player.now?.title.orEmpty(), at, link))
+        share(if (at == null) link else shared(found.episode?.title ?: player.now?.title.orEmpty(), at, link))
+    }
+
+    fun share(text: String) {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
         app.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 

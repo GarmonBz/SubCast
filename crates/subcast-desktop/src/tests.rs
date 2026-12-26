@@ -5,6 +5,7 @@ use minuspod_core::{EpisodeStatus, Job};
 use serde_json::json;
 
 use super::*;
+use crate::discover::Look;
 use crate::{audio::State, theme, view};
 
 fn key(id: &str) -> EpisodeKey {
@@ -804,6 +805,8 @@ fn discover_knows_what_is_already_on_the_server() {
     let _ = app.event(Event::Open(Page::Discover));
     let chart = vec![show("Night Freight", "https://freight.test/rss")];
     let _ = app.event(Event::Chart(None, Ok(chart)));
+    assert!(ui(&app).find("Trending").is_ok());
+    let _ = app.event(Event::Genre(None));
     assert!(ui(&app).find("On your server").is_ok() && ui(&app).find("Add to server").is_err());
     // Another category that cannot be loaded says so and can be tried again.
     click(&mut app, "Comedy");
@@ -818,6 +821,206 @@ fn discover_knows_what_is_already_on_the_server() {
     assert!(ui(&app).find("Adding").is_ok());
     // Going back to a chart that was loaded before asks nobody.
     assert_eq!(app.event(Event::Genre(None)).units(), 0);
+    click(&mut app, "Back to Discover");
+    assert!(ui(&app).find("Trending").is_ok() && ui(&app).find("Religion").is_err());
+    let _ = app.event(Event::Look(Look::Categories));
+    click(&mut app, "Religion");
+    let s = app.session.as_ref().unwrap();
+    assert_eq!((s.look, s.genre), (Look::Chart, Some(1314)));
+    // From another page the chart is still there. From Discover itself, its start is.
+    let _ = app.event(Event::Open(Page::Podcasts));
+    let _ = app.event(Event::Open(Page::Discover));
+    assert_eq!(app.session.as_ref().unwrap().look, Look::Chart);
+    let _ = app.event(Event::Open(Page::Discover));
+    assert_eq!(app.session.as_ref().unwrap().look, Look::Home);
+}
+
+#[test]
+fn discover_starts_with_podcasts_like_the_followed_ones() {
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Open(Page::Discover));
+    let like = |slug: &str, titles: &[&str]| minuspod_core::Suggestion {
+        slug: slug.into(),
+        genre: 1487,
+        shows: titles
+            .iter()
+            .map(|t| show(t, &format!("https://{t}.test")))
+            .collect(),
+    };
+    let found = vec![
+        like("night-freight", &["One", "Two", "Three"]),
+        like("deleted", &["Four"]),
+    ];
+    let _ = app.event(Event::Suggested(found));
+    assert!(ui(&app).find("Because you follow Night Freight").is_ok());
+    assert!(ui(&app).find("Four").is_err());
+    click(&mut app, "Two");
+    let s = app.session.as_ref().unwrap();
+    assert_eq!(s.page, Page::Preview);
+    assert_eq!(s.peeking.as_ref().unwrap().show.title, "Two");
+    let _ = app.event(Event::Open(Page::Discover));
+    click(&mut app, "One");
+    let s = app.session.as_ref().unwrap();
+    assert_eq!(s.peeking.as_ref().unwrap().show.title, "One");
+}
+
+#[test]
+fn a_podcast_can_be_looked_at_before_it_is_added() {
+    use crate::preview::Peek;
+    use minuspod_core::{Preview, PreviewEpisode};
+    let (mut app, _dir) = app();
+    let url = "https://claims.test/rss";
+    let _ = app.event(Event::Open(Page::Discover));
+    let _ = app.event(Event::Chart(None, Ok(vec![show("Small Claims", url)])));
+    click(&mut app, "Small Claims");
+    assert_eq!(app.session.as_ref().unwrap().page, Page::Preview);
+    assert!(ui(&app).find("Asking the publisher").is_ok());
+    let failed = Err(Error::Publisher("The feed is private.".into()));
+    let _ = app.event(Event::Peek(Peek::Found(url.into(), failed)));
+    assert!(ui(&app).find("Try again").is_ok() && ui(&app).find("Add to server").is_ok());
+    let episode = |n: u32| PreviewEpisode {
+        title: format!("Case {n}"),
+        published: Some("2026-12-23T12:00:00+00:00".into()),
+        details: Details {
+            number: Some(n),
+            description: format!("About case {n}"),
+            ..Details::default()
+        },
+    };
+    let found = Preview {
+        details: Details {
+            categories: vec!["Comedy".into()],
+            link: "https://www.claims.test/".into(),
+            ..Details::default()
+        },
+        episodes: (1..=60).rev().map(episode).collect(),
+        ..Preview::default()
+    };
+    // The answer for another podcast that was opened before is of no use.
+    let other = Peek::Found("https://other.test".into(), Ok(Box::default()));
+    let _ = app.event(Event::Peek(other));
+    let _ = app.event(Event::Peek(Peek::Found(url.into(), Ok(Box::new(found)))));
+    for text in [
+        "60 episodes",
+        "claims.test",
+        "Newest episode 23 Dec 2026",
+        "Case 60",
+    ] {
+        assert!(ui(&app).find(text).is_ok(), "{text}");
+    }
+    assert!(ui(&app).find("Case 5").is_err());
+    let _ = app.event(Event::Peek(Peek::More));
+    assert!(ui(&app).find("Case 5").is_ok());
+    let _ = app.event(Event::Peek(Peek::Search("case 7".into())));
+    assert!(ui(&app).find("1 episode").is_ok());
+    click(&mut app, "Case 7");
+    assert!(ui(&app).find("Show notes").is_ok());
+    click(&mut app, "You might like");
+    let chart = vec![
+        show("Small Claims", url),
+        show("Yard Work", "https://yard.test/rss"),
+    ];
+    let _ = app.event(Event::Peek(Peek::Similar(1303, Ok(chart))));
+    click(&mut app, "Yard Work");
+    assert_eq!(
+        app.session
+            .as_ref()
+            .unwrap()
+            .peeking
+            .as_ref()
+            .unwrap()
+            .show
+            .title,
+        "Yard Work"
+    );
+    click(&mut app, "Add to server");
+    assert!(ui(&app).find("Adding").is_ok());
+    // Once the server has it, its own page is one click away.
+    let s = app.session.as_mut().unwrap();
+    s.feeds[0].source_url = "http://yard.test/rss/".into();
+    let slug = s.feeds[0].slug.clone();
+    click(&mut app, "Open podcast");
+    assert_eq!(app.session.as_ref().unwrap().page, Page::Podcast(slug));
+}
+
+/// Draws the page with a real podcast.
+/// Decoded already, because a picture of a page does not wait for that.
+fn drawn(art: &[u8]) -> iced::widget::image::Handle {
+    let art = ::image::load_from_memory(art).unwrap().thumbnail(336, 336);
+    let art = art.into_rgba8();
+    iced::widget::image::Handle::from_rgba(art.width(), art.height(), art.into_raw())
+}
+
+#[test]
+#[ignore = "asks Apple and a publisher"]
+fn a_real_podcast_is_drawn() {
+    use crate::preview::Peek;
+    let (mut app, _dir) = app();
+    let run = tokio::runtime::Runtime::new().unwrap();
+    let directory = minuspod_core::Directory::new().unwrap();
+    let chart = run.block_on(directory.top("us", Some(1487))).unwrap();
+    let show = chart[0].clone();
+    let _ = app.event(Event::Peek(Peek::Open(show.clone())));
+    let found = run
+        .block_on(directory.preview(&show.feed_url))
+        .map(Box::new);
+    let _ = app.event(Event::Peek(Peek::Found(show.feed_url.clone(), found)));
+    for show in chart.iter().take(8) {
+        let art = run
+            .block_on(directory.artwork(&show.artwork_url))
+            .unwrap()
+            .unwrap();
+        let art = drawn(&art);
+        let s = app.session.as_mut().unwrap();
+        s.artwork
+            .insert(crate::artwork::Cover::Show(show.artwork_url.clone()), art);
+    }
+    let top = run.block_on(directory.top("us", None)).unwrap();
+    let science = run.block_on(directory.top("us", Some(1533))).unwrap();
+    let wanted = [&chart[..4], &science[..3], &top[..]].concat();
+    for show in &wanted {
+        let Ok(Some(art)) = run.block_on(directory.artwork(&show.artwork_url)) else {
+            continue;
+        };
+        let art = drawn(&art);
+        let s = app.session.as_mut().unwrap();
+        let url = || show.artwork_url.clone();
+        s.artwork
+            .insert(crate::artwork::Cover::Large(url()), art.clone());
+        s.artwork.insert(crate::artwork::Cover::Show(url()), art);
+    }
+    let dir = PathBuf::from(std::env::var_os("SUBCAST_SHOTS").unwrap());
+    let shot = |app: &App, name: &str| {
+        let picture = ui(app).snapshot(&theme::theme(app)).unwrap();
+        assert!(picture.matches_image(dir.join(name)).unwrap());
+    };
+    shot(&app, "preview");
+    let _ = app.event(Event::Peek(Peek::Unfold(0)));
+    shot(&app, "preview-open");
+    let _ = app.event(Event::Peek(Peek::Similar(1487, Ok(chart))));
+    let _ = app.event(Event::Peek(Peek::ShowSimilar(true)));
+    shot(&app, "preview-similar");
+    let _ = app.event(Event::Open(Page::Discover));
+    let mut other = app.session.as_ref().unwrap().feeds[0].clone();
+    (other.slug, other.title) = ("orbit-decay".into(), "Orbit Decay".into());
+    app.session.as_mut().unwrap().feeds.push(other);
+    let _ = app.event(Event::Chart(None, Ok(top)));
+    let like = |slug: &str, genre, shows: &[Show]| minuspod_core::Suggestion {
+        slug: slug.into(),
+        genre,
+        shows: shows.to_vec(),
+    };
+    let _ = app.event(Event::Suggested(vec![
+        like("night-freight", 1487, &wanted[1..4]),
+        like("orbit-decay", 1533, &science[..3]),
+    ]));
+    shot(&app, "discover");
+    let small = Simulator::with_size(iced::Settings::default(), [960.0, 600.0], view::root(&app))
+        .snapshot(&theme::theme(&app))
+        .unwrap();
+    assert!(small.matches_image(dir.join("discover-small")).unwrap());
+    let _ = app.event(Event::Look(Look::Categories));
+    shot(&app, "discover-categories");
 }
 
 #[test]
@@ -1158,13 +1361,15 @@ fn search_shows_what_is_known_here_at_once_and_adds_the_servers_answer() {
 }
 
 #[test]
-fn an_address_in_the_search_box_is_added_as_a_podcast() {
+fn an_address_in_the_search_box_opens_that_podcast() {
     let (mut app, _dir) = app();
     send(&mut app, More::SearchFor("https://feeds.test/a".into()));
     assert_eq!(
         send(&mut app, More::SearchPaused("https://feeds.test/a".into())),
         0
     );
+    click(&mut app, "Look at this podcast");
+    assert_eq!(app.session.as_ref().unwrap().page, Page::Preview);
     click(&mut app, "Add to server");
     let s = app.session.as_ref().unwrap();
     assert!(s.adding.contains("https://feeds.test/a") && s.search.before.is_empty());

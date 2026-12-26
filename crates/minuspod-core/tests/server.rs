@@ -523,6 +523,127 @@ async fn charts_keep_their_order_and_leave_out_shows_without_a_feed() {
     assert!(directory.top("us", None).await.unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn followed_podcasts_lead_to_others_of_their_category() {
+    let server = MockServer::start().await;
+    // The second has the same category as the first, and the third cannot be read.
+    for (slug, category) in [("a", "History"), ("b", "History"), ("d", "Comedy")] {
+        let about = json!({ "slug": slug, "categories": [category] });
+        let res = ResponseTemplate::new(200).set_body_json(about);
+        mount(&server, "GET", &format!("/api/v1/feeds/{slug}"), res).await;
+    }
+    for (genre, id) in [(1487, 1), (1303, 2)] {
+        let entry = json!({ "im:name": { "label": format!("Show {id}") },
+            "id": { "attributes": { "im:id": id.to_string() } } });
+        let known =
+            json!({ "im:name": { "label": "Known" }, "id": { "attributes": { "im:id": "9" } } });
+        mount(
+            &server,
+            "GET",
+            &format!("/us/rss/toppodcasts/limit=50/genre={genre}/json"),
+            ResponseTemplate::new(200).set_body_json(json!({ "feed": { "entry": [known, entry] }})),
+        )
+        .await;
+    }
+    Mock::given(path("/lookup"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "results": [
+                { "collectionId": 1, "feedUrl": "https://one.test/rss" },
+                { "collectionId": 2, "feedUrl": "https://two.test/rss" },
+                { "collectionId": 9, "feedUrl": "https://known.test/rss/" },
+            ]})),
+        )
+        .mount(&server)
+        .await;
+    let feed = |slug: &str| {
+        let source = if slug == "b" {
+            "http://known.test/rss"
+        } else {
+            ""
+        };
+        serde_json::from_value::<Feed>(json!({ "slug": slug, "sourceUrl": source })).unwrap()
+    };
+    let feeds = ["d", "c", "b", "a"].map(feed);
+    let recent = ["a".to_owned(), "b".into(), "c".into()];
+    let directory = Directory::at(&server.uri()).unwrap();
+    let found = suggest(&client(&server), &directory, &feeds, &recent, "us", 2, 0).await;
+    let found: Vec<_> = found
+        .iter()
+        .map(|s| (&*s.slug, s.genre, &*s.shows[0].title, s.shows.len()))
+        .collect();
+    assert_eq!(found, [("a", 1487, "Show 1", 1), ("d", 1303, "Show 2", 1)]);
+    let none = suggest(&client(&server), &directory, &[], &recent, "us", 2, 0).await;
+    assert!(none.is_empty());
+}
+
+#[tokio::test]
+async fn a_podcast_can_be_looked_at_before_it_is_added() {
+    let server = MockServer::start().await;
+    let feed = "<rss><channel><title>Yard</title><item><title>One</title>\
+        <enclosure url='https://a.test/1.mp3'/></item></channel></rss>";
+    mount(
+        &server,
+        "GET",
+        "/rss",
+        ResponseTemplate::new(200).set_body_string(feed),
+    )
+    .await;
+    mount(
+        &server,
+        "GET",
+        "/page",
+        ResponseTemplate::new(200).set_body_string("<html>"),
+    )
+    .await;
+    let directory = Directory::new().unwrap();
+    let found = directory
+        .preview(&format!("{}/rss", server.uri()))
+        .await
+        .unwrap();
+    assert_eq!((&*found.title, found.episodes.len()), ("Yard", 1));
+    for wrong in ["/page", "/gone"] {
+        let e = directory
+            .preview(&format!("{}{wrong}", server.uri()))
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::Publisher(_)), "{e}");
+    }
+    assert!(directory.preview("file:///c:/secret").await.is_err());
+}
+
+#[tokio::test]
+#[ignore = "asks Apple and many publishers"]
+async fn popular_podcasts_can_be_looked_at() {
+    let directory = std::sync::Arc::new(Directory::new().unwrap());
+    let shows = directory.top("us", None).await.unwrap();
+    let all = shows.into_iter().map(|show| {
+        let directory = directory.clone();
+        tokio::spawn(async move {
+            let found = directory.preview(&show.feed_url).await;
+            (show.title, found)
+        })
+    });
+    let (mut good, mut bad) = (0, 0);
+    for one in all.collect::<Vec<_>>() {
+        match one.await.unwrap() {
+            (name, Ok(p)) => {
+                let dated = p.episodes.iter().filter(|e| e.published.is_some()).count();
+                println!(
+                    "{name}: {} episodes, {dated} dated, {:?}",
+                    p.episodes.len(),
+                    p.genre()
+                );
+                good += 1;
+            }
+            (name, Err(e)) => {
+                println!("{name}: {e}");
+                bad += 1;
+            }
+        }
+    }
+    assert!(good > 5 * bad, "{good} good, {bad} bad");
+}
+
 #[test]
 fn up_next_keeps_its_order_per_server() {
     let db = Store::in_memory().unwrap();

@@ -91,14 +91,13 @@ pub fn search(s: &Session) -> El<'_> {
         return page(head, column![title, column(rows)].spacing(8).max_width(720));
     }
     if is_address(words) {
-        let adding = s.adding.contains(words);
         let add = btn(
-            if adding { "Adding" } else { "Add to server" },
+            "Look at this podcast",
             Kind::Primary,
-            (!adding).then_some(more(More::SearchNow)),
+            Some(more(More::SearchNow)),
         );
         let hint = t(
-            "This is an address. Your server can add its feed.",
+            "This is an address. If it is a podcast feed, you can add it to your server from there.",
             15,
             TEXT2,
         );

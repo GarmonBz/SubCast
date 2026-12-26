@@ -27,6 +27,8 @@ pub enum Error {
     TooShort,
     #[error("Could not reach the server. {0}")]
     Network(String),
+    #[error("The publisher of this podcast did not answer as expected. {0}")]
+    Publisher(String),
     #[error("The podcast directory did not answer. {0}")]
     Directory(String),
     #[error("The server sent something this app does not understand. {0}")]

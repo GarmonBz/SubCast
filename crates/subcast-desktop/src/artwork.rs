@@ -19,6 +19,8 @@ pub enum Cover {
     Episode(EpisodeKey),
     /// The address of a cover in the podcast directory, for a show that may not be on the server.
     Show(String),
+    /// The same for a big place.
+    Large(String),
 }
 
 /// None when there is no usable image. An error means it is worth asking again later.
@@ -37,8 +39,12 @@ pub async fn fetch(
             EPISODE_SIZE,
         ),
         // Not through `client`, which would send the server's token along.
-        Cover::Show(url) => match directory {
-            Some(d) => (d.artwork(url).await?, EPISODE_SIZE),
+        Cover::Show(url) | Cover::Large(url) => match directory {
+            Some(d) => {
+                let large = matches!(cover, Cover::Large(_));
+                let size = if large { FEED_SIZE } else { EPISODE_SIZE };
+                (d.artwork(url).await?, size)
+            }
             None => return Ok(None),
         },
     };
