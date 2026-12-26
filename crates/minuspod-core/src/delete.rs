@@ -3,7 +3,9 @@ use std::{
     time::Duration,
 };
 
-use crate::{Client, Download, EpisodeKey, Error, Store, client::BULK_LIMIT};
+use crate::{
+    Client, Download, EpisodeKey, EpisodeQuery, EpisodeStatus, Error, Store, client::BULK_LIMIT,
+};
 
 /// How often to wait when the server says that there were too many calls.
 const PATIENCE: u32 = 4;
@@ -24,6 +26,8 @@ pub struct DeleteReport {
     pub server_freed_mb: f64,
     /// Episodes the server left alone, for example because they are being processed.
     pub server_skipped: usize,
+    /// Episodes without audio on the server, for example because another device was faster.
+    pub already_gone: usize,
     pub errors: Vec<String>,
     /// The episodes that are gone from the device or the server.
     pub deleted: Vec<EpisodeKey>,
@@ -69,17 +73,28 @@ async fn delete_from_server(client: &Client, targets: &[DeleteTarget], report: &
         for ids in ids.chunks(BULK_LIMIT) {
             match patiently(client, slug, ids).await {
                 Ok(r) => {
-                    let left: HashSet<_> =
-                        r.skipped_episodes.iter().map(|s| &*s.episode_id).collect();
-                    // Older servers count what they skip without naming it.
-                    if left.len() == r.skipped as usize {
+                    let mut skipped = r.skipped as usize;
+                    let mut left: HashSet<String> = r
+                        .skipped_episodes
+                        .iter()
+                        .map(|s| s.episode_id.clone())
+                        .collect();
+                    // Servers count what they skip without naming it, so see what is still there.
+                    if left.len() != skipped
+                        && let Ok(there) = still_there(client, slug, ids).await
+                    {
+                        report.already_gone += skipped.saturating_sub(there.len());
+                        skipped = there.len();
+                        left = there;
+                    }
+                    if left.len() == skipped {
                         let gone = ids.iter().filter(|id| !left.contains(**id));
                         report.deleted.extend(gone.map(|id| EpisodeKey {
                             slug: slug.to_owned(),
                             episode_id: (*id).to_owned(),
                         }));
                     }
-                    report.server_skipped += r.skipped as usize;
+                    report.server_skipped += skipped;
                     report.server_deleted += r.queued as usize;
                     report.server_freed_mb += r.freed_mb;
                     report.errors.extend(r.errors);
@@ -88,6 +103,32 @@ async fn delete_from_server(client: &Client, targets: &[DeleteTarget], report: &
             }
         }
     }
+}
+
+/// Those of the episodes that have audio on the server, or are about to.
+async fn still_there(client: &Client, slug: &str, ids: &[&str]) -> crate::Result<HashSet<String>> {
+    let mut wanted: HashSet<&str> = ids.iter().copied().collect();
+    let query = EpisodeQuery {
+        slug: slug.to_owned(),
+        ..Default::default()
+    };
+    let (mut there, mut seen) = (HashSet::new(), 0);
+    while !wanted.is_empty() {
+        let page = client.episodes(&query, seen, 100).await?;
+        let end = page.episodes.is_empty();
+        seen += page.episodes.len() as u64;
+        for e in page.episodes {
+            let nothing = matches!(e.status, EpisodeStatus::Discovered | EpisodeStatus::Pending)
+                && !e.is_busy();
+            if wanted.remove(&*e.episode_id) && !nothing {
+                there.insert(e.episode_id);
+            }
+        }
+        if end || seen >= page.total {
+            break;
+        }
+    }
+    Ok(there)
 }
 
 /// Episodes of many podcasts take many calls, so wait for the next minute when told to.

@@ -76,6 +76,7 @@ fun PodcastsScreen() {
     val all = remember(m.feeds, m.folders, m.order, played) { m.feeds?.let { shelves(it, m.folders, m.order, played) } }
     var menu by remember { mutableStateOf(false) }
     Column {
+        UpdateBar()
         Top("Podcasts", back = false) {
             CastButton()
             Press(Icons.Search, "Search") { m.open(Screen.Search) }

@@ -10,6 +10,11 @@ use roxmltree::{Document, Node};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::{
+    Fact,
+    work_done::{Found, Run},
+};
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Details {
@@ -38,6 +43,16 @@ pub struct Details {
     pub processed_at: Option<String>,
     pub file_size: Option<u64>,
     pub ads_removed: u32,
+    /// What else the server knows: how it checks a podcast, or how it went over an episode.
+    pub server: Vec<Fact>,
+    /// The times the server went over an episode, the last one first.
+    pub runs: Vec<Run>,
+    /// What it took for ads, in the order of the original.
+    pub found: Vec<Found>,
+    /// Whether the words before the cuts can be asked for.
+    pub has_original_words: bool,
+    /// How many ads began in each part of an episode, over many episodes of a podcast.
+    pub ad_places: Vec<u32>,
     /// All tags without a field of their own, by their name in the feed.
     pub other: Vec<(String, String)>,
 }
@@ -136,6 +151,11 @@ impl Details {
         list(&mut self.chapters, &more.chapters);
         list(&mut self.other, &more.other);
         list(&mut self.segments, &more.segments);
+        list(&mut self.server, &more.server);
+        list(&mut self.runs, &more.runs);
+        list(&mut self.found, &more.found);
+        list(&mut self.ad_places, &more.ad_places);
+        self.has_original_words |= more.has_original_words;
         self.explicit = self.explicit.or(more.explicit);
         self.season = self.season.or(more.season);
         self.number = self.number.or(more.number);

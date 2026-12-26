@@ -37,6 +37,10 @@ pub enum Error {
     Io(String),
     #[error("The download list could not be read or saved. {0}")]
     Database(String),
+    #[error(
+        "The update did not arrive as it was released, so it was not installed. Try again later."
+    )]
+    BadUpdate,
     #[error("The download stopped early: got {got} of {expected} bytes.")]
     Truncated { got: u64, expected: u64 },
 }

@@ -1,6 +1,10 @@
 //! SubCast opens only once. Starting it again shows the window that is there, because two of them
 //! would change the same lists and ask the server for everything twice.
 
+/// What tells others that SubCast is open. Zero while nothing does.
+#[cfg(windows)]
+static MARK: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
 #[cfg(windows)]
 pub fn is_open_already() -> bool {
     use std::ffi::c_void;
@@ -35,6 +39,7 @@ pub fn is_open_already() -> bool {
         let mutex = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         let there = std::io::Error::last_os_error().raw_os_error() == Some(ALREADY_EXISTS);
         if mutex.is_null() || !there {
+            MARK.store(mutex as isize, std::sync::atomic::Ordering::Relaxed);
             return false;
         }
         let window = FindWindowW(class.as_ptr(), title.as_ptr());
@@ -47,6 +52,23 @@ pub fn is_open_already() -> bool {
     }
     true
 }
+
+/// Lets a newer version take over while this one ends.
+#[cfg(windows)]
+pub fn let_go() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    let mark = MARK.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if mark != 0 {
+        // SAFETY: the handle came from CreateMutexW, and nobody else can take it any more.
+        unsafe { CloseHandle(mark as *mut std::ffi::c_void) };
+    }
+}
+
+#[cfg(not(windows))]
+pub fn let_go() {}
 
 #[cfg(not(windows))]
 pub fn is_open_already() -> bool {

@@ -7,6 +7,7 @@ use serde_json::json;
 use super::*;
 use crate::discover::Look;
 use crate::{audio::State, theme, view};
+use crate::{update::UpdateEvent, work_view::WorkEvent};
 
 fn key(id: &str) -> EpisodeKey {
     EpisodeKey {
@@ -164,6 +165,41 @@ fn deleted_and_archived_episodes_leave_new_releases() {
     assert!(ui(&app).find("Server only").is_err());
     let _ = app.event(Event::SetMark(key("3"), Mark::Archived, true));
     assert!(ui(&app).find("Third").is_err() && ui(&app).find("On both").is_ok());
+}
+
+#[test]
+fn what_another_device_deletes_leaves_this_one_too() {
+    let (mut app, _dir) = app();
+    let row = |id: &str, title: &str| json!({ "feedSlug": "night-freight", "episodeId": id, "title": title, "status": "completed" });
+    let rows = json!([
+        row("1", "On both"),
+        row("2", "Server only"),
+        row("3", "Third")
+    ]);
+    let _ = app.event(Event::Open(Page::NewReleases));
+    let _ = app.event(Event::Released(Ok(serde_json::from_value(rows).unwrap())));
+    assert!(ui(&app).find("Server only").is_ok());
+    let db = app.store.clone().unwrap();
+    let server = app.session.as_ref().unwrap().client.address().to_owned();
+    // The exchange with the sync service has put this into the lists.
+    db.set_deleted(&server, &key("2"), true).unwrap();
+    let _ = app.sync_event(crate::sync::SyncEvent::Finished(Ok(Some(vec![]))));
+    assert!(ui(&app).find("Server only").is_err() && ui(&app).find("Third").is_ok());
+    let gone = |app: &App, id: &str| {
+        let s = app.session.as_ref().unwrap();
+        let e = s.released.iter().find(|e| e.episode_id == id).unwrap();
+        e.audio_removed && !e.is_ready()
+    };
+    assert!(gone(&app, "2") && !gone(&app, "3"));
+    // One that is deleted here leaves at once, and comes back if the server refuses.
+    let _ = app.event(Event::Delete(vec![key("3")], From::Server));
+    assert!(ui(&app).find("Third").is_err());
+    let refused = DeleteReport {
+        server_skipped: 1,
+        ..Default::default()
+    };
+    let _ = app.event(Event::Deleted(vec![key("3")], From::Server, refused));
+    assert!(ui(&app).find("Third").is_ok());
 }
 
 #[test]
@@ -415,6 +451,10 @@ fn every_page_renders() {
         stage: "pass1:transcribing".into(),
         progress: 62.0,
         priority: Some(20),
+        started_at: Some(1_798_000_000.0),
+        elapsed: Some(508.0),
+        held: Some("Outside the processing schedule".into()),
+        ..Default::default()
     };
     let s = app.session.as_mut().unwrap();
     s.episodes[1].status = EpisodeStatus::Failed;
@@ -2189,4 +2229,253 @@ fn technical_details_stay_folded_until_asked_for() {
     let _ = app.event(Event::Open(Page::Server(at.0, at.1 + 1)));
     let _ = app.event(Event::Open(Page::Server(at.0, at.1)));
     assert!(ui(&app).find("Journal mode").is_err());
+}
+
+#[test]
+fn the_mouse_goes_back_through_the_pages() {
+    let (mut app, _dir) = app();
+    let at = |app: &App| app.session.as_ref().unwrap().page.clone();
+    let start = Page::Podcasts;
+    let _ = app.event(Event::Open(start.clone()));
+    app.session.as_mut().unwrap().trail.clear();
+    let slug = app.session.as_ref().unwrap().feeds[0].slug.clone();
+    let podcast = Page::Podcast(slug);
+    let episode = Page::Episode(key("1"));
+    for page in [Page::NewReleases, podcast.clone(), episode.clone()] {
+        let _ = app.event(Event::Open(page));
+    }
+    // An open menu goes first.
+    let _ = app.event(Event::Popup(Popup::Sleep));
+    let _ = app.event(Event::Back);
+    assert!(app.session.as_ref().unwrap().popup.is_none());
+    assert_eq!(at(&app), episode);
+    let _ = app.event(Event::Back);
+    assert_eq!(at(&app), podcast);
+    // An arrow on the page counts as going back too.
+    let _ = app.event(Event::Open(Page::NewReleases));
+    let _ = app.event(Event::Back);
+    assert_eq!(at(&app), start);
+    let _ = app.event(Event::Back);
+    assert_eq!(at(&app), start);
+    // A podcast that was removed meanwhile is left out.
+    let _ = app.event(Event::Open(podcast));
+    let _ = app.event(Event::Open(Page::Stats));
+    let s = app.session.as_mut().unwrap();
+    s.feeds.clear();
+    s.feeds_known = true;
+    let _ = app.event(Event::Back);
+    assert_eq!(at(&app), start);
+}
+
+#[test]
+fn every_library_has_its_licence() {
+    let book = &crate::licences::BOOK;
+    let own = include_str!("../../../LICENSE.md").replace("\r\n", "\n");
+    assert_eq!(book.libraries[0].name, "SubCast");
+    assert_eq!(book.texts[book.libraries[0].texts[0]], own.trim_end());
+    for library in &book.libraries {
+        assert!(!library.texts.is_empty(), "{}", library.name);
+        assert!(library.texts.iter().all(|i| *i < book.texts.len()));
+    }
+    // Run tools/licences.py when this fails.
+    let lock = include_str!("../../../Cargo.lock").replace("\r\n", "\n");
+    for library in book.libraries.iter().filter(|l| !l.version.is_empty()) {
+        let entry = format!(
+            "name = \"{}\"\nversion = \"{}\"\n",
+            library.name, library.version
+        );
+        assert!(lock.contains(&entry), "{} is out of date", library.name);
+    }
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Open(Page::Licences));
+    let mut ui = ui(&app);
+    let name = &book.libraries[3].name;
+    ui.click(name.as_str()).unwrap();
+    let opened = ui
+        .into_messages()
+        .any(|m| matches!(m, Message::Ui(Event::Open(Page::Licence(3)))));
+    assert!(opened);
+}
+
+#[test]
+#[ignore = "draws pictures"]
+fn licences_are_drawn() {
+    let (mut app, _dir) = app();
+    let dir = PathBuf::from(std::env::var_os("SUBCAST_SHOTS").unwrap());
+    for (page, name) in [
+        (Page::Licences, "licences"),
+        (Page::Licence(0), "licence"),
+        (Page::Settings, "settings"),
+    ] {
+        let _ = app.event(Event::Open(page));
+        let picture = ui(&app).snapshot(&theme::theme(&app)).unwrap();
+        assert!(picture.matches_image(dir.join(name)).unwrap());
+    }
+}
+
+/// Keeps a picture if SUBCAST_SHOTS names a folder.
+fn keep(app: &App, name: &str) {
+    let picture = ui(app).snapshot(&theme::theme(app)).unwrap();
+    if let Some(dir) = std::env::var_os("SUBCAST_SHOTS") {
+        assert!(
+            picture
+                .matches_image(PathBuf::from(dir).join(name))
+                .unwrap()
+        );
+    }
+}
+
+fn fact(name: &str, text: &str, warns: bool) -> minuspod_core::Fact {
+    minuspod_core::Fact {
+        name: name.into(),
+        text: text.into(),
+        warns,
+    }
+}
+
+#[test]
+fn an_episode_shows_what_the_server_did() {
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Open(Page::Episode(key("1"))));
+    let episode = app.session.as_ref().unwrap().episodes[0].clone();
+    let found = |start: f64, fate: &str, cut| minuspod_core::FoundAd {
+        start,
+        end: start + 60.0,
+        fate: fate.into(),
+        cut,
+        text: "Sponsor, Acme, 95% sure. The host reads an ad for anvils".into(),
+    };
+    let run = |number, title: &str, failed| minuspod_core::Run {
+        number,
+        title: title.into(),
+        failed,
+        facts: vec![
+            fact("Took", "8 min 28 s", false),
+            fact(
+                "AI cost",
+                "$0.12, 1,234,567 tokens sent and 890 received",
+                false,
+            ),
+        ],
+        has_log: !failed,
+    };
+    let details = Details {
+        transcript: "Good evening".into(),
+        server: vec![
+            fact(
+                "Not fully checked",
+                "2 of 9 parts could not be checked",
+                true,
+            ),
+            fact("Transcript", "Made from the audio", false),
+        ],
+        found: vec![
+            found(60.0, "Cut out", true),
+            found(900.0, "Not an ad", false),
+        ],
+        runs: vec![
+            run(2, "2026-12-25 05:00, Completed", false),
+            run(1, "2026-12-24 05:00, Failed", true),
+        ],
+        has_original_words: true,
+        ..Details::default()
+    };
+    let _ = app.event(Event::EpisodeDetails(key("1"), Ok((episode, details))));
+    assert!(ui(&app).find("Made from the audio").is_ok());
+    assert!(ui(&app).find("8 min 28 s").is_err());
+    click(&mut app, "Show ads and processing history");
+    assert!(ui(&app).find("Not an ad").is_ok() && ui(&app).find("8 min 28 s").is_ok());
+    click(&mut app, "Show log");
+    assert!(ui(&app).find("Loading the log").is_ok());
+    let line = |level: &str, text: &str| json!({ "ts": "2026-12-25T05:00:00Z", "level": level, "msg": text });
+    let log = json!({ "lines": [line("INFO", "Downloaded"), line("WARNING", "Slow answer")], "truncated": false });
+    let log: minuspod_core::RunLog = serde_json::from_value(log).unwrap();
+    // The answer for another run or episode is not this one's.
+    let late = WorkEvent::Log(key("1"), 1, Ok(log.clone()));
+    let _ = app.event(Event::Work(late));
+    assert!(ui(&app).find("Loading the log").is_ok());
+    let _ = app.event(Event::Work(WorkEvent::Log(key("1"), 2, Ok(log))));
+    assert!(ui(&app).find("Downloaded").is_ok());
+    keep(&app, "work");
+    click(&mut app, "Only warnings and errors");
+    assert!(ui(&app).find("Downloaded").is_err() && ui(&app).find("Slow answer").is_ok());
+    click(&mut app, "Hide log");
+    assert!(ui(&app).find("Slow answer").is_err());
+    let _ = app.event(Event::Work(WorkEvent::Original));
+    let words = vec![minuspod_core::Segment {
+        start: 65.0,
+        end: 66.0,
+        text: "Buy anvils".into(),
+    }];
+    let _ = app.event(Event::Work(WorkEvent::OriginalWords(key("1"), Ok(words))));
+    assert!(ui(&app).find("1:05   Buy anvils").is_ok());
+}
+
+#[test]
+fn a_podcast_shows_how_the_server_follows_it() {
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Open(Page::Podcast("night-freight".into())));
+    let show = Details {
+        description: "Freight at night".into(),
+        server: vec![
+            fact("Checks", "Failed 3× in a row", true),
+            fact("Next check", "2026-12-26 12:00", false),
+        ],
+        ad_places: vec![9, 0, 1, 0, 0, 4, 6, 0, 0, 2],
+        ..Details::default()
+    };
+    let show = ShowDetails {
+        show,
+        ..Default::default()
+    };
+    let _ = app.event(Event::ShowDetails("night-freight".into(), Ok(show)));
+    click(&mut app, "About this show");
+    for text in [
+        "Failed 3× in a row",
+        "Where its ads start",
+        "At most 9 ads in one part",
+    ] {
+        assert!(ui(&app).find(text).is_ok(), "{text}");
+    }
+    keep(&app, "follows");
+}
+
+#[tokio::test]
+async fn a_new_version_is_offered_on_the_main_screen() {
+    let site = wiremock::MockServer::start().await;
+    let file = format!(
+        "{}/GarmonBz/SubCast/releases/download/v9.0.0/SubCast.exe",
+        site.uri()
+    );
+    let asset = json!({ "name": "SubCast.exe", "size": 12_000_000, "digest": "sha256:00", "browser_download_url": file });
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_json(json!({ "tag_name": "v9.0.0", "assets": [asset] })),
+        )
+        .mount(&site)
+        .await;
+    let updates = minuspod_core::Updates::at(&site.uri(), &site.uri()).unwrap();
+    let found = updates
+        .look(minuspod_core::UpdateKind::WindowsProgram)
+        .await;
+
+    let (mut app, _dir) = app();
+    app.session.as_mut().unwrap().page = Page::Podcasts;
+    assert!(ui(&app).find("Update").is_err());
+    // Being offline is nothing to tell.
+    let lost = Error::Network(String::new());
+    let _ = app.update(Message::Update(UpdateEvent::Found(Err(lost))));
+    assert!(app.notice.is_none());
+    let _ = app.update(Message::Update(UpdateEvent::Found(found)));
+    assert!(ui(&app).find("SubCast 9.0.0 is here").is_ok());
+    keep(&app, "update");
+    click(&mut app, "Update");
+    let _ = app.update(Message::Update(UpdateEvent::Progress(6_000_000)));
+    assert!(ui(&app).find("Downloading").is_ok());
+    keep(&app, "updating");
+    // A failure says so and offers it again.
+    let _ = app.update(Message::Update(UpdateEvent::Here(Err(Error::BadUpdate))));
+    assert!(app.notice.as_ref().is_some_and(|n| n.problem));
+    assert!(ui(&app).find("Update").is_ok());
 }

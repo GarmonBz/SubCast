@@ -12,7 +12,7 @@ A Windows and Android podcast client for a [MinusPod](https://github.com/ttlequa
   ([description](docs/listening-sync.md)).
 - `install-sync.cmd`: builds and starts that service on Windows with Docker Desktop, then shows its token.
 
-Version 0.1.2 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
+Version 0.1.3 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
 
     cargo run
     cargo test
@@ -72,11 +72,11 @@ The app was first called MinusPlay. Its folder and token are taken over at the f
 old version before that.
 
 Progress is saved on this PC first and synced when a server is there: the one set on the Sync page, or
-else MinusPod itself if it can. Changes go out after a few seconds, others' changes come in every minute.
+else MinusPod itself if it can. Changes go out after a few seconds, others' changes come in every 15 seconds.
 
 Episodes play from the file on this PC if there is one, and are streamed from the server otherwise. Both
-share one position. Stars, bookmarks, playlists and history are synced too if the sync service runs. The
-archive and the downloads stay on this PC.
+share one position. Stars, bookmarks, playlists, history, the archive and what was deleted from the server are
+synced too if the sync service runs. The downloads stay on this PC.
 
 Folders and the settings of single podcasts exist only in the Android app.
 
@@ -100,13 +100,36 @@ page says so. Only tried with a stand-in for the server so far.
 - **Check for new episodes:** on a podcast, on New releases, and in the podcast menus.
 - **Queue order:** the arrows on the page with the server's jobs put a waiting episode first or last.
 
-### Windows installer
+## What the server did
+
+An episode's page lists what MinusPod did with it: what was cut or left in and why, warnings when a check was
+incomplete, each processing run with its steps, AI cost and log, and the transcript from before the cuts. A
+podcast's page tells when it was last checked and is checked next, failures, episodes by state, and where its
+ads usually start. `crates/minuspod-core/src/work_done.rs` words it for both apps.
+
+## Updates
+
+Both apps ask GitHub for this project's latest release: on Windows at the start and every 6 hours, on Android
+when the app is opened, at most every 6 hours. The request says which SubCast version asks, and nothing about the server or the library. If there is a newer one,
+the Podcasts page shows a button at the top; nothing is downloaded before it is pressed. The file is only used
+if it has the size and SHA-256 that GitHub lists.
+
+- Windows, installed: runs the new installer, then SubCast opens again.
+- Windows, the program alone: replaces its own file, then opens again.
+- Android: hands the APK to Android, which asks before it installs. The first time it also wants SubCast to be
+  allowed to install apps. The APK must be signed with the same key as the installed one.
+
+A release therefore needs a tag like `v0.1.3` and files named `SubCast-Setup.exe`, `SubCast.exe` and
+`SubCast.apk`. For tests, build with `SUBCAST_TEST_UPDATES=http://127.0.0.1:18097` to ask another address, and
+never publish such a build. Version 0.1.2 and older do not have this button.
+
+## Windows installer
 
 `installer/subcast.iss` makes `SubCast-Setup.exe` with [Inno Setup 6](https://jrsoftware.org/isinfo.php):
 
 ```
 cargo build --release -p subcast-desktop
-ISCC /DVersion=0.1.2 installer\subcast.iss
+ISCC /DVersion=0.1.3 installer\subcast.iss
 ```
 
 `/DExe=` names the program file if it is not in `target\release`. The result is in `installer\Output`.
@@ -179,4 +202,5 @@ not allowed is selling it: nobody may charge for SubCast, for a changed version,
 mostly SubCast. The terms are the MIT License with the Commons Clause, in [LICENSE.md](LICENSE.md), which
 has to stay with every copy.
 
-The libraries SubCast uses keep their own licences.
+The libraries SubCast uses keep their own licences. Both apps show them under Settings, Licences.
+`tools/licences.py` collects them again after a library was added or updated.

@@ -15,6 +15,7 @@ use crate::{
     details::{Chapter, Details, Segment, ShowDetails, read_feed},
     model::{ImportReport, LatestEpisode},
     remote::Piece,
+    work_done::{self, RunLog},
 };
 
 /// What every connection of the app has in common.
@@ -180,8 +181,14 @@ impl Client {
     /// All that is known about a show and the episodes in its feed.
     pub async fn show_details(&self, feed: &Feed) -> Result<ShowDetails> {
         let api = json::<Value>(self.get(&["feeds", &feed.slug])).await?;
+        // Older servers do not know where ads fall.
+        let places = json::<Value>(self.get(&["feeds", &feed.slug, "ad-distribution"])).await;
+        let places = places.unwrap_or_default();
         let mut all = self.served_feed(feed).await.unwrap_or_default();
-        all.show = Details::from_api(&api).or(&all.show);
+        let mut show = Details::from_api(&api);
+        show.server = work_done::podcast(&api, &places);
+        show.ad_places = work_done::ad_places(&places);
+        all.show = show.or(&all.show);
         Ok(all)
     }
 
@@ -189,6 +196,10 @@ impl Client {
     pub async fn episode_details(&self, feed: &Feed, id: &str) -> Result<(Episode, Details)> {
         let api = json::<Value>(self.get(&["feeds", &feed.slug, "episodes", id])).await?;
         let mut details = Details::from_api(&api);
+        details.server = work_done::episode(&api);
+        details.runs = work_done::runs(&api);
+        details.found = work_done::found(&api);
+        details.has_original_words = api["originalTranscriptAvailable"] == true;
         if api["chaptersAvailable"].as_bool() == Some(true) {
             #[derive(Deserialize)]
             struct Body {
@@ -216,6 +227,21 @@ impl Client {
         let mut episode = Episode::deserialize(&api).map_err(|e| Error::Decode(e.to_string()))?;
         episode.feed_slug = Some(feed.slug.clone());
         Ok((episode, details))
+    }
+
+    /// What the server wrote down while it went over an episode.
+    pub async fn run_log(&self, key: &EpisodeKey, run: u32) -> Result<RunLog> {
+        let run = run.to_string();
+        let path = [
+            "feeds",
+            &key.slug,
+            "episodes",
+            &key.episode_id,
+            "runs",
+            &run,
+            "log",
+        ];
+        json(self.get(&path)).await
     }
 
     /// Nothing if the server cannot make the feed right now, for example while the publisher is
@@ -426,31 +452,11 @@ impl Client {
         slug: &str,
         episode_id: &str,
         dest: &Path,
-        mut progress: impl FnMut(u64, Option<u64>),
+        progress: impl FnMut(u64, Option<u64>),
     ) -> Result<u64> {
         let mut res =
             send(self.get(&["feeds", slug, "episodes", episode_id, "processed.mp3"])).await?;
-        let expected = res.content_length();
-        if let Some(dir) = dest.parent() {
-            tokio::fs::create_dir_all(dir).await?;
-        }
-        let part = PartFile(dest.with_extension("part"));
-        let mut file = tokio::fs::File::create(&part.0).await?;
-        let mut got = 0;
-        progress(0, expected);
-        while let Some(chunk) = res.chunk().await? {
-            file.write_all(&chunk).await?;
-            got += chunk.len() as u64;
-            progress(got, expected);
-        }
-        file.flush().await?;
-        file.sync_all().await?;
-        drop(file);
-        if let Some(expected) = expected.filter(|e| *e != got) {
-            return Err(Error::Truncated { got, expected });
-        }
-        tokio::fs::rename(&part.0, dest).await?;
-        Ok(got)
+        save(&mut res, dest, progress).await
     }
 
     /// Part of an episode's audio, for playing it while it comes in. `file` is the name of the
@@ -564,6 +570,35 @@ pub(crate) async fn image(req: RequestBuilder) -> Result<Option<Vec<u8>>> {
         Err(Error::NotFound(_)) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// Writes an answer to a file, which has its name only once it is complete.
+pub(crate) async fn save(
+    res: &mut Response,
+    dest: &Path,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> Result<u64> {
+    let expected = res.content_length();
+    if let Some(dir) = dest.parent() {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    let part = PartFile(dest.with_extension("part"));
+    let mut file = tokio::fs::File::create(&part.0).await?;
+    let mut got = 0;
+    progress(0, expected);
+    while let Some(chunk) = res.chunk().await? {
+        file.write_all(&chunk).await?;
+        got += chunk.len() as u64;
+        progress(got, expected);
+    }
+    file.flush().await?;
+    file.sync_all().await?;
+    drop(file);
+    if let Some(expected) = expected.filter(|e| *e != got) {
+        return Err(Error::Truncated { got, expected });
+    }
+    tokio::fs::rename(&part.0, dest).await?;
+    Ok(got)
 }
 
 async fn done(req: RequestBuilder) -> Result<()> {

@@ -54,7 +54,8 @@ fun deleted(r: DeleteReport): String {
     val parts = buildList {
         if (r.deviceDeleted > 0u) add("Deleted ${episodes(r.deviceDeleted.toInt())} from this phone, freeing ${size(r.deviceFreedBytes.toLong() / 1e6)}.")
         if (r.serverDeleted > 0u) add("Deleted ${episodes(r.serverDeleted.toInt())} from the server, freeing ${size(r.serverFreedMb)}.")
-        if (r.serverSkipped > 0u) add("The server left ${episodes(r.serverSkipped.toInt())} alone: nothing processed to delete, or busy right now.")
+        if (r.serverSkipped > 0u) add("The server left ${episodes(r.serverSkipped.toInt())} alone: it is busy with them, or could not say why.")
+        if (r.alreadyGone > 0u) add("The server had no audio of ${episodes(r.alreadyGone.toInt())} any more.")
         addAll(r.errors)
     }
     return parts.joinToString(" ").ifEmpty { "There was nothing to delete." }
@@ -70,10 +71,6 @@ fun segments(starts: List<Double>, duration: Double): List<ClosedFloatingPointRa
 /** Where "previous chapter" leads. Shortly after a chapter began it is the one before. */
 fun chapterBefore(starts: List<Double>, at: Double): Double = starts.lastOrNull { it < at - 3 } ?: 0.0
 fun chapterAfter(starts: List<Double>, at: Double): Double? = starts.firstOrNull { it > at + 0.5 }
-
-/** `pass1:transcribing` as something to read. */
-fun stage(raw: String): String =
-    raw.substringAfter(':').replace('_', ' ').replaceFirstChar(Char::uppercase).ifEmpty { "Waiting" }
 
 /** The list with one entry moved, or null if it cannot go there. */
 fun <T> List<T>.moved(what: T, by: Int): List<T>? {

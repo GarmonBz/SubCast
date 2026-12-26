@@ -55,6 +55,8 @@ import app.subcast.ui.FolderScreen
 import app.subcast.ui.HistoryScreen
 import app.subcast.ui.Icons
 import app.subcast.ui.InProgressScreen
+import app.subcast.ui.LicenceScreen
+import app.subcast.ui.LicencesScreen
 import app.subcast.ui.LocalModel
 import app.subcast.ui.MiniPlayer
 import app.subcast.ui.MissedScreen
@@ -220,5 +222,7 @@ class MainActivity : ComponentActivity() {
         Screen.ServerJobs -> ServerScreen()
         Screen.Sync -> SyncScreen()
         Screen.Player -> PlayerScreen()
+        Screen.Licences -> LicencesScreen()
+        is Screen.Licence -> LicenceScreen(screen.of)
     }
 }

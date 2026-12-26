@@ -43,6 +43,45 @@ pub fn genres() -> Vec<Genre> {
     .collect()
 }
 
+/// A SubCast on GitHub that is newer than this one.
+#[derive(uniffi::Object)]
+pub struct NewVersion {
+    updates: core::Updates,
+    release: core::Release,
+}
+
+/// None if this is the newest.
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn look_for_update() -> Result<Option<Arc<NewVersion>>> {
+    let updates = core::Updates::new()?;
+    let found = updates.look(core::UpdateKind::Android).await?;
+    Ok(found.map(|release| Arc::new(NewVersion { updates, release })))
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl NewVersion {
+    pub fn name(&self) -> String {
+        self.release.version.clone()
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.release.size
+    }
+
+    /// Saves the app's file. It is only there afterwards if it is the one that was released.
+    pub async fn fetch(&self, path: String, progress: Arc<dyn DownloadProgress>) -> Result<()> {
+        let mut told = 0;
+        let hear = |bytes: u64, total: Option<u64>| {
+            if bytes == 0 || bytes - told >= 256 * 1024 {
+                told = bytes;
+                progress.at(bytes, total.unwrap_or(0));
+            }
+        };
+        let path = Path::new(&path);
+        Ok(self.updates.fetch(&self.release, path, hear).await?)
+    }
+}
+
 /// What is kept on the phone. One per app.
 #[derive(uniffi::Object)]
 pub struct PhoneStore {
@@ -259,6 +298,17 @@ impl Server {
             .collect())
     }
 
+    /// The same in paragraphs, for reading.
+    pub async fn original_passages(&self, key: EpisodeKey) -> Result<Vec<Passage>> {
+        let all = self.client.original_words(&key.into()).await?;
+        Ok(core::passages(&all).into_iter().map(Into::into).collect())
+    }
+
+    /// What the server wrote down while it went over an episode.
+    pub async fn run_log(&self, key: EpisodeKey, run: u32) -> Result<RunLog> {
+        Ok(self.client.run_log(&key.into(), run).await?.into())
+    }
+
     /// Decisions that are not in the audio yet.
     pub async fn recuts(&self) -> Result<Recuts> {
         let r = self.client.recuts().await?;
@@ -330,7 +380,9 @@ impl Server {
         } else {
             self.client.status().await?
         };
+        let facts = s.facts().into_iter().map(Into::into).collect();
         Ok(ServerStatus {
+            facts,
             running: s.jobs.into_iter().map(Into::into).collect(),
             waiting: s.queued_episodes.into_iter().map(Into::into).collect(),
         })
@@ -380,7 +432,8 @@ impl Server {
 
     /// Has the MinusPod server follow a podcast.
     pub async fn add_feed(&self, feed_url: String) -> Result<()> {
-        Ok(self.client.add_feed(&feed_url).await?)
+        self.client.add_feed(&feed_url).await?;
+        Ok(self.store.podcasts_changed(self.client.address())?)
     }
 
     /// Has the server drop a podcast with all its episodes. Copies on the phone stay.
@@ -390,6 +443,7 @@ impl Server {
             Ok(()) | Err(core::Error::NotFound(_)) => {}
             Err(e) => return Err(e.into()),
         }
+        self.store.podcasts_changed(self.client.address())?;
         let kept = self.store.downloads(self.client.address())?;
         self.change_up_next(|list| {
             list.retain(|k| k.slug != slug || kept.iter().any(|d| d.key == *k));
@@ -468,8 +522,7 @@ impl Server {
         let server = self.client.address();
         for key in &report.deleted {
             // New releases leaves them out from now on.
-            self.store
-                .set_mark(server, key, core::Mark::Archived, true)?;
+            self.store.set_deleted(server, key, from_server)?;
         }
         if from_server {
             // What is on neither side cannot be played any more.
@@ -639,6 +692,11 @@ impl Server {
         let with = service.as_ref().unwrap_or(&self.client);
         let changed = core::sync(with, &self.store, self.client.address()).await?;
         Ok(changed.map(|keys| keys.into_iter().map(Into::into).collect()))
+    }
+
+    /// Another value means that a device has added or removed a podcast.
+    pub fn podcasts_version(&self) -> Result<Option<String>> {
+        Ok(self.store.podcasts_version(self.client.address())?)
     }
 
     pub fn has_unsynced(&self) -> Result<bool> {

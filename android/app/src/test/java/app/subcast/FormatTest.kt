@@ -34,9 +34,7 @@ class FormatTest {
         assertEquals("", day("soon"))
     }
 
-    @Test fun stagesAndSizes() {
-        assertEquals("Transcribing", stage("pass1:transcribing"))
-        assertEquals("Waiting", stage(""))
+    @Test fun sizes() {
         assertEquals("45 MB", megabytes(44_900_000))
         assertEquals("1.5 GB", megabytes(1_500_000_000))
     }
@@ -48,7 +46,7 @@ class FormatTest {
     }
 
     @Test fun deletionsSayFromWhere() {
-        val none = DeleteReport(0u, 0u, 0u, 0.0, 0u, emptyList())
+        val none = DeleteReport(0u, 0u, 0u, 0.0, 0u, 0u, emptyList())
         assertEquals("Deleted 1 episode from this phone, freeing 28.8 MB.", deleted(none.copy(deviceDeleted = 1u, deviceFreedBytes = 28_800_000u)))
         assertEquals("Deleted 2 episodes from the server, freeing 1.2 GB.", deleted(none.copy(serverDeleted = 2u, serverFreedMb = 1200.0)))
         assertEquals("There was nothing to delete.", deleted(none))

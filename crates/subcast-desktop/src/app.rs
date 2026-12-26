@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use iced::{Point, Size, Subscription, Task, futures::SinkExt, task, widget::image};
+use iced::{Point, Size, Subscription, Task, futures::SinkExt, mouse, task, widget::image};
 pub use minuspod_core::feed_id;
 use minuspod_core::{
     Admission, Bookmark, Checked, Client, DeleteReport, Details, Directory, Download, Episode,
@@ -28,6 +28,8 @@ use crate::{
     review::{Review, ReviewEvent},
     server::{Server, ServerEvent},
     sync::{Sync, SyncEvent},
+    update::{LOOK_EVERY, Update, UpdateEvent},
+    work_view::{Work, WorkEvent},
 };
 
 pub const PAGE_SIZE: u32 = 50;
@@ -86,6 +88,10 @@ pub enum Page {
     Server(usize, usize),
     /// Where the server's address and token are entered.
     Connection,
+    /// The libraries in the app.
+    Licences,
+    /// The licence of one of them.
+    Licence(usize),
 }
 
 /// The list beside the cover on the playing page.
@@ -196,6 +202,10 @@ pub struct Session {
     pub releases_asked: bool,
     /// Where the back button of an episode leads.
     pub back: Page,
+    /// The pages that were open before, the last one at the end.
+    pub trail: Vec<Page>,
+    /// Changes when a device adds or removes a podcast.
+    pub podcasts_version: Option<String>,
     /// The server is looking for new episodes.
     pub checking: bool,
     pub shows: HashMap<String, ShowDetails>,
@@ -203,6 +213,7 @@ pub struct Session {
     /// Whether the long parts of a page are unfolded.
     pub show_about: bool,
     pub show_transcript: bool,
+    pub work: Work,
     /// How the episodes of the open podcast are listed.
     pub sort: Sort,
     pub filter: String,
@@ -283,11 +294,14 @@ impl Session {
             released: Vec::new(),
             releases_asked: false,
             back: Page::Podcasts,
+            trail: Vec::new(),
+            podcasts_version: None,
             checking: false,
             shows: HashMap::new(),
             details: HashMap::new(),
             show_about: false,
             show_transcript: false,
+            work: Work::default(),
             sort: Sort::default(),
             filter: String::new(),
             shown: 0,
@@ -454,6 +468,8 @@ pub struct App {
     pub(crate) system_light: bool,
     /// Numbers the removals of podcasts, so a late timer cannot end a newer one.
     pub(crate) removals: u64,
+    /// A newer SubCast.
+    pub update: Update,
 }
 
 #[derive(Debug, Clone)]
@@ -482,6 +498,7 @@ pub enum Message {
     /// The window exists. Carries its native handle.
     Window(u64),
     Close,
+    Update(UpdateEvent),
     In(u64, Event),
     Ui(Event),
 }
@@ -490,6 +507,8 @@ pub enum Message {
 #[derive(Debug, Clone)]
 pub enum Event {
     Open(Page),
+    /// The back button of the mouse.
+    Back,
     Feeds(Loaded<Vec<Feed>>),
     Artwork(Cover, Loaded<Option<image::Handle>>),
     MoreEpisodes,
@@ -502,6 +521,7 @@ pub enum Event {
     EpisodeDetails(EpisodeKey, Loaded<(Episode, Details)>),
     ToggleAbout,
     ToggleTranscript,
+    Work(WorkEvent),
     OpenLink(String),
     PlayFrom(EpisodeKey, f64),
     Released(Loaded<Vec<Episode>>),
@@ -598,6 +618,7 @@ impl App {
     pub fn start() -> (Self, Task<Message>) {
         let mut app = Self::new(config::data_dir());
         app.apply_look();
+        let look = app.update_event(UpdateEvent::Look);
         let window = iced::window::oldest().and_then(|id| {
             Task::batch([
                 iced::window::raw_id::<Message>(id).map(Message::Window),
@@ -605,6 +626,7 @@ impl App {
                 iced::window::monitor_size(id).map(move |size| Message::Monitor(id, size)),
             ])
         });
+        let window = Task::batch([look, window]);
         let Some(address) = config::load_server(&app.dir) else {
             return (app, window);
         };
@@ -657,6 +679,7 @@ impl App {
             controls: None,
             generation: 0,
             removals: 0,
+            update: Update::None,
             system_light: false,
         }
     }
@@ -671,10 +694,14 @@ impl App {
             {
                 Some(Message::Key(key))
             }
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Back)) => {
+                Some(Message::Ui(Event::Back))
+            }
             _ => None,
         });
         let look = iced::system::theme_changes().map(system_look);
-        let mut all = vec![close, size, keys, look];
+        let newer = iced::time::every(LOOK_EVERY).map(|_| Message::Update(UpdateEvent::Look));
+        let mut all = vec![close, size, keys, look, newer];
         // Problems stay until they are closed. An offer to bring back a podcast has its own end.
         if let Some(n) = self.notice.as_ref().filter(|n| {
             let playlist = self.session.as_ref().is_some_and(|s| s.dropped.is_some());
@@ -749,6 +776,7 @@ impl App {
                 self.form.error = Some(e.to_string());
             }
             Message::Window(handle) => return self.attach_controls(handle),
+            Message::Update(event) => return self.update_event(event),
             Message::Close => {
                 self.keep_prefs();
                 return self.sync_and_exit();
@@ -914,7 +942,9 @@ impl App {
                 s.draft = None;
                 s.hide_archived = !self.prefs.show_archived;
                 (s.show_about, s.show_transcript) = (false, false);
+                s.work = Work::default();
                 let again = s.page == page;
+                s.leave_trail(&page);
                 s.page = page.clone();
                 s.selected.clear();
                 s.picked.clear();
@@ -982,6 +1012,7 @@ impl App {
                     _ => {}
                 }
             }
+            Event::Back => return self.go_back(),
             Event::Feeds(Ok(feeds)) => {
                 let covers = feeds.iter().filter(|f| f.has_artwork);
                 let covers = covers.map(|f| Cover::Feed(f.slug.clone())).collect();
@@ -1047,6 +1078,7 @@ impl App {
                 }
             }
             Event::ToggleAbout => s.show_about = !s.show_about,
+            Event::Work(event) => return self.work(event),
             Event::ToggleTranscript => s.show_transcript = !s.show_transcript,
             Event::OpenLink(url) => {
                 // Links come from publishers. Only web and mail addresses may start a program.
@@ -1533,6 +1565,7 @@ impl App {
                 s.adding.remove(&url);
                 match result {
                     Ok(()) => {
+                        self.podcasts_changed();
                         self.notice = Some(Notice::done("Podcast added to your server."));
                         return self.call(|c| async move { Event::Feeds(c.feeds().await) });
                     }

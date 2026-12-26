@@ -142,7 +142,10 @@ fun PreferencesScreen() = Column {
             }
         }
         val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
-        Text("SubCast $version", Modifier.padding(horizontal = 28.dp), color = colors.text3, fontSize = 13.sp)
+        Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            Text("SubCast $version", color = colors.text3, fontSize = 13.sp)
+            Quiet("Licences") { m.open(Screen.Licences) }
+        }
     }
     if (leave) AlertDialog(
         { leave = false }, { TextButton({ leave = false; m.disconnect() }) { Text("Disconnect") } },

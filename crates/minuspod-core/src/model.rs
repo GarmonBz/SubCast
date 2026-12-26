@@ -218,7 +218,7 @@ pub struct EpisodePage {
     pub total: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Job {
     pub slug: String,
@@ -235,6 +235,25 @@ pub struct Job {
     /// Higher ones are taken first. Only known for what waits, and not always.
     #[serde(default, deserialize_with = "or_default")]
     pub priority: Option<i64>,
+    /// In seconds since 1970, by the server's clock.
+    #[serde(default, deserialize_with = "or_default")]
+    pub started_at: Option<f64>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub elapsed: Option<f64>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub queued_at: Option<f64>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub stage_detail: Option<StageDetail>,
+    /// Why it does not start yet.
+    #[serde(skip)]
+    pub held: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct StageDetail {
+    pub processed: f64,
+    pub total: f64,
+    pub unit: String,
 }
 
 impl Job {
@@ -255,6 +274,9 @@ pub struct ProcessingStatus {
     pub queue_length: u64,
     #[serde(default, deserialize_with = "or_default")]
     pub queued_episodes: Vec<Job>,
+    /// What `facts` tells about.
+    #[serde(flatten)]
+    pub rest: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

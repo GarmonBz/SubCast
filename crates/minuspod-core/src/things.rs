@@ -16,6 +16,10 @@ use crate::{
 };
 
 const STAR: &str = "star";
+/// Done with. The value says whether the audio was also deleted from the server.
+const ARCHIVED: &str = "archived";
+/// Changes when a device adds or removes a podcast on the server.
+const PODCASTS: &str = "podcasts";
 const BOOKMARK: &str = "bookmark";
 const PLAYLIST: &str = "playlist";
 /// When an episode was heard to its end. Unfinished ones are known from their progress.
@@ -71,6 +75,17 @@ impl Store {
         )?;
         let rows = stmt.query_map([server, kind], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Tells the other devices to look at the server's podcasts again.
+    pub fn podcasts_changed(&self, server: &str) -> Result<()> {
+        let now = now_ms().to_string();
+        self.save_setting(server, PODCASTS, "changed", Some(&now))
+    }
+
+    /// Another value means that a device has added or removed a podcast.
+    pub fn podcasts_version(&self, server: &str) -> Result<Option<String>> {
+        Ok(self.settings(server, PODCASTS)?.remove("changed"))
     }
 
     /// Changes a setting, or deletes it.
@@ -175,6 +190,31 @@ pub(crate) fn compare(tx: &Transaction, server: &str) -> Result<()> {
         ),
     )?;
     present(tx, server, BOOKMARK, bookmarks, at)?;
+
+    let known: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM things WHERE server = ?1 AND kind = 'archived')",
+        [server],
+        |r| r.get(0),
+    )?;
+    let since = if known { now_ms() } else { 2 };
+    let archived = rows(
+        tx,
+        server,
+        &format!(
+            "SELECT e.slug || '/' || e.episode_id, json_object('gone', json(iif(EXISTS (
+                 SELECT 1 FROM marks g WHERE g.server = ?1 AND g.slug = e.slug
+                 AND g.episode_id = e.episode_id AND g.mark = 'gone'), 'true', 'false')))
+             FROM marks e
+             WHERE e.server = ?1 AND e.mark = 'archived' AND e.slug <> '{FILES}' ORDER BY e.rowid"
+        ),
+    )?;
+    let there: HashSet<_> = archived.iter().map(|(id, _)| id.clone()).collect();
+    for (id, value) in archived {
+        if current(tx, server, ARCHIVED, &id)?.flatten().as_ref() != Some(&value) {
+            put(tx, server, ARCHIVED, &id, Some(&value), since)?;
+        }
+    }
+    deleted(tx, server, ARCHIVED, &there, since)?;
 
     let playlists = playlists(tx, server)?;
     let there: HashSet<_> = playlists.iter().map(|(uid, _)| uid.clone()).collect();
@@ -436,6 +476,31 @@ fn apply(tx: &Transaction, server: &str, t: &Thing) -> Result<()> {
                  AND mark = 'starred'"
             };
             tx.execute(sql, [server, &key.slug, &key.episode_id])?;
+        }
+        (ARCHIVED, value) => {
+            let Some(key) = split() else { return Ok(()) };
+            let key = [server, &key.slug, &key.episode_id];
+            tx.execute(
+                "DELETE FROM marks WHERE server = ?1 AND slug = ?2 AND episode_id = ?3
+                 AND mark IN ('archived', 'gone', 'kept')",
+                key,
+            )?;
+            let gone = value.as_ref().is_some_and(|v| v["gone"] == true);
+            let marks: &[&str] = match value {
+                Some(_) if gone => &["archived", "gone"],
+                Some(_) => &["archived"],
+                // Keeps `archive_played` from putting it back.
+                None => &["kept"],
+            };
+            for mark in marks {
+                tx.execute(
+                    &format!(
+                        "INSERT INTO marks (server, slug, episode_id, mark)
+                         VALUES (?1, ?2, ?3, '{mark}')"
+                    ),
+                    key,
+                )?;
+            }
         }
         (BOOKMARK, None) => {
             let sql = "DELETE FROM bookmarks WHERE server = ?1 AND uid = ?2";

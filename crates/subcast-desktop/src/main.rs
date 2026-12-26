@@ -11,6 +11,7 @@ mod discover;
 mod extras;
 mod format;
 mod html;
+mod licences;
 mod lists;
 mod once;
 mod pages;
@@ -27,8 +28,10 @@ mod sync;
 mod theme;
 mod timeline;
 mod trim;
+mod update;
 mod view;
 mod wave;
+mod work_view;
 
 use app::App;
 
@@ -42,8 +45,9 @@ fn main() -> iced::Result {
     if once::is_open_already() {
         return Ok(());
     }
+    update::tidy(&config::data_dir());
     let prefs = config::load_prefs(&config::data_dir());
-    iced::application(App::start, App::update, view::root)
+    let end = iced::application(App::start, App::update, view::root)
         .title("SubCast")
         .theme(theme::theme)
         .subscription(App::subscription)
@@ -58,5 +62,7 @@ fn main() -> iced::Result {
             exit_on_close_request: false,
             ..Default::default()
         })
-        .run()
+        .run();
+    update::finish();
+    end
 }

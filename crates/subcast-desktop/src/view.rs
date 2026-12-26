@@ -21,6 +21,7 @@ use crate::{
     pages, player,
     pointer::pointer,
     theme::{self, *},
+    work_view,
 };
 
 pub type El<'a> = Element<'a, Message>;
@@ -150,6 +151,8 @@ fn window(app: &App) -> El<'_> {
         (Page::Stats, _) => pages::stats(s),
         (Page::Files, _) => pages::files(s),
         (Page::Settings, _) => pages::settings(app),
+        (Page::Licences, _) => crate::licences::list(),
+        (Page::Licence(i), _) => crate::licences::one(*i),
         (Page::Server(area, tab), _) => crate::server_view::server_page(s, *area, *tab),
     };
     let main = container(stack![page, notice(app)])
@@ -343,7 +346,10 @@ fn sidebar(app: &App) -> El<'_> {
                 (Page::Podcast(_), Page::Podcasts)
                     | (Page::Preview, Page::Discover)
                     | (Page::Playlist(_), Page::Playlists)
-                    | (Page::Server(..), Page::Settings)
+                    | (
+                        Page::Server(..) | Page::Licences | Page::Licence(_),
+                        Page::Settings
+                    )
             );
             s.page == page || within
         });
@@ -565,7 +571,7 @@ fn sync(s: &Session) -> El<'_> {
         t(
             if service.is_some() {
                 "Positions, played marks, Up next, statistics, stars, bookmarks, playlists and history follow \
-                 you to every device that runs SubCast. The archive and downloads stay on this PC. \
+                 you to every device that runs SubCast. So do archived and deleted episodes. Downloads stay on this PC. \
                  Everything keeps working offline."
             } else {
                 "Positions, played marks and Up next follow you to every device that runs SubCast. With the \
@@ -721,6 +727,7 @@ fn podcasts<'a>(app: &'a App, s: &'a Session) -> El<'a> {
         .spacing(6)
         .align_y(Center),
     );
+    let head = column![crate::update::offer(app), head].spacing(16);
     let leaving = |f: &&Feed| {
         let slugs = s.leaving.iter().flat_map(|l| &l.slugs);
         !slugs.into_iter().any(|slug| *slug == f.slug)
@@ -924,7 +931,7 @@ fn podcast<'a>(s: &'a Session, slug: &'a str) -> El<'a> {
         slug: slug.to_owned(),
         episode_id: String::new(),
     };
-    let about = s.details_of(&show).unwrap_or_default();
+    let mut about = s.details_of(&show).unwrap_or_default();
     let author = if about.author.is_empty() {
         feed.and_then(|f| f.author.clone()).unwrap_or_default()
     } else {
@@ -984,7 +991,8 @@ fn podcast<'a>(s: &'a Session, slug: &'a str) -> El<'a> {
     let listed = s.episodes.iter().filter(|e| !s.is_hidden(e)).count();
     let list_head = |head| column![head, select_bar(s, listed)].spacing(12);
     if s.show_about {
-        return page(head, facts_of(about, true));
+        let server = work_view::podcast(&mut about);
+        return page(head, column![facts_of(about, true), server].spacing(26));
     }
     if s.episodes.is_empty() {
         let (title, hint) = if s.loading {
@@ -1202,7 +1210,17 @@ fn episode<'a>(s: &'a Session, key: &'a EpisodeKey) -> El<'a> {
         .map(|b| player::bookmark_row(b, None))
         .collect();
     let marks = (!marks.is_empty()).then(|| section("Bookmarks", column(marks)));
-    let body = column![actions, marks, chapters, facts_of(d, false), transcript];
+    let work = work_view::episode(s, &mut d);
+    let original = work_view::original(s, &d);
+    let body = column![
+        actions,
+        marks,
+        chapters,
+        facts_of(d, false),
+        work,
+        transcript,
+        original
+    ];
     page(head, body.spacing(26))
 }
 
@@ -1524,10 +1542,7 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
     let (label, color) = match (active, job) {
         _ if deleting => ("Deleting".into(), DANGER_TEXT),
         (Some(a), _) => (format!("Downloading {}", percent(a)), ACCENT),
-        (_, Some(j)) => (
-            format!("{} {:.0}%", format::stage(&j.stage), j.progress),
-            CUT,
-        ),
+        (_, Some(j)) => (format!("{} {:.0}%", j.stage_name(), j.progress), CUT),
         _ if e.is_busy() => ("Queued".into(), CUT),
         _ if saved => ("On this PC".into(), OK),
         _ if e.is_ready() => ("Ready on server".into(), TEXT2),
@@ -1730,6 +1745,24 @@ fn downloads(s: &Session) -> El<'_> {
     page(head, column(active.chain(saved)).spacing(4))
 }
 
+/// What the server says about its queue as a whole.
+fn queue_facts(s: &Session) -> El<'_> {
+    let rows = s.status.facts().into_iter().map(|f| {
+        let color = if f.warns { CUT } else { TEXT };
+        row![
+            t(f.name, 14, TEXT2).width(150),
+            t(f.text, 14, color).width(Fill)
+        ]
+        .spacing(16)
+        .into()
+    });
+    container(column![b("The queue", 16), column(rows).spacing(8)].spacing(12))
+        .padding(20)
+        .width(Fill)
+        .style(theme::panel(RAISED, 10.0))
+        .into()
+}
+
 fn processing(s: &Session) -> El<'_> {
     let (label, next) = if s.paused {
         ("Resume jobs", false)
@@ -1750,7 +1783,10 @@ fn processing(s: &Session) -> El<'_> {
         } else {
             "New episodes show up here while their ads are removed."
         };
-        return page(head, empty("The server is idle", hint));
+        return page(
+            head,
+            column![empty("The server is idle", hint), queue_facts(s)].spacing(18),
+        );
     }
     let cancel = |j: &Job| {
         let key = EpisodeKey {
@@ -1776,7 +1812,14 @@ fn processing(s: &Session) -> El<'_> {
             column![
                 top.spacing(16).align_y(Center),
                 bar,
-                t(format::stage(&j.stage), 13, TEXT2)
+                row![
+                    b(j.stage_text(), 14),
+                    j.stage_progress().map(|p| t(p, 14, TEXT2)),
+                    space().width(Fill),
+                    j.times().map(|x| t(x, 13, TEXT2))
+                ]
+                .spacing(12)
+                .align_y(Center)
             ]
             .spacing(12),
         )
@@ -1787,7 +1830,16 @@ fn processing(s: &Session) -> El<'_> {
     let waiting = s.status.queued_episodes.iter().map(|j| {
         let names = column![
             title(&j.title, &j.key(), TEXT),
-            line(&j.podcast_name, 13, TEXT2, FONT)
+            line(
+                match j.times() {
+                    Some(x) => format!("{}  ·  {x}", j.podcast_name),
+                    None => j.podcast_name.clone(),
+                },
+                13,
+                TEXT2,
+                FONT
+            ),
+            j.held.as_ref().map(|why| t(why, 13, CUT))
         ]
         .spacing(2);
         let to = |first| Event::MoveInLine(j.key(), first);
@@ -1814,7 +1866,8 @@ fn processing(s: &Session) -> El<'_> {
         column![
             column(running).spacing(10),
             title,
-            column(waiting).spacing(2)
+            column(waiting).spacing(2),
+            queue_facts(s)
         ]
         .spacing(18),
     )

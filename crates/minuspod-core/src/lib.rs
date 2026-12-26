@@ -12,6 +12,7 @@ mod library;
 mod model;
 mod narration;
 mod preview;
+mod progress;
 mod remote;
 mod review;
 mod sign_in;
@@ -19,8 +20,10 @@ mod store;
 mod suggest;
 mod sync;
 mod things;
+mod update;
 mod when;
 mod work;
+mod work_done;
 
 pub use client::{Client, Token};
 pub use delete::{DeleteReport, DeleteTarget, delete};
@@ -34,6 +37,7 @@ pub use library::{
 pub use model::*;
 pub use narration::{Passage, passages};
 pub use preview::{Preview, PreviewEpisode};
+pub use progress::Fact;
 pub use remote::{Remote, RemoteReader};
 pub use review::{Cut, CutKind, CutPage, Recuts};
 pub use store::{
@@ -41,5 +45,7 @@ pub use store::{
 };
 pub use suggest::{Suggestion, feed_id, genre_of, suggest, today};
 pub use sync::sync;
+pub use update::{Kind as UpdateKind, Release, Updates};
 pub use when::{local_time, local_zone};
 pub use work::{Checked, Redo};
+pub use work_done::{Found as FoundAd, LogLine, Run, RunLog};

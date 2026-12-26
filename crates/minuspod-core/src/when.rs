@@ -20,6 +20,16 @@ pub fn local_time(utc: &str) -> Option<String> {
     ask("SELECT strftime('%Y-%m-%d %H:%M', ?1, 'localtime')", utc)
 }
 
+/// The same for seconds since 1970.
+pub(crate) fn local_time_of(at: f64) -> Option<String> {
+    let sql = "SELECT strftime('%Y-%m-%d %H:%M', CAST(?1 AS REAL), 'unixepoch', 'localtime')";
+    ask(sql, &at.to_string())
+}
+
+pub(crate) fn seconds(utc: &str) -> Option<f64> {
+    ask("SELECT strftime('%s', ?1)", utc)?.parse().ok()
+}
+
 /// The present distance to UTC as a zone that MinusPod knows. There are none for half hours.
 pub fn local_zone() -> Option<String> {
     let sql = "SELECT CAST(strftime('%s', ?1, 'localtime') - strftime('%s', ?1) AS TEXT)";

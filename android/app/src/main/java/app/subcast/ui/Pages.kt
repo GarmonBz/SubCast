@@ -84,7 +84,6 @@ import app.subcast.isFile
 import app.subcast.length
 import app.subcast.listed
 import app.subcast.megabytes
-import app.subcast.stage
 import java.util.Locale
 import kotlinx.coroutines.launch
 
@@ -185,7 +184,7 @@ fun Facts(d: Details, more: List<Pair<String, String>> = emptyList()) {
 fun EpisodeScreen(e: Listed) {
     val m = model
     val server = m.server ?: return
-    val found = load(e.key, m.changes, m.feeds != null) { server.episodeDetails(e.key) }
+    val found = load(e.key, m.changes, m.removals, m.feeds != null) { server.episodeDetails(e.key) }
     val episode = found.value?.episode
     val details = found.value?.details
     val now = episode?.listed() ?: e
@@ -203,6 +202,9 @@ fun EpisodeScreen(e: Listed) {
     if (redoing) RedoSheet(now) { redoing = false }
     val starred = m.lists.starred.any { it.key == e.key }
     val ready = state is EpisodeState.Ready
+    val work = rememberWork(server, e.key)
+    val log = work.log()
+    val original = work.words()
     LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
         item {
             Top("") {
@@ -264,7 +266,7 @@ fun EpisodeScreen(e: Listed) {
                     Text(left ?: now.duration?.let(::length).orEmpty(), color = if (left != null) colors.accentText else colors.text3, fontSize = 14.sp)
                 }
                 if (file == null && !ready) when {
-                    busy -> Text(if (job != null) "${stage(job.stage)} ${job.progress.toInt()}%" else "In the server's queue", color = colors.cut)
+                    busy -> Text(if (job != null) "${job.stage} ${job.progress.toInt()}%" else "In the server's queue", color = colors.cut)
                     e.key in m.expected -> Text("It downloads when its ads are removed.", color = colors.text2)
                     episode != null -> {
                         if (episode.audioRemoved) Text("The ad-free audio was deleted from the server.", color = colors.text2)
@@ -288,6 +290,7 @@ fun EpisodeScreen(e: Listed) {
                 Section("Chapters") { Chapters(details.chapters, null) { m.player.play(now, it) } }
             }
             item { Section("Details") { Facts(details, listOf("Size" to (details.fileSize?.let { megabytes(it.toLong()) }.orEmpty()), "Ads removed" to day(details.processedAt))) } }
+            work(work, details, log)
             if (details.transcript.isNotBlank()) item {
                 Section("Transcript") {
                     if (transcript) {
@@ -300,6 +303,7 @@ fun EpisodeScreen(e: Listed) {
                     Text(if (transcript) "Hide" else "Show", Modifier.clickable { transcript = !transcript }.padding(vertical = 8.dp), color = colors.accentText)
                 }
             }
+            if (details.hasOriginalWords) originalWords(work, original)
         }
     }
 }
@@ -330,7 +334,7 @@ fun Round(icon: ImageVector, name: String, fill: Color, ink: Color, what: () -> 
     }
 
 @Composable
-private fun Section(title: String, content: @Composable () -> Unit) = Column(Modifier.padding(16.dp, 10.dp)) {
+fun Section(title: String, content: @Composable () -> Unit) = Column(Modifier.padding(16.dp, 10.dp)) {
     Heading(title, Modifier.padding(bottom = 6.dp)); content()
 }
 
@@ -458,23 +462,41 @@ fun ServerScreen() {
                         Picture(Cover.OfFeed(j.key.slug), j.podcast, Modifier.size(48.dp))
                         Column(Modifier.weight(1f)) {
                             Text(j.title, fontWeight = FontWeight.Medium)
-                            Text("${stage(j.stage)} ${j.progress.toInt()}%", color = colors.cut, fontSize = 13.sp)
+                            Text(j.podcast, color = colors.text2, fontSize = 13.sp)
                         }
                         Press(Icons.Close, "Stop ${j.title}", tint = colors.text2) { m.cancel(j.key) }
                     }
                     LinearProgressIndicator({ j.progress / 100 }, Modifier.fillMaxWidth(), color = colors.cut, trackColor = colors.raised)
+                    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
+                        Text(j.stageText, Modifier.weight(1f), color = colors.cut, fontSize = 14.sp)
+                        Text("${j.progress.toInt()}%", color = colors.cut, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
+                    j.stageProgress?.let { Text(it, color = colors.text2, fontSize = 13.sp) }
+                    j.times?.let { Text(it, color = colors.text2, fontSize = 13.sp) }
                 }
             }
             if (s.waiting.isNotEmpty()) item { Heading("Waiting", Modifier.padding(16.dp, 12.dp)) }
             items(s.waiting) { j ->
                 Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                     Picture(Cover.OfFeed(j.key.slug), j.podcast, Modifier.size(44.dp))
-                    Column(Modifier.weight(1f)) { Text(j.title); Text(j.podcast, color = colors.text2, fontSize = 13.sp) }
+                    Column(Modifier.weight(1f)) {
+                        Text(j.title)
+                        Text(j.podcast, color = colors.text2, fontSize = 13.sp)
+                        j.times?.let { Text(it, color = colors.text2, fontSize = 13.sp) }
+                        j.held?.let { Text(it, color = colors.cut, fontSize = 13.sp) }
+                    }
                     if (j.priority != null) {
                         Press(Icons.Up, "Do ${j.title} next", tint = colors.text2) { m.moveInLine(j.key, true) }
                         Press(Icons.Down, "Do ${j.title} last", tint = colors.text2) { m.moveInLine(j.key, false) }
                     }
                     Press(Icons.Close, "Take ${j.title} out of the queue", tint = colors.text2) { m.cancel(j.key) }
+                }
+            }
+            item { Heading("The queue", Modifier.padding(16.dp, 12.dp)) }
+            items(s.facts) { f ->
+                Row(Modifier.fillMaxWidth().padding(16.dp, 5.dp), Arrangement.spacedBy(12.dp)) {
+                    Text(f.name, Modifier.width(120.dp), color = colors.text2, fontSize = 14.sp)
+                    Text(f.text, Modifier.weight(1f), color = if (f.warns) colors.cut else colors.text, fontSize = 14.sp)
                 }
             }
         }
@@ -503,7 +525,7 @@ fun SyncScreen() {
                 SyncState.Unknown -> Text("Checking…", color = colors.text2)
             }
             Text((if (service.isEmpty()) "Positions, played marks and Up next follow you to every device that runs SubCast. With the SubCast sync service, so do statistics, stars, bookmarks, playlists, history, folders and the playback settings of podcasts."
-                else "Positions, played marks, Up next, statistics, stars, bookmarks, playlists, history, folders and the playback settings of podcasts follow you to every device that runs SubCast.") + " The archive and downloads stay on this phone. Everything keeps working offline.", color = colors.text3)
+                else "Positions, played marks, Up next, statistics, stars, bookmarks, playlists, history, folders and the playback settings of podcasts follow you to every device that runs SubCast.") + " With the sync service, so do archived and deleted episodes. Downloads stay on this phone. Everything keeps working offline.", color = colors.text3)
             if (service.isNotEmpty()) Quiet("Stop using this service") { m.stopSyncService() }
             else if (m.sync != SyncState.Done) {
                 Text("Your MinusPod does not keep progress itself. Run the SubCast sync service next to it and enter its address and token.", color = colors.text2)

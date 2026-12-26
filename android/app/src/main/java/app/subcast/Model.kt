@@ -101,6 +101,7 @@ class Model(val app: Application) {
     val art = Art(this)
     val player = PlayerLink(this)
     val discover = Discover(this)
+    val updater = Updater(this)
 
     var server by mutableStateOf<Server?>(null)
         private set
@@ -158,6 +159,11 @@ class Model(val app: Application) {
         private set
     /** Goes up when episodes on the server may look different now. */
     var changes by mutableIntStateOf(0)
+    /** Like [changes], after something was deleted. New releases knows that already, and asking for all of it is a lot of work for the server. */
+    var removals by mutableIntStateOf(0)
+    /** What the server is deleting right now. */
+    var deleting by mutableStateOf(emptySet<EpisodeKey>())
+    private var podcastsVersion: String? = null
     var sync by mutableStateOf<SyncState>(SyncState.Unknown)
         private set
     /** Goes up when something came in from other devices. */
@@ -221,7 +227,7 @@ class Model(val app: Application) {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 visible = true
-                scope.launch { start.await(); syncNow().join(); if (SystemClock.elapsedRealtime() - lookedForNews > FRESH || lookedForNews == 0L) lookForNews() }
+                scope.launch { start.await(); updater.look(); syncNow().join(); if (SystemClock.elapsedRealtime() - lookedForNews > FRESH || lookedForNews == 0L) lookForNews() }
             }
             override fun onStop(owner: LifecycleOwner) {
                 visible = false
@@ -887,9 +893,10 @@ class Model(val app: Application) {
         // What plays loses its sound only if it comes from there.
         if (player.now?.key in keys && player.local != fromServer) player.stop()
         if (fromServer && keys.size > 1) tell("Deleting ${episodes(keys.size)} from the server.")
-        val r = s.delete(keys, !fromServer, fromServer)
-        reload()
-        if (fromServer) changes++
+        if (fromServer) deleting = deleting + keys
+        val r = try { s.delete(keys, !fromServer, fromServer).also { reload() } } finally { deleting = deleting - keys.toSet() }
+        if (fromServer) removals++
+        syncWanted.trySend(Unit)
         tell(deleted(r))
     }
 
@@ -951,8 +958,12 @@ class Model(val app: Application) {
     private suspend fun follow(changed: List<EpisodeKey>?) {
         if (changed == null) return
         exchanged++
+        val before = lists.archived.toSet()
         // First what the other devices set for archiving.
         reload()
+        if (lists.archived.any { it !in before }) removals++
+        val version = server?.let { s -> withContext(database) { runCatching { s.podcastsVersion() }.getOrNull() } }
+        if (version != podcastsVersion) { podcastsVersion = version; loadFeeds() }
         archiveOld()
         reload()
         // What plays here right now is never moved.
@@ -964,7 +975,7 @@ class Model(val app: Application) {
 
     private suspend fun syncLoop() {
         while (true) {
-            val wanted = withTimeoutOrNull(60_000) { syncWanted.receive() } != null
+            val wanted = withTimeoutOrNull(15_000) { syncWanted.receive() } != null
             // Several changes in a row go out together.
             if (wanted) delay(4_000)
             if (sync == SyncState.Unavailable) continue

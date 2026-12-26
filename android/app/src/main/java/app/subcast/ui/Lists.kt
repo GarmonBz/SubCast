@@ -143,7 +143,7 @@ fun PodcastScreen(slug: String) {
             problem = e.text()
         }
     }
-    LaunchedEffect(slug, search, sort, m.changes, tries, m.feeds != null) {
+    LaunchedEffect(slug, search, sort, m.changes, m.removals, tries, m.feeds != null) {
         if (search.isNotEmpty()) delay(350)
         more(0)
     }
@@ -214,7 +214,11 @@ fun PodcastScreen(slug: String) {
         details.value?.let { d ->
             item {
                 Column(Modifier.clickable { about = !about }.padding(16.dp, 12.dp)) {
-                    if (about) { Notes(d.description); Facts(d) }
+                    if (about) {
+                        Notes(d.description); Facts(d)
+                        if (d.server.isNotEmpty()) { Heading("On the server", Modifier.padding(top = 16.dp, bottom = 6.dp)); ServerFacts(d.server) }
+                        AdPlaces(d.adPlaces)
+                    }
                     else Text(plain(d.description), color = colors.text2, fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     Text(if (about) "Less" else "More about this podcast", Modifier.padding(top = 6.dp), color = colors.accentText, fontSize = 14.sp)
                 }
@@ -281,10 +285,10 @@ fun NewReleasesScreen() {
     val server = m.server ?: return
     val all = load(m.changes, m.feeds != null) { server.newReleases() }
     // What was archived or deleted is no news any more.
-    val shown = remember(all.value, m.lists, m.leaving) {
+    val shown = remember(all.value, m.lists, m.leaving, m.deleting) {
         val archived = m.lists.archived.toSet()
         val here = m.lists.downloads.map { it.key }.toSet()
-        all.value?.filter { it.key !in archived && it.key.slug !in m.leaving && (!it.audioRemoved || it.key in here) }
+        all.value?.filter { it.key !in archived && it.key.slug !in m.leaving && (it.key !in m.deleting || it.key in here) && (!it.audioRemoved || it.key in here) }
     }
     val picks = rememberPicks<EpisodeKey, Pick>()
     Column {
@@ -311,7 +315,7 @@ fun EpisodeRow(e: Episode, picks: EpisodePicks, inPodcast: Boolean = false) {
         e.key in m.expected && job != null -> "Removing ads ${job.progress.toInt()}%, then downloads"
         e.key in m.expected && e.state !is EpisodeState.Ready -> "Waiting for the server, then downloads"
         download != null -> if (download > 0f) "Downloading ${(download * 100).toInt()}%" else "Waiting to download"
-        job != null -> "${app.subcast.stage(job.stage)} ${job.progress.toInt()}%"
+        job != null -> "${job.stage} ${job.progress.toInt()}%"
         e.state is EpisodeState.Queued -> "In the server's queue"
         e.state is EpisodeState.Processing -> "Removing ads"
         e.state is EpisodeState.Failed -> "Processing failed"

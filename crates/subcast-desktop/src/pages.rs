@@ -902,7 +902,12 @@ pub fn settings(app: &App) -> El<'_> {
                 .spacing(8)
             )]
         ),
-        t(concat!("SubCast ", env!("CARGO_PKG_VERSION")), 13, TEXT3),
+        row![
+            t(concat!("SubCast ", env!("CARGO_PKG_VERSION")), 13, TEXT3),
+            btn("Licences", Kind::Secondary, Some(go(Page::Licences))),
+        ]
+        .spacing(16)
+        .align_y(Center),
     ];
     page(head, groups.spacing(16).max_width(940))
 }

@@ -1253,3 +1253,43 @@ async fn an_answer_that_breaks_off_is_not_called_unreadable() {
         .unwrap_err();
     assert!(matches!(e, Error::Network(_)), "{e}");
 }
+
+#[tokio::test]
+async fn deleting_tells_what_was_gone_already_from_what_is_busy() {
+    let server = MockServer::start().await;
+    mount(
+        &server,
+        "POST",
+        "/api/v1/feeds/a/episodes/bulk",
+        ResponseTemplate::new(200).set_body_json(json!({ "queued": 1, "skipped": 2 })),
+    )
+    .await;
+    let episode = |id: &str, status: &str| json!({ "episodeId": id, "title": id, "status": status, "jobState": "idle" });
+    mount(
+        &server,
+        "GET",
+        "/api/v1/feeds/a/episodes",
+        ResponseTemplate::new(200).set_body_json(json!({
+            "episodes": [
+                episode("1", "discovered"),
+                episode("2", "discovered"),
+                episode("3", "processing"),
+                episode("4", "completed"),
+            ],
+            "total": 4,
+        })),
+    )
+    .await;
+    let store = Store::in_memory().unwrap();
+    let targets = ["1", "2", "3"].map(|id| target("a", id, None));
+    let report = delete(&client(&server), &store, &targets, false, true).await;
+    assert_eq!(
+        (
+            report.server_deleted,
+            report.already_gone,
+            report.server_skipped
+        ),
+        (1, 1, 1)
+    );
+    assert_eq!(report.deleted, [key("a", "1"), key("a", "2")]);
+}

@@ -57,6 +57,8 @@ pub enum Mark {
     Starred,
     /// Done with, so New releases leaves it out.
     Archived,
+    /// Its audio was deleted from the server, here or on another device.
+    Gone,
 }
 
 impl Mark {
@@ -64,6 +66,7 @@ impl Mark {
         match self {
             Self::Starred => "starred",
             Self::Archived => "archived",
+            Self::Gone => "gone",
         }
     }
 }
@@ -443,6 +446,14 @@ impl Store {
         )
     }
 
+    /// Files away what was deleted, for New releases and for the other devices.
+    pub fn set_deleted(&self, server: &str, key: &EpisodeKey, from_server: bool) -> Result<()> {
+        if from_server {
+            self.set_mark(server, key, Mark::Gone, true)?;
+        }
+        self.set_mark(server, key, Mark::Archived, true)
+    }
+
     pub fn set_mark(&self, server: &str, key: &EpisodeKey, mark: Mark, on: bool) -> Result<()> {
         let sql = if on {
             "INSERT OR IGNORE INTO marks (server, slug, episode_id, mark) VALUES (?1, ?2, ?3, ?4)"
@@ -452,6 +463,11 @@ impl Store {
         let conn = self.conn();
         let n = conn.execute(sql, params![server, key.slug, key.episode_id, mark.name()])?;
         if mark == Mark::Archived && !on && n > 0 {
+            conn.execute(
+                "DELETE FROM marks WHERE server = ?1 AND slug = ?2 AND episode_id = ?3
+                 AND mark = 'gone'",
+                [server, &key.slug, &key.episode_id],
+            )?;
             // Keeps `archive_played` from putting it back.
             conn.execute(
                 "INSERT OR IGNORE INTO marks (server, slug, episode_id, mark)

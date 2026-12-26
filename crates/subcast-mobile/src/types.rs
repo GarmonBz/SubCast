@@ -218,7 +218,91 @@ pub struct Details {
     pub passages: Vec<Passage>,
     pub processed_at: Option<String>,
     pub file_size: Option<u64>,
+    /// How the server checks a podcast, or how it went over an episode.
+    pub server: Vec<Fact>,
+    /// The times the server went over an episode, the last one first.
+    pub runs: Vec<Run>,
+    /// What the server took for ads.
+    pub found: Vec<FoundAd>,
+    /// Whether the words before the cuts can be asked for.
+    pub has_original_words: bool,
+    /// How many ads began in each part of an episode.
+    pub ad_places: Vec<u32>,
     pub other: Vec<Link>,
+}
+
+/// One time that the server went over an episode.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Run {
+    pub number: u32,
+    pub title: String,
+    pub failed: bool,
+    pub facts: Vec<Fact>,
+    pub has_log: bool,
+}
+
+impl From<core::Run> for Run {
+    fn from(r: core::Run) -> Self {
+        Self {
+            number: r.number,
+            title: r.title,
+            failed: r.failed,
+            facts: r.facts.into_iter().map(Into::into).collect(),
+            has_log: r.has_log,
+        }
+    }
+}
+
+/// Something in the original that the server took for an ad. Times are in seconds.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FoundAd {
+    pub start: f64,
+    pub end: f64,
+    /// What became of it.
+    pub fate: String,
+    pub cut: bool,
+    pub text: String,
+}
+
+impl From<core::FoundAd> for FoundAd {
+    fn from(f: core::FoundAd) -> Self {
+        Self {
+            start: f.start,
+            end: f.end,
+            fate: f.fate,
+            cut: f.cut,
+            text: f.text,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct RunLog {
+    pub lines: Vec<LogLine>,
+    /// The server left out a part because it got too long.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct LogLine {
+    pub time: String,
+    pub text: String,
+    /// A warning or an error.
+    pub problem: bool,
+}
+
+impl From<core::RunLog> for RunLog {
+    fn from(log: core::RunLog) -> Self {
+        let lines = log.lines.into_iter().map(|l| LogLine {
+            problem: l.is_problem(),
+            time: l.time,
+            text: l.text,
+        });
+        Self {
+            lines: lines.collect(),
+            truncated: log.truncated,
+        }
+    }
 }
 
 impl From<core::Details> for Details {
@@ -263,6 +347,11 @@ impl From<core::Details> for Details {
             transcript: d.transcript,
             processed_at: d.processed_at,
             file_size: d.file_size,
+            server: d.server.into_iter().map(Into::into).collect(),
+            runs: d.runs.into_iter().map(Into::into).collect(),
+            found: d.found.into_iter().map(Into::into).collect(),
+            has_original_words: d.has_original_words,
+            ad_places: d.ad_places,
             other: d.other.into_iter().map(|(k, v)| link(k, v)).collect(),
         }
     }
@@ -359,8 +448,14 @@ pub struct ServerJob {
     pub key: EpisodeKey,
     pub title: String,
     pub podcast: String,
-    /// For example `pass1:transcribing`. Empty while it waits.
+    /// What is done right now, briefly and in full.
     pub stage: String,
+    pub stage_text: String,
+    pub stage_progress: Option<String>,
+    /// When it was started or queued.
+    pub times: Option<String>,
+    /// Why it does not start yet.
+    pub held: Option<String>,
     /// 0 to 100.
     pub progress: f32,
     /// Higher ones are taken first. Null if it cannot be changed.
@@ -371,9 +466,13 @@ impl From<core::Job> for ServerJob {
     fn from(j: core::Job) -> Self {
         Self {
             key: j.key().into(),
+            stage: j.stage_name(),
+            stage_text: j.stage_text(),
+            stage_progress: j.stage_progress(),
+            times: j.times(),
+            held: j.held,
             title: j.title,
             podcast: j.podcast_name,
-            stage: j.stage,
             progress: j.progress,
             priority: j.priority,
         }
@@ -384,6 +483,26 @@ impl From<core::Job> for ServerJob {
 pub struct ServerStatus {
     pub running: Vec<ServerJob>,
     pub waiting: Vec<ServerJob>,
+    pub facts: Vec<Fact>,
+}
+
+/// One line that the server tells, such as about its queue or an episode.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Fact {
+    pub name: String,
+    pub text: String,
+    /// Something is wrong or waits because of it.
+    pub warns: bool,
+}
+
+impl From<core::Fact> for Fact {
+    fn from(f: core::Fact) -> Self {
+        Self {
+            name: f.name,
+            text: f.text,
+            warns: f.warns,
+        }
+    }
 }
 
 /// How to go over an episode again, from the quickest to the most thorough.
@@ -798,6 +917,7 @@ pub struct DeleteReport {
     pub server_deleted: u64,
     pub server_freed_mb: f64,
     pub server_skipped: u64,
+    pub already_gone: u64,
     pub errors: Vec<String>,
 }
 
@@ -809,6 +929,7 @@ impl From<core::DeleteReport> for DeleteReport {
             server_deleted: r.server_deleted as u64,
             server_freed_mb: r.server_freed_mb,
             server_skipped: r.server_skipped as u64,
+            already_gone: r.already_gone as u64,
             errors: r.errors,
         }
     }

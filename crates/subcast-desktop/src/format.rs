@@ -131,8 +131,12 @@ pub fn delete_report(r: &DeleteReport) -> (String, bool) {
     if r.server_skipped > 0 {
         let n = count(r.server_skipped, "episode");
         parts.push(format!(
-            "The server left {n} alone: nothing processed to delete, or busy right now."
+            "The server left {n} alone: it is busy with them, or could not say why."
         ));
+    }
+    if r.already_gone > 0 {
+        let n = count(r.already_gone, "episode");
+        parts.push(format!("The server had no audio of {n} any more."));
     }
     parts.extend(r.errors.iter().cloned());
     if parts.is_empty() {

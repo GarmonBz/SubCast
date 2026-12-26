@@ -1,10 +1,13 @@
 //! Keeps progress and Up next the same on all devices. MinusPod does it if it can. Otherwise a SubCast
 //! sync service does, once the user has entered its address.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 use iced::Task;
-use minuspod_core::{Client, EpisodeKey, Error, Token};
+use minuspod_core::{Client, EpisodeKey, Error, Mark, Token};
 
 use crate::{
     app::{App, Event, Message, Page, Session},
@@ -16,7 +19,7 @@ use crate::{
 /// How soon a change goes out, and how often to look for changes from elsewhere. MinusPod allows
 /// 1000 requests an hour.
 const SOON: Duration = Duration::from_secs(4);
-const REGULAR: Duration = Duration::from_secs(60);
+const REGULAR: Duration = Duration::from_secs(15);
 /// How long closing the app may wait for the last position to go out.
 const LAST_CHANCE: Duration = Duration::from_secs(3);
 
@@ -211,7 +214,9 @@ impl App {
         let Some(changed) = changed else {
             return Task::none();
         };
+        let before = s.archived.clone();
         self.load_lists();
+        let elsewhere = self.deleted_elsewhere(&before);
         self.reload_playlists();
         self.auto_archive();
         self.follow_other_device(&changed);
@@ -232,7 +237,40 @@ impl App {
         };
         let listed = s.unfinished.iter().chain(&s.up_next);
         let covers = listed.map(|k| Cover::Episode(k.clone())).collect();
-        Task::batch([shown, self.fetch_covers(covers)])
+        Task::batch([shown, elsewhere, self.fetch_covers(covers)])
+    }
+
+    /// Shows what other devices deleted from the server, and the podcasts they added or removed.
+    fn deleted_elsewhere(&mut self, before: &HashSet<EpisodeKey>) -> Task<Message> {
+        let (Some(s), Some(db)) = (&mut self.session, &self.store) else {
+            return Task::none();
+        };
+        let server = s.client.address().to_owned();
+        let mut gone = db.marked(&server, Mark::Gone).unwrap_or_default();
+        gone.retain(|k| s.archived.contains(k) && !before.contains(k));
+        let version = db.podcasts_version(&server).unwrap_or_default();
+        let podcasts = version != s.podcasts_version;
+        s.podcasts_version = version;
+        s.lost_audio(&gone);
+        self.show_released();
+        if podcasts {
+            return self.call(|c| async move { Event::Feeds(c.feeds().await) });
+        }
+        Task::none()
+    }
+
+    /// Has the other devices look at the podcasts again.
+    pub(crate) fn podcasts_changed(&mut self) {
+        let (Some(s), Some(db)) = (&mut self.session, &self.store) else {
+            return;
+        };
+        let server = s.client.address();
+        let done = db.podcasts_changed(server);
+        s.podcasts_version = db.podcasts_version(server).unwrap_or_default();
+        if let Err(e) = done {
+            self.problem(e);
+        }
+        self.sync_soon();
     }
 
     /// Moves the paused episode in the player bar to where another device got to.

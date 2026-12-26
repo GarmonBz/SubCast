@@ -322,6 +322,42 @@ async fn stars_and_bookmarks_are_the_same_everywhere() {
 }
 
 #[tokio::test]
+async fn deleted_and_archived_episodes_are_the_same_everywhere() {
+    let (address, _dir) = service().await;
+    let (pc, phone) = (Device::new(&address), Device::new(&address));
+    let marked = |d: &Device, mark| {
+        let mut all = d.store.marked(POD, mark).unwrap();
+        all.sort();
+        all.into_iter().map(|k| k.episode_id).collect::<Vec<_>>()
+    };
+    phone.store.set_deleted(POD, &key("1"), true).unwrap();
+    phone.store.set_deleted(POD, &key("2"), false).unwrap();
+    pc.store.set_deleted(POD, &key("3"), true).unwrap();
+    round(&[&pc, &phone]).await;
+    for d in [&pc, &phone] {
+        assert_eq!(marked(d, Mark::Archived), ["1", "2", "3"]);
+        assert_eq!(marked(d, Mark::Gone), ["1", "3"]);
+        assert!(!d.store.has_unsynced(POD).unwrap());
+    }
+    // One that was archived only is deleted from the server later, on the other device.
+    pc.store.set_deleted(POD, &key("2"), true).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    // And one is taken out of the archive.
+    let back = |d: &Device, id| d.store.set_mark(POD, &key(id), Mark::Archived, false);
+    back(&phone, "3").unwrap();
+    round(&[&pc, &phone]).await;
+    for d in [&pc, &phone] {
+        assert_eq!(marked(d, Mark::Archived), ["1", "2"]);
+        assert_eq!(marked(d, Mark::Gone), ["1", "2"]);
+    }
+    let version = |d: &Device| d.store.podcasts_version(POD).unwrap();
+    assert_eq!(version(&pc), None);
+    phone.store.podcasts_changed(POD).unwrap();
+    round(&[&pc, &phone]).await;
+    assert!(version(&pc).is_some() && version(&pc) == version(&phone));
+}
+
+#[tokio::test]
 async fn playlists_come_together_without_doubles() {
     let (address, _dir) = service().await;
     let (pc, phone) = (Device::new(&address), Device::new(&address));

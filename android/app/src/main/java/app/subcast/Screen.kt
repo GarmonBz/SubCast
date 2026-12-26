@@ -51,4 +51,7 @@ sealed class Screen(val isTab: Boolean = false) {
     data class Missed(val episode: Listed, val position: Double) : Screen()
     data object Sync : Screen()
     data object Player : Screen()
+    /** The libraries in the app. */
+    data object Licences : Screen()
+    data class Licence(val of: Library) : Screen()
 }

@@ -139,6 +139,10 @@ impl Client {
             stage: Option<String>,
             #[serde(default)]
             priority: Option<i64>,
+            #[serde(default)]
+            queued_at: Option<String>,
+            #[serde(default)]
+            admission: serde_json::Value,
         }
         let req = self.request(Method::GET, &["episodes", "processing"]);
         let rows: Vec<Row> = ask(req.query(&[("limit", LINE)])).await?;
@@ -151,9 +155,10 @@ impl Client {
                 episode_id: r.episode_id,
                 title: r.title.unwrap_or_default(),
                 podcast_name: r.podcast.unwrap_or_default(),
-                stage: String::new(),
-                progress: 0.0,
                 priority: r.priority,
+                queued_at: r.queued_at.as_deref().and_then(crate::when::seconds),
+                held: crate::progress::held(&r.admission),
+                ..Default::default()
             })
             .collect())
     }

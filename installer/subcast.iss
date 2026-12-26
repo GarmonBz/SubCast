@@ -3,7 +3,7 @@
   #define Exe "..\target\release\subcast.exe"
 #endif
 #ifndef Version
-  #error Pass the version, as in /DVersion=0.1.2
+  #error Pass the version, as in /DVersion=0.1.3
 #endif
 
 [Setup]
@@ -48,5 +48,13 @@ Name: "{autodesktop}\SubCast"; Filename: "{app}\SubCast.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\SubCast.exe"; Description: "{cm:LaunchProgram,SubCast}"; Flags: nowait postinstall skipifsilent
+; SubCast updates itself with /SILENT /relaunch=yes.
+Filename: "{app}\SubCast.exe"; Flags: nowait; Check: IsUpdate
 
 ; Settings, downloads and the listening history are not the installer's, so removing SubCast leaves them.
+
+[Code]
+function IsUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:relaunch|no}') = 'yes');
+end;

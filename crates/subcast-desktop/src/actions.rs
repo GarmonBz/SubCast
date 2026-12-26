@@ -4,11 +4,13 @@
 use std::{collections::HashSet, time::Duration};
 
 use iced::{Size, Task, keyboard::Key, keyboard::key::Named, window};
-use minuspod_core::{DeleteReport, DeleteTarget, EpisodeKey, Error, Mark, delete};
+use minuspod_core::{DeleteReport, DeleteTarget, EpisodeKey, EpisodeStatus, Error, Mark, delete};
 
 use crate::{
-    app::{App, Event, Message, Notice, Page, Popup},
-    config, format,
+    app::{App, Event, Message, Notice, Page, Popup, Session},
+    config,
+    discover::Look,
+    format,
     lists::Place,
     playback::Control,
 };
@@ -67,6 +69,10 @@ impl App {
             let n = format::count(keys.len(), "episode");
             self.notice = Some(Notice::done(format!("Deleting {n} from the server.")));
         }
+        self.show_released();
+        let Some(s) = &self.session else {
+            return Task::none();
+        };
         // What is playing loses its sound only if it comes from there.
         let source = |local| if local { From::ThisPc } else { From::Server };
         let now = s.now.as_ref();
@@ -94,6 +100,12 @@ impl App {
         // New releases leaves them out from now on.
         for key in &report.deleted {
             self.set_mark(key, Mark::Archived, true);
+            if from == From::Server
+                && let (Some(s), Some(db)) = (&self.session, &self.store)
+                && let Err(e) = db.set_mark(s.client.address(), key, Mark::Gone, true)
+            {
+                self.problem(e);
+            }
         }
         self.reload_downloads();
         let Some(s) = &mut self.session else {
@@ -101,12 +113,21 @@ impl App {
         };
         s.deleting.retain(|k| !keys.contains(k));
         if from == From::Server {
+            s.lost_audio(&report.deleted);
             // What is on neither side cannot be played any more.
             let kept: HashSet<_> = s.downloads.iter().map(|d| d.key.clone()).collect();
             let gone = |k: &EpisodeKey| report.deleted.contains(k) && !kept.contains(k);
             self.change_up_next(|list| list.retain(|k| !gone(k)));
         }
         self.show_released();
+        // The list of all new releases is a lot of work for the server, and known already.
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.page == Page::NewReleases)
+        {
+            return Task::none();
+        }
         self.refresh_episodes()
     }
 
@@ -181,6 +202,7 @@ impl App {
             Mark::Archived => {
                 s.archived.remove(key);
             }
+            Mark::Gone => {}
         }
         if let Err(e) = done {
             self.problem(e);
@@ -198,7 +220,9 @@ impl App {
         let saved: HashSet<_> = s.downloads.iter().map(|d| &d.key).collect();
         let shown = s.released.iter().filter(|e| {
             let key = e.key("");
-            !s.archived.contains(&key) && (!e.audio_removed || saved.contains(&key))
+            // They leave at once, and come back if the server refuses.
+            let leaving = s.deleting.contains(&key) && !saved.contains(&key);
+            !leaving && !s.archived.contains(&key) && (!e.audio_removed || saved.contains(&key))
         });
         s.episodes = shown.cloned().collect();
         s.episode_total = s.episodes.len() as u64;
@@ -272,6 +296,9 @@ impl App {
         slugs: &[String],
         result: Result<(), Error>,
     ) -> Task<Message> {
+        if !slugs.is_empty() {
+            self.podcasts_changed();
+        }
         let Some(s) = &mut self.session else {
             return Task::none();
         };
@@ -412,6 +439,40 @@ impl App {
         }
     }
 
+    /// Closes what is open on top, or else goes to the page from before.
+    pub(crate) fn go_back(&mut self) -> Task<Message> {
+        let Some(s) = &mut self.session else {
+            return Task::none();
+        };
+        if s.popup.take().is_some() {
+            return Task::none();
+        }
+        if s.page == Page::Discover && (s.look != Look::Home || s.results.is_some()) {
+            return self.event(Event::Open(Page::Discover));
+        }
+        while let Some(page) = s.trail.pop() {
+            let there = match &page {
+                Page::Podcast(slug) => !s.feeds_known || s.feeds.iter().any(|f| f.slug == *slug),
+                Page::Playing | Page::Narration => s.now.is_some(),
+                Page::Preview => s.peeking.is_some(),
+                Page::Search => !s.search.text.is_empty(),
+                _ => true,
+            };
+            if !there || page == s.page {
+                continue;
+            }
+            let trail = std::mem::take(&mut s.trail);
+            // The arrow of an episode leads the same way.
+            let before = trail.last().cloned().unwrap_or(Page::Podcasts);
+            let open = self.event(Event::Open(page));
+            if let Some(s) = &mut self.session {
+                (s.trail, s.back) = (trail, before);
+            }
+            return open;
+        }
+        Task::none()
+    }
+
     pub(crate) fn key(&mut self, key: &Key) -> Task<Message> {
         match key {
             Key::Named(Named::Escape) => {
@@ -464,6 +525,37 @@ fn fit(window: Size, screen: Size) -> Option<(Size, iced::Point)> {
     let size = Size::new(window.width.min(room.width), window.height.min(room.height));
     let at = iced::Point::new((screen.width - size.width) / 2.0, 16.0);
     (size != window).then_some((size, at))
+}
+
+impl Session {
+    /// Changes the lists as the server would after it has deleted the audio.
+    pub(crate) fn lost_audio(&mut self, keys: &[EpisodeKey]) {
+        let slug = self.list_slug().to_owned();
+        for e in self.released.iter_mut().chain(&mut self.episodes) {
+            if keys.contains(&e.key(&slug)) {
+                e.status = EpisodeStatus::Discovered;
+                e.audio_removed = true;
+            }
+        }
+    }
+
+    /// Remembers the page that is about to close, for the back button of the mouse.
+    pub(crate) fn leave_trail(&mut self, to: &Page) {
+        let tabs = matches!((&self.page, to), (Page::Server(a, _), Page::Server(b, _)) if a == b);
+        // An ad is marked at one place of one episode, which is forgotten afterwards.
+        if self.page == *to || tabs || self.page == Page::Missed {
+            return;
+        }
+        // An arrow on the page that leads back does the same as the mouse.
+        if self.trail.last() == Some(to) {
+            self.trail.pop();
+            return;
+        }
+        self.trail.push(self.page.clone());
+        if self.trail.len() > 50 {
+            self.trail.remove(0);
+        }
+    }
 }
 
 #[cfg(test)]

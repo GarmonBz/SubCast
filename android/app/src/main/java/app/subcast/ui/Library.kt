@@ -267,7 +267,7 @@ fun PlaylistRow(p: Playlist, count: Int, first: Boolean, last: Boolean) {
 fun PlaylistScreen(id: Long) {
     val m = model
     val p = m.playlists.find { it.playlist.id == id }?.playlist
-    val all = load(id, m.lists, m.playlists, m.changes) { m.read { it.playlistEpisodes(id) } }
+    val all = load(id, m.lists, m.playlists, m.changes, m.removals) { m.read { it.playlistEpisodes(id) } }
     LaunchedEffect(Unit) { m.refreshIndex() }
     val shown = all.value.orEmpty().filter { it.key.slug !in m.leaving }
     val picks = rememberPicks<EpisodeKey, Pick>()

@@ -17,8 +17,8 @@ android {
         applicationId = "app.subcast"
         minSdk = oldestAndroid
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.1.3"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     buildTypes {
@@ -31,6 +31,7 @@ android {
         }
     }
     buildFeatures { compose = true }
+    sourceSets["main"].assets.srcDir("../../assets/licences/android")
     packaging { resources.excludes += "META-INF/{AL2.0,LGPL2.1}" }
 }
 
@@ -59,6 +60,8 @@ abstract class RustLibrary @Inject constructor(private val exec: ExecOperations)
     @get:Internal abstract val target: DirectoryProperty
     @get:Internal abstract val tools: DirectoryProperty
     @get:Input abstract val api: Property<Int>
+    /** Where a test build looks for updates. An input, so that no other build reuses that library. */
+    @get:Input abstract val testUpdates: Property<String>
     @get:OutputDirectory abstract val output: DirectoryProperty
 
     @TaskAction
@@ -70,6 +73,8 @@ abstract class RustLibrary @Inject constructor(private val exec: ExecOperations)
         exec.exec {
             workingDir(workspace)
             environment("CARGO_TARGET_DIR", target.get().asFile.path)
+            environment.remove("SUBCAST_TEST_UPDATES")
+            testUpdates.get().ifEmpty { null }?.let { environment("SUBCAST_TEST_UPDATES", it) }
             // Otherwise the library names the home folder of whoever builds it. A flag cannot hold a space.
             val home = System.getProperty("user.home")
             val hide = if (' ' in home) "" else " --remap-path-prefix=$home=~"
@@ -130,6 +135,7 @@ val rustLibrary = tasks.register<RustLibrary>("rustLibrary") {
     target = targetDir
     tools = androidComponents.sdkComponents.sdkDirectory.map { it.dir("ndk/$ndk/toolchains/llvm/prebuilt") }
     api = oldestAndroid
+    testUpdates = providers.environmentVariable("SUBCAST_TEST_UPDATES").orElse("")
 }
 val rustBindings = tasks.register<RustBindings>("rustBindings") {
     sources.from(rust)
