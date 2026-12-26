@@ -174,8 +174,9 @@ Android app's adaptive and themed icons come from.
 
 ## Licence
 
-SubCast may be used, changed, forked and shared for any noncommercial purpose, under the
-[PolyForm Noncommercial License 1.0.0](LICENSE.md). Commercial use is not allowed. Whoever passes on SubCast
-or a changed version has to include the licence and the line in [NOTICE](NOTICE).
+SubCast may be used, changed, forked and shared freely, also at work or in a company. The one thing that is
+not allowed is selling it: nobody may charge for SubCast, for a changed version, or for a service that is
+mostly SubCast. The terms are the MIT License with the Commons Clause, in [LICENSE.md](LICENSE.md), which
+has to stay with every copy.
 
 The libraries SubCast uses keep their own licences.

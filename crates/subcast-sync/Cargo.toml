@@ -2,7 +2,7 @@
 name = "subcast-sync"
 description = "Keeps listening progress and Up next the same on every SubCast device"
 version.workspace = true
-license.workspace = true
+license-file.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 

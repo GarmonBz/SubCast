@@ -2,7 +2,7 @@
 name = "minuspod-core"
 description = "MinusPod API client, local download store and delete logic. No UI code, so Android can reuse it."
 version.workspace = true
-license.workspace = true
+license-file.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
