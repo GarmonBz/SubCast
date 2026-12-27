@@ -232,7 +232,7 @@ fun EpisodeScreen(e: Listed) {
                             episode != null -> Do(Icons.Download, "Download", colors.ok) { m.fetch(now, ready, busy) }
                             else -> Do(Icons.Download, "Download", colors.text3)
                         }
-                        Do(Icons.Next, "Play next", colors.place.upNext) { m.queue(now, true) }
+                        Do(Icons.Playlist, "Playlist", colors.place.playlists, "Add to playlist") { choosing = true }
                         Spacer(Modifier.width(92.dp))
                         if (heard?.finished == true) Do(Icons.Progress, "Not played", colors.accentText) { m.setPlayed(now, false) }
                         else Do(Icons.Check, "Played", colors.accentText, "Mark as played") { m.setPlayed(now, true) }
@@ -241,7 +241,7 @@ fun EpisodeScreen(e: Listed) {
                     }
                     Row(Modifier.fillMaxWidth().padding(4.dp, 8.dp)) {
                         Do(Icons.Last, "Play last", colors.place.upNext) { m.queue(now, false) }
-                        Do(Icons.Playlist, "Playlist", colors.place.playlists, "Add to playlist") { choosing = true }
+                        Do(Icons.Next, "Play next", colors.place.upNext) { m.queue(now, true) }
                         if (ready && !busy) Do(Icons.Sync, "Redo cuts", colors.cut) { redoing = true }
                         if (file != null) Do(Icons.Trash, "Off phone", colors.dangerText, "Delete from phone") { m.delete(listOf(e.key), fromServer = false) }
                         if (ready) Do(Icons.TrashServer, if (file != null) "Off server" else "Delete", colors.dangerText, "Delete from server") { m.delete(listOf(e.key), fromServer = true) }
