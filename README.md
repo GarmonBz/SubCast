@@ -2,6 +2,16 @@
 
 A Windows and Android podcast client for a [MinusPod](https://github.com/ttlequals0/MinusPod) server.
 
+### Windows
+
+<img src="docs/screenshots/windows-podcast.webp" width="840" alt="SubCast on Windows: the episodes of a podcast, with the player below">
+
+### Android
+
+<img src="docs/screenshots/android-podcast.png" width="300" alt="SubCast on Android: a podcast and its episodes"> <img src="docs/screenshots/android-player.webp" width="300" alt="SubCast on Android: the player with chapters">
+
+### Parts of this project
+
 - `crates/minuspod-core`: API client, download store and delete logic. No UI code.
 - `crates/subcast-desktop`: the iced app.
 - `crates/subcast-mobile`: `minuspod-core` for Kotlin, through UniFFI.
