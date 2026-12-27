@@ -8,7 +8,7 @@ A Windows and Android podcast client for a [MinusPod](https://github.com/ttlequa
 
 ### Android
 
-<img src="docs/screenshots/android-podcast.png" width="300" alt="SubCast on Android: a podcast and its episodes"> <img src="docs/screenshots/android-player.webp" width="300" alt="SubCast on Android: the player with chapters">
+<img src="docs/screenshots/android-podcast.png" width="270" alt="SubCast on Android: a podcast and its episodes"> <img src="docs/screenshots/android-player.webp" width="270" alt="SubCast on Android: the player with chapters">
 
 ### Parts of this project
 
