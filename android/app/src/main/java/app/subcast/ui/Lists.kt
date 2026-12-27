@@ -517,7 +517,7 @@ fun PlaylistsScreen() = Column(Modifier.verticalScroll(rememberScrollState())) {
     Way(Icons.New, c.new, "New releases") { m.open(Screen.NewReleases) }
     Way(Icons.Progress, c.progress, "In progress", count = m.lists.inProgress.size) { m.open(Screen.InProgress) }
     Way(Icons.StarFull, colors.star, "Starred", count = m.lists.starred.size) { m.open(Screen.Starred) }
-    Way(Icons.Bookmark, colors.star, "Bookmarks", count = m.lists.bookmarks.size) { m.open(Screen.Bookmarks) }
+    Way(Icons.Bookmark, colors.bookmark, "Bookmarks", count = m.lists.bookmarks.size) { m.open(Screen.Bookmarks) }
     Way(Icons.Phone, colors.ok, "On this phone", count = m.lists.downloads.count { !it.key.isFile }) { m.open(Screen.Downloads) }
     Heading("Your playlists", Modifier.padding(16.dp, 20.dp, 16.dp, 8.dp))
     m.playlists.forEachIndexed { i, p -> PlaylistRow(p.playlist, p.episodes.toInt(), i == 0, i == m.playlists.lastIndex) }

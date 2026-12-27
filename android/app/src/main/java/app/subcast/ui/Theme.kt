@@ -19,7 +19,7 @@ class Palette(
     val bg: Color, val surface: Color, val raised: Color, val line: Color,
     val text: Color, val text2: Color, val text3: Color,
     val accent: Color, val onAccent: Color, val accentText: Color,
-    val cut: Color, val ok: Color, val danger: Color, val dangerText: Color, val star: Color, val place: Places,
+    val cut: Color, val ok: Color, val danger: Color, val dangerText: Color, val star: Color, val bookmark: Color, val place: Places,
 )
 
 /** An accent as a fill, what is written on it, and as text on a light page. */
@@ -41,7 +41,7 @@ private fun dark(a: Accent) = Palette(
     text = Color(0xFFF3F4F6), text2 = Color(0xFFB4BBC6), text3 = Color(0xFF8D96A4),
     accent = a.paint.fill, onAccent = a.paint.on, accentText = a.paint.fill,
     // Cuts are violet, which nobody could tell from a purple accent.
-    cut = if (a == Accent.Purple) Accent.Blue.paint.fill else Color(0xFFBBA8FF), ok = Color(0xFF7CCB8B), danger = Color(0xFFD8433B), dangerText = Color(0xFFFF8F87), star = Color(0xFFF48FC6),
+    cut = if (a == Accent.Purple) Accent.Blue.paint.fill else Color(0xFFBBA8FF), ok = Color(0xFF7CCB8B), danger = Color(0xFFD8433B), dangerText = Color(0xFFFF8F87), star = Color(0xFFFFD54A), bookmark = Color(0xFFF48FC6),
     place = Places(discover = Color(0xFF3FD0C0), new = if (a == Accent.Purple) Accent.Blue.paint.fill else Color(0xFFBBA8FF), upNext = Color(0xFF5CCBF2), progress = Color(0xFFFFA36E), server = Color(0xFF8FA2FF), sync = Color(0xFF5FD9A6),
         playlists = Color(0xFF7FD8E8), history = Color(0xFFE0B0FF), stats = Color(0xFFFFC28A), files = Color(0xFFA8D67A)),
 )
@@ -49,7 +49,7 @@ private fun light(a: Accent) = Palette(
     bg = Color(0xFFF4F5F8), surface = Color.White, raised = Color(0xFFE6E9EF), line = Color(0xFFBCC3CE),
     text = Color(0xFF15181D), text2 = Color(0xFF454D59), text3 = Color(0xFF626B78),
     accent = a.paint.fill, onAccent = a.paint.on, accentText = a.paint.onLight,
-    cut = if (a == Accent.Purple) Accent.Blue.paint.onLight else Color(0xFF6440C0), ok = Color(0xFF256B36), danger = Color(0xFFC2352E), dangerText = Color(0xFFB3261E), star = Color(0xFFB0286E),
+    cut = if (a == Accent.Purple) Accent.Blue.paint.onLight else Color(0xFF6440C0), ok = Color(0xFF256B36), danger = Color(0xFFC2352E), dangerText = Color(0xFFB3261E), star = Color(0xFF8A6500), bookmark = Color(0xFFB0286E),
     place = Places(discover = Color(0xFF006B60), new = if (a == Accent.Purple) Accent.Blue.paint.onLight else Color(0xFF6440C0), upNext = Color(0xFF00658A), progress = Color(0xFF9A4500), server = Color(0xFF3F52C4), sync = Color(0xFF006C48),
         playlists = Color(0xFF0B6270), history = Color(0xFF7A2FA6), stats = Color(0xFF8F4E00), files = Color(0xFF3E6612)),
 )

@@ -203,7 +203,7 @@ fun Tool(icon: ImageVector, name: String, tint: Color = colors.text2, onClick: (
 fun StarTool(e: Listed) {
     val m = model
     val on = m.lists.starred.any { it.key == e.key }
-    Tool(if (on) Icons.StarFull else Icons.Star, if (on) "Remove the star from ${e.title}" else "Star ${e.title}", if (on) colors.star else colors.text3) { m.star(listOf(e), !on) }
+    Tool(if (on) Icons.StarFull else Icons.Star, if (on) "Remove the star from ${e.title}" else "Star ${e.title}", colors.star) { m.star(listOf(e), !on) }
 }
 
 /** Everything that can be done with an episode. */
