@@ -282,7 +282,7 @@ pub fn playing<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
     let star = if starred {
         icon!("star-full", 20, STAR)
     } else {
-        icon!("star", 20, TEXT2)
+        icon!("star", 20, STAR)
     };
     let actions = row![
         btn(
@@ -800,7 +800,7 @@ fn episode_menu<'a>(
         )
     } else {
         item(
-            icon!("star", 18, TEXT2),
+            icon!("star", 18, STAR),
             "Star episode",
             mark(Mark::Starred, true),
         )

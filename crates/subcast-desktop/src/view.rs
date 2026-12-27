@@ -1338,7 +1338,7 @@ pub fn star_btn<'a>(s: &Session, key: &EpisodeKey) -> El<'a> {
     if on {
         icon_btn(icon!("star-full", 18, STAR), "Remove star", set)
     } else {
-        icon_btn(icon!("star", 18, TEXT3), "Star", set)
+        icon_btn(icon!("star", 18, STAR), "Star", set)
     }
 }
 

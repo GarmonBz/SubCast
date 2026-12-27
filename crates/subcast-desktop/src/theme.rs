@@ -62,7 +62,7 @@ const DARK_TO_LIGHT: [(Color, Color); 14] = [
     (TEXT2, Color::from_rgb8(0x45, 0x4D, 0x59)),
     (TEXT3, Color::from_rgb8(0x5B, 0x64, 0x71)),
     (CUT, Color::from_rgb8(0x64, 0x40, 0xC0)),
-    (STAR, Color::from_rgb8(0xB0, 0x28, 0x6E)),
+    (STAR, Color::from_rgb8(0x8A, 0x65, 0x00)),
     (OK, Color::from_rgb8(0x25, 0x6B, 0x36)),
     (DANGER_TEXT, Color::from_rgb8(0xB3, 0x26, 0x1E)),
     (place::DISCOVER, Color::from_rgb8(0x00, 0x6B, 0x60)),
@@ -148,7 +148,7 @@ pub mod place {
     pub const NEW: Color = Color::from_rgb8(0xBB, 0xA8, 0xFF);
     pub const UP_NEXT: Color = Color::from_rgb8(0x5C, 0xCB, 0xF2);
     pub const IN_PROGRESS: Color = Color::from_rgb8(0xFF, 0xA3, 0x6E);
-    pub const SAVED: Color = Color::from_rgb8(0xF4, 0x8F, 0xC6);
+    pub const SAVED: Color = Color::from_rgb8(0xFF, 0xD5, 0x4A);
     pub const DOWNLOADS: Color = super::OK;
     pub const PLAYLISTS: Color = Color::from_rgb8(0x7F, 0xD8, 0xE8);
     pub const HISTORY: Color = Color::from_rgb8(0xE0, 0xB0, 0xFF);
