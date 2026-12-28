@@ -161,6 +161,16 @@ impl Store {
                 mark TEXT NOT NULL,
                 PRIMARY KEY (server, slug, episode_id, mark)
             ) STRICT;
+            -- The shape of an episode's sound.
+            CREATE TABLE IF NOT EXISTS waves (
+                server TEXT NOT NULL,
+                slug TEXT NOT NULL,
+                episode_id TEXT NOT NULL,
+                length REAL NOT NULL,
+                peaks BLOB NOT NULL,
+                bodies BLOB NOT NULL,
+                PRIMARY KEY (server, slug, episode_id)
+            ) STRICT;
             -- Downloads made before `known` existed.
             INSERT OR IGNORE INTO known (server, slug, episode_id, title, podcast)
                 SELECT server, slug, episode_id, title, podcast FROM downloads;",

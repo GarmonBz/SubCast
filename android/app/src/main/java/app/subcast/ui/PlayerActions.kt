@@ -101,12 +101,13 @@ private val Action.short: String get() = when (this) {
 private val Action.ink: Color @Composable get() = when (this) {
     Action.Star -> colors.star
     Action.Bookmark, Action.Podcast -> colors.place.progress
-    Action.Sleep -> colors.place.server
+    Action.Speed -> colors.place.podcasts
+    Action.Sleep -> colors.place.new
+    Action.Played -> colors.ok
     Action.Playlist -> colors.place.playlists
     Action.Download -> colors.ok
     Action.Missed -> colors.cut
     Action.Share, Action.Archive, Action.Episode -> colors.text2
-    else -> colors.accentText
 }
 
 @Composable

@@ -260,9 +260,10 @@ fun EpisodeScreen(e: Listed) {
         }
         item {
             Column(Modifier.padding(16.dp, 12.dp), Arrangement.spacedBy(12.dp)) {
-                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                    Text(day(episode?.published), color = colors.text3, fontSize = 14.sp)
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                    Text(day(episode?.published), Modifier.weight(1f), color = colors.text3, fontSize = 14.sp)
                     val left = heard?.takeIf { it.position > 0 && !it.finished }?.let { "${length(it.duration - it.position)} left" }
+                    if (left != null && heard.duration > 0) HeardBar(e.key, Cover.OfEpisode(e.key), (heard.position / heard.duration).toFloat())
                     Text(left ?: now.duration?.let(::length).orEmpty(), color = if (left != null) colors.accentText else colors.text3, fontSize = 14.sp)
                 }
                 if (file == null && !ready) when {

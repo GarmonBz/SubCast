@@ -2479,3 +2479,114 @@ async fn a_new_version_is_offered_on_the_main_screen() {
     assert!(app.notice.as_ref().is_some_and(|n| n.problem));
     assert!(ui(&app).find("Update").is_ok());
 }
+
+/// A cover of one colour with a dark circle on it.
+fn painted(color: [u8; 3]) -> image::Handle {
+    let pixels = (0..336 * 336).flat_map(|i| {
+        let (x, y) = ((i % 336) as f32 - 220.0, (i / 336) as f32 - 140.0);
+        let far = (x * x + y * y).sqrt();
+        let [r, g, b] = match far {
+            ..38.0 => [233, 220, 200],
+            38.0..95.0 => color.map(|c| c / 5),
+            _ => color,
+        };
+        [r, g, b, 255]
+    });
+    image::Handle::from_rgba(336, 336, pixels.collect::<Vec<u8>>())
+}
+
+/// Set SUBCAST_SHOTS to a folder to keep the pictures, and SUBCAST_SOUND to an MP3 file to see
+/// how that sounds.
+#[test]
+fn covers_and_sound_shape_the_dark_pages() {
+    covers_and_sound(false);
+}
+
+#[test]
+fn covers_and_sound_shape_the_light_pages() {
+    covers_and_sound(true);
+}
+
+fn covers_and_sound(light: bool) {
+    let (mut app, _dir) = playing_app();
+    let wave = match std::env::var_os("SUBCAST_SOUND") {
+        Some(path) => {
+            let own = EpisodeKey {
+                slug: FILES.into(),
+                episode_id: "1".into(),
+            };
+            let (client, store) = (
+                Client::new("minuspod.test", None).unwrap(),
+                app.store.clone(),
+            );
+            let run = tokio::runtime::Runtime::new().unwrap();
+            let file = Some(PathBuf::from(path));
+            let all = minuspod_core::wave(&client, store.as_ref().unwrap(), &own, file, None, true);
+            run.block_on(all).unwrap().expect("a sound")
+        }
+        None => Wave {
+            length: 2811.0,
+            peaks: (0..2400_u32).map(|i| (i * i % 251) as u8).collect(),
+            bodies: (0..2400_u32).map(|i| (i * i % 251 / 2) as u8).collect(),
+        },
+    };
+    let s = app.session.as_mut().unwrap();
+    for (e, length) in s.episodes.iter_mut().zip([2811.0, 3120.0, 2400.0]) {
+        e.published = Some("2026-12-24T03:00:00Z".into());
+        e.original_duration = Some(length);
+        e.new_duration = Some(length);
+    }
+    let half = |position| Listened {
+        position,
+        duration: 2811.0,
+        finished: false,
+    };
+    s.listened.insert(key("1"), half(984.0));
+    s.listened.insert(key("2"), half(2250.0));
+    s.unfinished = vec![key("1"), key("2")];
+    let now = s.now.as_mut().unwrap();
+    (now.position, now.duration) = (984.0, 2811.0);
+    let starts = [0.0, 253.0, 620.0, 871.0, 1321.0, 1690.0, 2080.0, 2470.0];
+    let chapter = |(i, start_time)| minuspod_core::Chapter {
+        title: format!("Part {}", i + 1),
+        start_time,
+        ..Default::default()
+    };
+    now.chapters = starts.into_iter().enumerate().map(chapter).collect();
+    let shot = |app: &App, name: &str| {
+        let picture = ui(app).snapshot(&theme::theme(app)).unwrap();
+        if let Some(dir) = std::env::var_os("SUBCAST_SHOTS") {
+            let same = picture.matches_image(PathBuf::from(dir).join(name));
+            assert!(same.unwrap(), "{name} changed");
+        }
+    };
+    let feed = || Cover::Feed("night-freight".into());
+    let podcast = Page::Podcast("night-freight".into());
+    app.session.as_mut().unwrap().page = podcast.clone();
+    if !light {
+        shot(&app, "sound-unknown");
+    }
+    for k in ["1", "2"] {
+        let _ = app.event(Event::Wave(key(k), Ok(Some(wave.clone()))));
+    }
+    let colors = [
+        ("orange", [214, 102, 0]),
+        ("teal", [15, 124, 112]),
+        ("yellow", [250, 220, 40]),
+        ("grey", [120, 120, 120]),
+    ];
+    theme::set_light(light);
+    let end = if light { "-light" } else { "" };
+    for (name, color) in colors {
+        let _ = app.event(Event::Artwork(feed(), Ok(Some(painted(color)))));
+        let paint = app.session.as_ref().unwrap().paint(&key("1"));
+        assert_eq!(paint == theme::paint(None), name == "grey");
+        app.session.as_mut().unwrap().page = podcast.clone();
+        shot(&app, &format!("cover-{name}{end}"));
+        app.session.as_mut().unwrap().page = Page::Playing;
+        shot(&app, &format!("cover-{name}-player{end}"));
+    }
+    app.session.as_mut().unwrap().page = Page::InProgress;
+    shot(&app, &format!("cover-in-progress{end}"));
+    theme::set_light(false);
+}

@@ -243,12 +243,25 @@ impl Client {
 
     /// How loud the original is over time, as numbers from 0 to 1 for equally long pieces.
     pub async fn loudness(&self, key: &EpisodeKey, start: f64, end: f64) -> Result<Vec<f32>> {
+        // No more than fit on a screen.
+        let piece = (((end - start) * 1000.0 / 160.0 / 10.0).ceil() * 10.0).clamp(10.0, 1000.0);
+        let peaks = self.peaks(key, start, end, piece).await?;
+        let top = peaks.iter().fold(0.01_f32, |a, b| a.max(b.abs()));
+        Ok(peaks.iter().map(|p| p.abs() / top).collect())
+    }
+
+    /// The loudest moments of pieces of the original that last `piece` milliseconds.
+    pub(crate) async fn peaks(
+        &self,
+        key: &EpisodeKey,
+        start: f64,
+        end: f64,
+        piece: f64,
+    ) -> Result<Vec<f32>> {
         #[derive(Deserialize)]
         struct Body {
             peaks: Vec<f32>,
         }
-        // No more than fit on a screen.
-        let piece = (((end - start) * 1000.0 / 160.0 / 10.0).ceil() * 10.0).clamp(10.0, 1000.0);
         let path = ["feeds", &key.slug, "episodes", &key.episode_id, "peaks"];
         let mut tries = 0;
         loop {
@@ -256,11 +269,7 @@ impl Client {
             let req = req.query(&[("start", start), ("end", end)]);
             match ask::<Body>(req.query(&[("resolution_ms", piece as u32)])).await {
                 Err(Error::Server { status: 503, .. }) if tries < TRIES => tries += 1,
-                other => {
-                    let peaks = other?.peaks;
-                    let top = peaks.iter().fold(0.01_f32, |a, b| a.max(b.abs()));
-                    return Ok(peaks.iter().map(|p| p.abs() / top).collect());
-                }
+                other => return Ok(other?.peaks),
             }
             tokio::time::sleep(BETWEEN).await;
         }

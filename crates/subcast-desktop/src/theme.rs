@@ -1,11 +1,14 @@
 //! Colours and widget styles from the FigCraft design (its Dark and Light variable modes).
 
 use iced::{
-    Background, Border, Color, Font, Theme,
+    Background, Border, Color, Font, Radians, Theme,
     font::Weight,
+    gradient::Linear,
     theme::Palette,
     widget::{button, container, progress_bar, slider, svg, text},
 };
+
+use minuspod_core::{Rgb, cover_paint};
 
 use crate::config::Accent;
 
@@ -24,15 +27,15 @@ pub fn accent(accent: Accent) -> (Color, Color) {
     let dark = match accent {
         Accent::Blue => (ACCENT, ON_ACCENT),
         Accent::Green => (
-            Color::from_rgb8(0x5F, 0xD3, 0x7E),
+            Color::from_rgb8(0x45, 0xB0, 0x68),
             Color::from_rgb8(0x04, 0x22, 0x0E),
         ),
         Accent::Red => (
-            Color::from_rgb8(0xFF, 0x7B, 0x7B),
+            Color::from_rgb8(0xF0, 0x68, 0x5F),
             Color::from_rgb8(0x33, 0x04, 0x07),
         ),
         Accent::Purple => (
-            Color::from_rgb8(0xB9, 0x93, 0xFF),
+            Color::from_rgb8(0xAC, 0x80, 0xEA),
             Color::from_rgb8(0x1C, 0x08, 0x40),
         ),
     };
@@ -53,7 +56,7 @@ pub fn set_light(on: bool) {
     LIGHT.set(on);
 }
 
-const DARK_TO_LIGHT: [(Color, Color); 14] = [
+const DARK_TO_LIGHT: [(Color, Color); 15] = [
     (BG, Color::from_rgb8(0xE9, 0xEC, 0xF2)),
     (SURFACE, Color::from_rgb8(0xFB, 0xFC, 0xFD)),
     (RAISED, Color::from_rgb8(0xDF, 0xE4, 0xEC)),
@@ -65,6 +68,7 @@ const DARK_TO_LIGHT: [(Color, Color); 14] = [
     (STAR, Color::from_rgb8(0x8A, 0x65, 0x00)),
     (OK, Color::from_rgb8(0x25, 0x6B, 0x36)),
     (DANGER_TEXT, Color::from_rgb8(0xB3, 0x26, 0x1E)),
+    (place::NEW, Color::from_rgb8(0x64, 0x40, 0xC0)),
     (place::DISCOVER, Color::from_rgb8(0x00, 0x6B, 0x60)),
     (place::UP_NEXT, Color::from_rgb8(0x00, 0x65, 0x8A)),
     (place::IN_PROGRESS, Color::from_rgb8(0x9A, 0x45, 0x00)),
@@ -89,9 +93,7 @@ pub fn look(color: Color) -> Color {
         return color;
     }
     let more = [
-        (place::PLAYLISTS, Color::from_rgb8(0x0B, 0x62, 0x70)),
-        (place::HISTORY, Color::from_rgb8(0x7A, 0x2F, 0xA6)),
-        (place::STATS, Color::from_rgb8(0x8F, 0x4E, 0x00)),
+        (place::PLAYLISTS, Color::from_rgb8(0xA3, 0x19, 0x5B)),
         (place::FILES, Color::from_rgb8(0x3E, 0x66, 0x12)),
         (place::PROCESSING, Color::from_rgb8(0x3F, 0x52, 0xC4)),
         (place::SYNC, Color::from_rgb8(0x00, 0x6C, 0x48)),
@@ -130,46 +132,42 @@ pub const LINE: Color = Color::from_rgb8(0x43, 0x4B, 0x57);
 pub const TEXT: Color = Color::from_rgb8(0xF3, 0xF4, 0xF6);
 pub const TEXT2: Color = Color::from_rgb8(0xB4, 0xBB, 0xC6);
 pub const TEXT3: Color = Color::from_rgb8(0x8D, 0x96, 0xA4);
-pub const ACCENT: Color = Color::from_rgb8(0x62, 0xAA, 0xFF);
-pub const ON_ACCENT: Color = Color::from_rgb8(0x05, 0x18, 0x2F);
-pub const CUT: Color = Color::from_rgb8(0xBB, 0xA8, 0xFF);
+pub const ACCENT: Color = Color::from_rgb8(0x4A, 0x9A, 0xEB);
+pub const ON_ACCENT: Color = Color::from_rgb8(0x04, 0x16, 0x2A);
+pub const CUT: Color = Color::from_rgb8(0xA9, 0x7F, 0xE6);
 /// Stars, like their page in the menu.
 pub const STAR: Color = place::SAVED;
-pub const OK: Color = Color::from_rgb8(0x7C, 0xCB, 0x8B);
+pub const OK: Color = Color::from_rgb8(0x45, 0xB0, 0x68);
 pub const DANGER: Color = Color::from_rgb8(0xD8, 0x43, 0x3B);
-pub const DANGER_TEXT: Color = Color::from_rgb8(0xFF, 0x8F, 0x87);
+pub const DANGER_TEXT: Color = Color::from_rgb8(0xF2, 0x68, 0x5F);
 
 /// One colour for each place in the menu.
 pub mod place {
     use iced::Color;
 
     pub const PODCASTS: Color = super::ACCENT;
-    pub const DISCOVER: Color = Color::from_rgb8(0x3F, 0xD0, 0xC0);
-    pub const NEW: Color = Color::from_rgb8(0xBB, 0xA8, 0xFF);
-    pub const UP_NEXT: Color = Color::from_rgb8(0x5C, 0xCB, 0xF2);
-    pub const IN_PROGRESS: Color = Color::from_rgb8(0xFF, 0xA3, 0x6E);
-    pub const SAVED: Color = Color::from_rgb8(0xFF, 0xD5, 0x4A);
+    pub const DISCOVER: Color = Color::from_rgb8(0x2B, 0xA8, 0x98);
+    pub const NEW: Color = Color::from_rgb8(0x9A, 0x6B, 0xDB);
+    pub const UP_NEXT: Color = Color::from_rgb8(0x35, 0xA5, 0xCF);
+    pub const IN_PROGRESS: Color = Color::from_rgb8(0xE0, 0x82, 0x3A);
+    pub const SAVED: Color = Color::from_rgb8(0xF2, 0xBF, 0x30);
     pub const DOWNLOADS: Color = super::OK;
-    pub const PLAYLISTS: Color = Color::from_rgb8(0x7F, 0xD8, 0xE8);
-    pub const HISTORY: Color = Color::from_rgb8(0xE0, 0xB0, 0xFF);
-    pub const STATS: Color = Color::from_rgb8(0xFF, 0xC2, 0x8A);
-    pub const FILES: Color = Color::from_rgb8(0xA8, 0xD6, 0x7A);
+    pub const PLAYLISTS: Color = Color::from_rgb8(0xD9, 0x56, 0x8F);
+    pub const HISTORY: Color = Color::from_rgb8(0x9A, 0x6B, 0xDB);
+    pub const STATS: Color = Color::from_rgb8(0xE0, 0x82, 0x3A);
+    pub const FILES: Color = Color::from_rgb8(0x7D, 0xAF, 0x3E);
     pub const SETTINGS: Color = super::TEXT2;
-    pub const PROCESSING: Color = Color::from_rgb8(0x8F, 0xA2, 0xFF);
-    pub const SYNC: Color = Color::from_rgb8(0x5F, 0xD9, 0xA6);
+    pub const PROCESSING: Color = Color::from_rgb8(0x6A, 0x80, 0xE6);
+    pub const SYNC: Color = Color::from_rgb8(0x2F, 0xA8, 0x76);
 }
 
-/// A menu item in its own colour, filled softly while its page is open.
-pub fn menu_place(color: Color, open: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+/// A menu item, whose icon has the colour. It lies on grey while its page is open.
+pub fn menu_place(open: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let tint = match (open, hover) {
-            (true, _) => 0.24,
-            (false, true) => 0.12,
-            (false, false) => 0.0,
-        };
+        let share = if open { 1.0 } else { 0.5 };
         button::Style {
-            background: (tint > 0.0).then(|| mix(look(BG), look(color), tint).into()),
+            background: (open || hover).then(|| mix(look(BG), look(RAISED), share).into()),
             text_color: look(if open || hover { TEXT } else { TEXT2 }),
             border: Border::default().rounded(6),
             ..Default::default()
@@ -209,6 +207,53 @@ pub fn panel(color: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+/// What a cover lends to the controls beside it. These colours fit the look already.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Paint {
+    /// Buttons, and what has been heard.
+    pub fill: Color,
+    /// What is written on `fill`.
+    pub on: Color,
+    /// For text and icons on the page.
+    pub ink: Color,
+    /// What has not been heard yet.
+    pub rest: Color,
+    /// The top of a page.
+    pub back: Color,
+}
+
+/// For a cover of this colour, or for one without any.
+pub fn paint(color: Option<Rgb>) -> Paint {
+    let [r, g, b, _] = look(ACCENT).into_rgba8();
+    let p = cover_paint(color, [r, g, b], LIGHT.get());
+    let [fill, on, ink, back] =
+        [p.fill, p.on, p.ink, p.back].map(|[r, g, b]| Color::from_rgb8(r, g, b));
+    let grey = if LIGHT.get() {
+        Color::from_rgb8(0x8A, 0x93, 0xA1)
+    } else {
+        Color::from_rgb8(0x6A, 0x72, 0x80)
+    };
+    Paint {
+        fill,
+        on,
+        ink,
+        rest: mix(fill, grey, 0.82),
+        back,
+    }
+}
+
+/// A page that begins in the colour of a cover and ends in the usual background.
+pub fn fade(back: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let end = look(SURFACE);
+        let down = Linear::new(Radians(std::f32::consts::PI))
+            .add_stop(0.0, back)
+            .add_stop(0.45, mix(back, end, 0.64))
+            .add_stop(1.0, end);
+        container::Style::default().background(down)
+    }
+}
+
 /// The same for a colour that is right already.
 pub fn plain(color: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| {
@@ -240,18 +285,23 @@ pub enum Kind {
     Danger,
     /// No fill until hovered. `true` keeps it filled, for the current page.
     Quiet(bool),
+    /// Like the primary one, in the colour of a cover.
+    Cover(Paint),
 }
 
 pub fn btn(kind: Kind) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let (fill, ink) = match kind {
-            Kind::Primary => (ACCENT, ON_ACCENT),
+            Kind::Primary | Kind::Cover(_) => (ACCENT, ON_ACCENT),
             Kind::Secondary => (RAISED, TEXT),
             Kind::Danger => (DANGER, Color::WHITE),
             Kind::Quiet(true) => (RAISED, TEXT),
             Kind::Quiet(false) => (Color::TRANSPARENT, TEXT2),
         };
-        let (fill, ink) = (look(fill), look(ink));
+        let (fill, ink) = match kind {
+            Kind::Cover(paint) => (paint.fill, paint.on),
+            _ => (look(fill), look(ink)),
+        };
         let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let fill = match (kind, hover) {
             (Kind::Quiet(_), true) => look(RAISED),
@@ -298,18 +348,20 @@ pub fn outlined(theme: &Theme, status: button::Status) -> button::Style {
 }
 
 /// The number on the Up next button.
-pub fn badge(_: &Theme) -> container::Style {
-    container::Style::default()
-        .background(look(ACCENT))
-        .color(look(ON_ACCENT))
-        .border(Border::default().rounded(8))
+pub fn badge(paint: Paint) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        container::Style::default()
+            .background(paint.fill)
+            .color(paint.on)
+            .border(Border::default().rounded(8))
+    }
 }
 
 /// The large play button, which is a circle with this radius.
-pub fn round(radius: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn round(radius: f32, paint: Paint) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| button::Style {
         border: Border::default().rounded(radius),
-        ..btn(Kind::Primary)(theme, status)
+        ..btn(Kind::Cover(paint))(theme, status)
     }
 }
 

@@ -3,12 +3,12 @@ package app.subcast
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.scale
 import app.subcast.core.EpisodeKey
 import app.subcast.core.SubCastException
+import app.subcast.core.coverColor
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
@@ -25,7 +25,8 @@ sealed interface Cover {
 
 /** Covers, kept in memory and in the cache folder. */
 class Art(private val model: Model) {
-    class Picture(val image: ImageBitmap, val color: Color)
+    /** `color` is the one that stands out, as 0xRRGGBB. Grey covers have none. */
+    class Picture(val image: ImageBitmap, val color: UInt?)
 
     private val memory = LruCache<Cover, Picture>(150)
     private val missing = HashSet<Cover>()
@@ -75,7 +76,7 @@ class Art(private val model: Model) {
     }
 
     private companion object {
-        const val SMALL = 16
+        const val SMALL = 64
     }
 
     private fun picture(bytes: ByteArray): Picture? {
@@ -88,7 +89,6 @@ class Art(private val model: Model) {
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, smaller) ?: return null
         val small = IntArray(SMALL * SMALL)
         bitmap.copy(Bitmap.Config.ARGB_8888, false).scale(SMALL, SMALL).getPixels(small, 0, SMALL, 0, 0, SMALL, SMALL)
-        fun average(shift: Int) = small.sumOf { it shr shift and 0xFF } / small.size
-        return Picture(bitmap.asImageBitmap(), Color(average(16), average(8), average(0)))
+        return Picture(bitmap.asImageBitmap(), coverColor(small.toList()))
     }
 }

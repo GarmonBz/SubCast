@@ -71,11 +71,13 @@ fn seek<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
     let chapters = now.chapters.iter();
     let chapters = chapters.map(|c| (c.start_time, c.title.as_str())).collect();
     let bookmarks = bookmarks_of(s, &now.key).map(|b| b.position).collect();
+    let paint = s.paint(&now.key);
     let bar = timeline(
-        at,
-        now.duration,
+        (at, now.duration),
         chapters,
         bookmarks,
+        s.shapes.wide(&now.key, &paint),
+        (paint, bar_color(&paint)),
         |to| on(Control::Drag(to)),
         on(Control::Drop),
     );
@@ -90,6 +92,11 @@ fn seek<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
     .into()
 }
 
+/// The player bar has a little of the cover's colour too.
+fn bar_color(paint: &Paint) -> Color {
+    mix(look(SURFACE), paint.back, 0.45)
+}
+
 pub fn bookmarks_of<'a>(s: &'a Session, key: &EpisodeKey) -> impl Iterator<Item = &'a Bookmark> {
     let key = key.clone();
     s.bookmarks.iter().filter(move |b| b.key == key)
@@ -97,6 +104,7 @@ pub fn bookmarks_of<'a>(s: &'a Session, key: &EpisodeKey) -> impl Iterator<Item 
 
 pub fn bar<'a>(app: &'a App, s: &'a Session, now: &'a Now) -> El<'a> {
     let open = Message::Ui(Event::Open(Page::Playing));
+    let paint = s.paint(&now.key);
     let art = mouse_area(episode_cover(s, &now.key, &now.podcast, 60.0))
         .interaction(iced::mouse::Interaction::Pointer)
         .on_press(open);
@@ -117,8 +125,8 @@ pub fn bar<'a>(app: &'a App, s: &'a Session, now: &'a Now) -> El<'a> {
                 now.chapters[i].title
             );
             let label = row![
-                container(t(name, 13, ACCENT).wrapping(Wrapping::None)).clip(true),
-                icon!("chevron", 14, ACCENT)
+                container(t(name, 13, paint.ink).wrapping(Wrapping::None)).clip(true),
+                icon!("chevron", 14, paint.ink)
             ];
             button(label.spacing(4).align_y(Center))
                 .padding(0)
@@ -145,7 +153,7 @@ pub fn bar<'a>(app: &'a App, s: &'a Session, now: &'a Now) -> El<'a> {
     container(
         column![
             seek(s, now),
-            row![left, controls(app, now, 44.0), tools(app, s, now)]
+            row![left, controls(app, now, 44.0, paint), tools(app, s, now)]
                 .spacing(16)
                 .align_y(Center)
         ]
@@ -154,21 +162,21 @@ pub fn bar<'a>(app: &'a App, s: &'a Session, now: &'a Now) -> El<'a> {
     .height(BAR)
     .align_y(Center)
     .padding([0, 20])
-    .style(theme::panel(RAISED, 0.0))
+    .style(theme::plain(bar_color(&paint), 0.0))
     .into()
 }
 
-fn controls<'a>(app: &App, now: &'a Now, size: f32) -> El<'a> {
+fn controls<'a>(app: &App, now: &'a Now, size: f32, paint: Paint) -> El<'a> {
     let mark = if now.playing {
-        icon!("pause", size / 2.0, ON_ACCENT)
+        icon!("pause", size / 2.0, paint.on)
     } else {
-        icon!("play", size / 2.0, ON_ACCENT)
+        icon!("play", size / 2.0, paint.on)
     };
     let toggle = button(center(mark))
         .width(size)
         .height(size)
         .padding(0)
-        .style(theme::round(size / 2.0))
+        .style(theme::round(size / 2.0, paint))
         .on_press(on(Control::Toggle));
     let chapters = !now.chapters.is_empty();
     row![
@@ -184,12 +192,13 @@ fn controls<'a>(app: &App, now: &'a Now, size: f32) -> El<'a> {
 }
 
 fn tools<'a>(app: &'a App, s: &'a Session, now: &'a Now) -> El<'a> {
-    let ink = |on: bool| if on { ACCENT } else { TEXT2 };
+    let paint = s.paint(&now.key);
+    let ink = |on: bool| if on { paint.ink } else { TEXT2 };
     let volume = app.prefs.volume;
     let sound = if volume > 0.0 {
         icon!("volume", 20, TEXT2)
     } else {
-        icon!("mute", 20, ACCENT)
+        icon!("mute", 20, paint.ink)
     };
     let level = slider(0.0..=1.0, volume, |v| ui(Event::Volume(v)))
         .step(0.01_f32)
@@ -202,8 +211,9 @@ fn tools<'a>(app: &'a App, s: &'a Session, now: &'a Now) -> El<'a> {
         .on_press(ui(Event::Popup(Popup::Speed)));
     let waiting = s.up_next.len();
     let badge = (waiting > 0).then(|| {
-        let n = t(waiting.to_string(), 11, ON_ACCENT).font(BOLD);
-        container(container(n).padding([0, 5]).style(theme::badge)).padding(iced::padding::left(18))
+        let n = t(waiting.to_string(), 11, paint.on).font(BOLD);
+        container(container(n).padding([0, 5]).style(theme::badge(paint)))
+            .padding(iced::padding::left(18))
     });
     let queue = stack![
         icon_btn(
@@ -287,7 +297,7 @@ pub fn playing<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
     let actions = row![
         btn(
             "Narration mode",
-            Kind::Primary,
+            Kind::Cover(s.paint(&now.key)),
             (!now.passages.is_empty() || !d.transcript.is_empty())
                 .then(|| ui(Event::Open(Page::Narration)))
         ),
@@ -322,7 +332,7 @@ pub fn playing<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
         Side::Chapters if now.chapters.is_empty() => {
             empty("No chapters", "The server has none for this episode.")
         }
-        Side::Chapters => chapters(now, false),
+        Side::Chapters => chapters(s, now, false),
         Side::Queue => queue(s),
         Side::Bookmarks if marks == 0 => empty(
             "No bookmarks yet",
@@ -354,7 +364,7 @@ pub fn playing<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
         let left = column![
             large_cover(s, now, art),
             b(now.title.clone(), 22),
-            t(now.podcast.clone(), 15, ACCENT),
+            t(now.podcast.clone(), 15, s.paint(&now.key).ink),
             cut.clone().map(|c| t(c, 14, CUT)),
         ]
         .spacing(6)
@@ -390,21 +400,22 @@ fn large_cover<'a>(s: &'a Session, now: &'a Now, size: f32) -> El<'a> {
     }
 }
 
-fn chapters<'a>(now: &'a Now, in_popup: bool) -> El<'a> {
+fn chapters<'a>(s: &Session, now: &'a Now, in_popup: bool) -> El<'a> {
     let current = now.chapter();
+    let own = s.paint(&now.key).ink;
     column(now.chapters.iter().enumerate().map(|(i, c)| {
         let here = current == Some(i);
         let end = now
             .chapters
             .get(i + 1)
             .map_or(now.duration, |n| n.start_time);
-        let ink = if here { ACCENT } else { TEXT };
+        let ink = if here { own } else { TEXT };
         let name = t(&c.title, 14, ink).width(Fill);
         let cells = row![
             t(
                 format::duration(c.start_time),
                 13,
-                if here { ACCENT } else { TEXT3 }
+                if here { own } else { TEXT3 }
             )
             .width(58),
             name.font(if here { BOLD } else { FONT }),
@@ -439,7 +450,7 @@ pub fn bookmark_row<'a>(b: &'a Bookmark, episode: Option<&'a str>) -> El<'a> {
     let go = button(
         row![
             icon!("bookmark", 16, CUT),
-            t(format::duration(b.position), 13, ACCENT).width(58),
+            t(format::duration(b.position), 13, TEXT2).width(58),
             names.width(Fill)
         ]
         .spacing(8)
@@ -504,7 +515,11 @@ fn queue(s: &Session) -> El<'_> {
         let cells = row![
             episode_cover(s, key, &info.podcast, 44.0),
             names.width(Fill),
-            icon_btn(icon!("play", 18, TEXT), "Play", Event::Play(key.clone())),
+            icon_btn(
+                icon!("play", 18, s.paint(key).ink),
+                "Play",
+                Event::Play(key.clone())
+            ),
             arrow(|c| icon!("up", 18, c), "Move up", -1, i > 0),
             arrow(|c| icon!("down", 18, c), "Move down", 1, i < end),
             icon_btn(
@@ -531,6 +546,7 @@ pub fn narration<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
         Event::Open(Page::Playing),
     );
     let chapter = now.chapter().map(|i| now.chapters[i].title.as_str());
+    let paint = s.paint(&now.key);
     let head = row![
         back,
         episode_cover(s, &now.key, &now.podcast, 44.0),
@@ -541,7 +557,7 @@ pub fn narration<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
         .width(Fill),
         s.reading.map(|_| btn(
             "Back to the voice",
-            Kind::Primary,
+            Kind::Cover(paint),
             Some(ui(Event::Read(None)))
         )),
     ]
@@ -588,7 +604,7 @@ pub fn narration<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
     let spoken = (voice == Some(shown)).then(|| passage.spoken(now.shown()));
     let spoken = spoken.flatten();
     let pieces = passage.0.iter().enumerate().map(|(i, piece)| {
-        let ink = if spoken == Some(i) { ACCENT } else { TEXT };
+        let ink = if spoken == Some(i) { paint.ink } else { TEXT };
         span(format!("{} ", piece.text.trim()))
             .color(look(ink))
             .link(piece.start)
@@ -1141,7 +1157,7 @@ pub fn popup<'a>(app: &'a App, s: &'a Session) -> Option<El<'a>> {
             },
             Popup::Chapters => match &s.now {
                 Some(now) => list(
-                    chapters(now, true),
+                    chapters(s, now, true),
                     460.0,
                     now.chapters.len() as f32 * 36.0 + 18.0,
                 ),

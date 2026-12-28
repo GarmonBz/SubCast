@@ -22,6 +22,7 @@ mod preview;
 mod review;
 mod server;
 mod server_view;
+mod shape;
 mod status_view;
 mod stretch;
 mod sync;

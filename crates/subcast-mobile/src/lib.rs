@@ -43,6 +43,53 @@ pub fn genres() -> Vec<Genre> {
     .collect()
 }
 
+/// What a cover lends to the controls beside it, as 0xRRGGBB.
+#[derive(uniffi::Record)]
+pub struct CoverPaint {
+    pub fill: u32,
+    pub on: u32,
+    pub ink: u32,
+    pub back: u32,
+}
+
+fn parts(color: u32) -> core::Rgb {
+    let [_, r, g, b] = color.to_be_bytes();
+    [r, g, b]
+}
+
+/// The colour that stands out most among these pixels. None if all is black, white or grey.
+#[uniffi::export]
+pub fn cover_color(pixels: Vec<i32>) -> Option<u32> {
+    let all = pixels.into_iter().map(|p| parts(p as u32));
+    core::cover_color(all).map(|[r, g, b]| u32::from_be_bytes([0, r, g, b]))
+}
+
+/// `accent` is for covers without a colour.
+#[uniffi::export]
+pub fn cover_paint(color: Option<u32>, accent: u32, light: bool) -> CoverPaint {
+    let p = core::cover_paint(color.map(parts), parts(accent), light);
+    let [fill, on, ink, back] =
+        [p.fill, p.on, p.ink, p.back].map(|[r, g, b]| u32::from_be_bytes([0, r, g, b]));
+    CoverPaint {
+        fill,
+        on,
+        ink,
+        back,
+    }
+}
+
+/// How an episode sounds from beginning to end.
+#[derive(uniffi::Object)]
+pub struct Wave(core::Wave);
+
+#[uniffi::export]
+impl Wave {
+    /// How opaque each pixel of a picture of it is, row by row.
+    pub fn mask(&self, width: u32, height: u32) -> Vec<u8> {
+        self.0.mask(width as usize, height as usize)
+    }
+}
+
 /// A SubCast on GitHub that is newer than this one.
 #[derive(uniffi::Object)]
 pub struct NewVersion {
@@ -279,6 +326,21 @@ impl Server {
 
     pub async fn is_no_ad(&self, cut: Cut) -> Result<()> {
         Ok(self.client.decide(&cut.into(), None).await?)
+    }
+
+    /// How an episode sounds. `file` is where it was downloaded to, and `length` how long it is, if
+    /// that is known. None if nobody can tell.
+    pub async fn wave(
+        &self,
+        key: EpisodeKey,
+        file: Option<String>,
+        length: Option<f64>,
+        urgent: bool,
+    ) -> Result<Option<Arc<Wave>>> {
+        let file = file.map(PathBuf::from);
+        let key = key.into();
+        let found = core::wave(&self.client, &self.store, &key, file, length, urgent).await?;
+        Ok(found.map(|w| Arc::new(Wave(w))))
     }
 
     /// How loud the original is, as numbers from 0 to 1 for equally long pieces.

@@ -1,10 +1,13 @@
-//! The seek bar: one strip for each chapter, whose name shows while the mouse is on it, and a
-//! dot for each bookmark.
+//! The seek bar. It shows how the episode sounds, with a red mark where each chapter starts, whose
+//! name shows while the mouse is on it, and a dot for each bookmark. While nothing is known about
+//! the sound it is a plain bar.
 
 use iced::{
     Border, Color, Element, Event, Length, Pixels, Point, Rectangle, Renderer, Size, Theme,
     advanced::{
-        Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, renderer,
+        Clipboard, Layout, Renderer as _, Shell, Widget,
+        image::{Handle, Image, Renderer as _},
+        layout, mouse, renderer,
         text::{self, Paragraph as _, Renderer as _},
         widget::{Tree, tree},
     },
@@ -13,14 +16,18 @@ use iced::{
 
 use crate::{
     format,
-    theme::{ACCENT, BOLD, CUT, FONT, LINE, RAISED, TEXT, TEXT2, look, mix},
+    theme::{BOLD, CUT, FONT, LINE, Paint, RAISED, TEXT, TEXT2, look},
 };
 
-const HEIGHT: f32 = 24.0;
+const HEIGHT: f32 = 50.0;
+/// The sound itself. The marks of the chapters stand out above it.
+const WAVE: f32 = 42.0;
 const RAIL: f32 = 5.0;
 /// Between two chapters.
-const GAP: f32 = 3.0;
+const GAP: f32 = 6.0;
 const HANDLE: f32 = 7.0;
+/// Where a chapter starts.
+const MARK: Color = Color::from_rgb8(0xFF, 0x33, 0x41);
 
 pub struct Timeline<'a, Message> {
     at: f64,
@@ -28,15 +35,21 @@ pub struct Timeline<'a, Message> {
     /// Where each chapter starts, and its name.
     chapters: Vec<(f64, &'a str)>,
     bookmarks: Vec<f64>,
+    /// The sound as heard and as not heard.
+    sound: Option<[Handle; 2]>,
+    paint: Paint,
+    /// What the bar lies on.
+    ground: Color,
     on_drag: Box<dyn Fn(f64) -> Message + 'a>,
     on_drop: Message,
 }
 
 pub fn timeline<'a, Message>(
-    at: f64,
-    length: f64,
+    (at, length): (f64, f64),
     chapters: Vec<(f64, &'a str)>,
     bookmarks: Vec<f64>,
+    sound: Option<[Handle; 2]>,
+    (paint, ground): (Paint, Color),
     on_drag: impl Fn(f64) -> Message + 'a,
     on_drop: Message,
 ) -> Timeline<'a, Message> {
@@ -45,6 +58,9 @@ pub fn timeline<'a, Message>(
         length: length.max(1.0),
         chapters,
         bookmarks,
+        sound,
+        paint,
+        ground,
         on_drag: Box::new(on_drag),
         on_drop,
     }
@@ -181,43 +197,74 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
         };
         let mouse = mouse.map(|at| self.time_at(at.x, bounds));
         let x = |time: f64| bounds.x + (time / self.length).clamp(0.0, 1.0) as f32 * bounds.width;
-        let middle = bounds.center_y();
-        for (from, to) in self.strips() {
-            let under = mouse.is_some_and(|m| m >= from && m < to);
-            let height = if under { RAIL + 4.0 } else { RAIL };
-            let gap = if to < self.length { GAP } else { 0.0 };
-            let (left, right) = (x(from), (x(to) - gap).max(x(from) + 1.0));
-            let strip = |right: f32| Rectangle {
-                x: left,
-                y: middle - height / 2.0,
-                width: right - left,
-                height,
-            };
-            let rail = if under {
-                mix(look(LINE), look(TEXT2), 0.45)
-            } else {
-                look(LINE)
-            };
-            quad(renderer, strip(right), height / 2.0, 0.0, rail);
-            if self.at > from {
-                let heard = x(self.at).min(right).max(left + 1.0);
-                quad(renderer, strip(heard), height / 2.0, 0.0, look(ACCENT));
-            }
-        }
-        for at in &self.bookmarks {
-            let dot = Rectangle::new(Point::new(x(*at) - 2.5, middle - 11.0), Size::new(5.0, 5.0));
-            quad(renderer, dot, 2.5, 0.0, look(CUT));
-        }
-        let radius = if mouse.is_some() {
-            HANDLE + 1.5
-        } else {
-            HANDLE
+        // Everything is around this line. The marks reach a little higher.
+        let middle = bounds.y + HEIGHT - WAVE / 2.0;
+        let heard = x(self.at);
+        let area = |from: f32, to: f32, height: f32| Rectangle {
+            x: from,
+            y: middle - height / 2.0,
+            width: (to - from).max(0.0),
+            height,
         };
-        let at = Point::new(x(self.at) - radius, middle - radius);
-        let handle = Rectangle::new(at, Size::new(radius * 2.0, radius * 2.0));
-        // A layer of its own, or it would lie under the strips of later chapters.
+        let (start, end) = (bounds.x, bounds.x + bounds.width);
+        let strips = self.strips();
+        let under = strips
+            .iter()
+            .find(|(from, to)| mouse.is_some_and(|m| m >= *from && m < *to));
+        if let Some((from, to)) = under {
+            let light = look(TEXT).scale_alpha(0.08);
+            quad(renderer, area(x(*from), x(*to), WAVE), 3.0, 0.0, light);
+        }
+        if let Some([done, rest]) = &self.sound {
+            let whole = area(start, end, WAVE);
+            let mut part = |handle: &Handle, clip| {
+                renderer.draw_image(Image::new(handle.clone()), whole, clip);
+            };
+            part(rest, area(heard, end, WAVE));
+            part(done, area(start, heard, WAVE));
+        } else {
+            quad(
+                renderer,
+                area(start, end, RAIL),
+                RAIL / 2.0,
+                0.0,
+                self.paint.rest,
+            );
+            let done = area(start, heard, RAIL);
+            quad(renderer, done, RAIL / 2.0, 0.0, self.paint.fill);
+        }
+        // A layer of its own, or it would lie under the picture.
         renderer.with_layer(*viewport, |renderer| {
-            quad(renderer, handle, radius, 0.0, look(ACCENT));
+            for (from, _) in strips.iter().skip(1) {
+                let at = x(*from).round();
+                let high = if self.sound.is_some() { WAVE } else { 16.0 };
+                let gap = area(at - GAP / 2.0, at + GAP / 2.0, high);
+                quad(renderer, gap, 0.0, 0.0, self.ground);
+                let top = gap.y - 4.0;
+                let line = Rectangle::new(Point::new(at - 1.0, top), Size::new(2.0, high + 4.0));
+                quad(renderer, line, 0.0, 0.0, MARK);
+                let tab = Rectangle::new(Point::new(at - 3.5, top - 3.0), Size::new(7.0, 5.0));
+                quad(renderer, tab, 1.0, 0.0, MARK);
+            }
+            for at in &self.bookmarks {
+                let at = Point::new(x(*at) - 3.0, bounds.y + 1.0);
+                quad(
+                    renderer,
+                    Rectangle::new(at, Size::new(6.0, 6.0)),
+                    3.0,
+                    0.0,
+                    look(CUT),
+                );
+            }
+            if self.sound.is_some() {
+                let wide = if mouse.is_some() { 3.0 } else { 2.0 };
+                let line = area(heard - wide / 2.0, heard + wide / 2.0, WAVE + 2.0);
+                quad(renderer, line, 1.0, 0.0, look(TEXT));
+            } else {
+                let radius = HANDLE + if mouse.is_some() { 1.5 } else { 0.0 };
+                let handle = area(heard - radius, heard + radius, radius * 2.0);
+                quad(renderer, handle, radius, 0.0, self.paint.fill);
+            }
         });
         if let Some(time) = mouse {
             self.draw_label(renderer, time, x(time), bounds, viewport);
@@ -287,10 +334,11 @@ mod tests {
 
     #[test]
     fn strips_cover_the_whole_episode_without_slivers() {
+        let look = (crate::theme::paint(None), Color::BLACK);
         let chapters = vec![(0.5, "Intro"), (600.0, "Yard"), (5000.0, "Past the end")];
-        let line = timeline(0.0, 1000.0, chapters, vec![], |_| (), ());
+        let line = timeline((0.0, 1000.0), chapters, vec![], None, look, |_| (), ());
         assert_eq!(line.strips(), [(0.0, 600.0), (600.0, 1000.0)]);
-        let plain = timeline(0.0, 1000.0, vec![], vec![], |_| (), ());
+        let plain = timeline((0.0, 1000.0), vec![], vec![], None, look, |_| (), ());
         assert_eq!(plain.strips(), [(0.0, 1000.0)]);
     }
 }

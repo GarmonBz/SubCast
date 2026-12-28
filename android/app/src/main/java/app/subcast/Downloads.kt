@@ -80,6 +80,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                             model.scope.launch { if (key in model.downloading) model.downloading[key] = part }
                         }
                     })
+                    model.scope.launch { model.waves.arrived(key) }
                 }
                 model.downloaded()
                 Result.success()

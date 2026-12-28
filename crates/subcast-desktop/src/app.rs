@@ -10,8 +10,8 @@ pub use minuspod_core::feed_id;
 use minuspod_core::{
     Admission, Bookmark, Checked, Client, DeleteReport, Details, Directory, Download, Episode,
     EpisodeInfo, EpisodeKey, EpisodePage, EpisodeQuery, Error, FILES, Feed, Heard, ImportReport,
-    JobState, Listened, Mark, Playlist, ProcessingStatus, Redo, Show, ShowDetails, Sort, Stats,
-    Store, Token, download_path,
+    JobState, Listened, Mark, Playlist, ProcessingStatus, Redo, Rgb, Show, ShowDetails, Sort,
+    Stats, Store, Token, Wave, download_path,
 };
 use tokio::sync::Semaphore;
 
@@ -27,6 +27,7 @@ use crate::{
     preview::{Peek, Peeking},
     review::{Review, ReviewEvent},
     server::{Server, ServerEvent},
+    shape::Shapes,
     sync::{Sync, SyncEvent},
     update::{LOOK_EVERY, Update, UpdateEvent},
     work_view::{Work, WorkEvent},
@@ -190,6 +191,11 @@ pub struct Session {
     /// Whether the list of podcasts has come in since the start.
     pub feeds_known: bool,
     pub artwork: HashMap<Cover, image::Handle>,
+    /// The colour of each of them. None for a grey one.
+    pub colors: HashMap<Cover, Option<Rgb>>,
+    pub shapes: Shapes,
+    /// Episodes whose sound was asked for already.
+    pub waves_asked: HashSet<EpisodeKey>,
     /// Covers already asked for, so each is fetched once.
     covers_asked: HashSet<Cover>,
     cover_turns: Arc<Semaphore>,
@@ -286,6 +292,9 @@ impl Session {
             feeds: Vec::new(),
             feeds_known: false,
             artwork: HashMap::new(),
+            colors: HashMap::new(),
+            shapes: Shapes::default(),
+            waves_asked: HashSet::new(),
             covers_asked: HashSet::new(),
             cover_turns: Arc::new(Semaphore::new(artwork::AT_ONCE)),
             episodes: Vec::new(),
@@ -511,6 +520,8 @@ pub enum Event {
     Back,
     Feeds(Loaded<Vec<Feed>>),
     Artwork(Cover, Loaded<Option<image::Handle>>),
+    /// How an episode sounds.
+    Wave(EpisodeKey, Loaded<Option<Wave>>),
     MoreEpisodes,
     Episodes {
         query: EpisodeQuery,
@@ -1044,7 +1055,13 @@ impl App {
             }
             // A missing cover is not worth a message: the title is shown in its place.
             Event::Artwork(cover, Ok(Some(picture))) => {
+                s.colors.insert(cover.clone(), artwork::color(&picture));
                 s.artwork.insert(cover, picture);
+            }
+            Event::Wave(key, Ok(wave)) => s.shapes.insert(key, wave),
+            // The usual bar is shown meanwhile.
+            Event::Wave(key, Err(_)) => {
+                s.waves_asked.remove(&key);
             }
             Event::Artwork(_, Ok(None)) => {}
             Event::Artwork(cover, Err(_)) => {
@@ -1310,6 +1327,7 @@ impl App {
                 match saved {
                     Ok(()) => {
                         self.reload_downloads();
+                        self.measure_again(&download.key);
                         let local = self.use_local_copy(&download.key);
                         // The notes and chapters are part of having an episode offline.
                         let details = self.load_episode(download.key.clone());
@@ -1683,7 +1701,7 @@ impl App {
         let covers = s.visible_episodes().iter();
         let covers = covers.filter(|e| e.artwork_thumb_url.is_some());
         let covers = covers.map(|e| Cover::Episode(e.key(slug))).collect();
-        self.fetch_covers(covers)
+        Task::batch([self.fetch_covers(covers), self.fetch_waves()])
     }
 
     pub(crate) fn fetch_listed_covers(&mut self) -> Task<Message> {
@@ -1694,7 +1712,7 @@ impl App {
             mine.chain(marked).chain(s.now.as_ref().map(|n| &n.key))
         });
         let covers = keys.map(|k| Cover::Episode(k.clone())).collect();
-        self.fetch_covers(covers)
+        Task::batch([self.fetch_covers(covers), self.fetch_waves()])
     }
 
     /// Asks once per session. What was saved earlier is shown meanwhile, or instead.

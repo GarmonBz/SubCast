@@ -1,0 +1,182 @@
+//! Pictures of how an episode sounds, one column for each moment, and which of them the window
+//! needs. They are made once for each colour and then only stretched and cut to size.
+
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
+
+use iced::{Color, Task, widget::image::Handle};
+use minuspod_core::{EpisodeKey, Wave};
+
+use crate::{
+    app::{App, Event, Message, Session},
+    theme::{self, Paint, mix},
+};
+
+/// As wide as fits into one piece of the graphics memory that iced uses.
+const WIDE: (u32, u32) = (2000, 88);
+/// Twice the size on screen, to stay sharp on a scaled display.
+const SMALL: (u32, u32) = (192, 36);
+/// How many of the episodes that were started get one. The others are far down the list.
+const AT_MOST: usize = 30;
+/// Pictures that are kept.
+const KEPT: usize = 400;
+
+/// Which picture it is: of what, in which colour, and how many columns were heard.
+type Which = (EpisodeKey, [u8; 4], u32);
+
+/// What is known about the sound of each episode, and the pictures made of it.
+#[derive(Default)]
+pub struct Shapes {
+    pub waves: HashMap<EpisodeKey, Option<Arc<Wave>>>,
+    drawn: RefCell<HashMap<Which, Handle>>,
+}
+
+impl Shapes {
+    pub fn insert(&mut self, key: EpisodeKey, wave: Option<Wave>) {
+        self.drawn.borrow_mut().clear();
+        self.waves.insert(key, wave.map(Arc::new));
+    }
+
+    fn wave(&self, key: &EpisodeKey) -> Option<&Wave> {
+        self.waves.get(key)?.as_deref()
+    }
+
+    fn picture(&self, which: Which, draw: impl FnOnce() -> Handle) -> Handle {
+        let mut drawn = self.drawn.borrow_mut();
+        if drawn.len() > KEPT {
+            drawn.clear();
+        }
+        drawn.entry(which).or_insert_with(draw).clone()
+    }
+
+    /// For the player: all of it as heard, and all of it as not heard.
+    pub fn wide(&self, key: &EpisodeKey, paint: &Paint) -> Option<[Handle; 2]> {
+        let wave = self.wave(key)?;
+        // More columns than there are cannot be a small one.
+        let make = |heard: u32| {
+            let which = (key.clone(), paint.fill.into_rgba8(), WIDE.0 * 2 + heard);
+            self.picture(which, || draw(wave, WIDE, paint, heard))
+        };
+        Some([make(WIDE.0), make(0)])
+    }
+
+    /// For a row of a list, with the part that was heard, from 0 to 1.
+    pub fn small(&self, key: &EpisodeKey, paint: &Paint, heard: f64) -> Option<Handle> {
+        let wave = self.wave(key)?;
+        let heard = (heard.clamp(0.0, 1.0) * f64::from(SMALL.0)).round() as u32;
+        let which = (key.clone(), paint.fill.into_rgba8(), heard);
+        Some(self.picture(which, || draw(wave, SMALL, paint, heard)))
+    }
+}
+
+fn draw(wave: &Wave, (width, height): (u32, u32), paint: &Paint, heard: u32) -> Handle {
+    // What is loud is a little brighter.
+    let columns = wave.columns(width as usize).into_iter().enumerate();
+    let colors = columns.map(|(x, (_, body))| match (x as u32) < heard {
+        true => mix(paint.fill, Color::WHITE, 0.22 * body).into_rgba8(),
+        false => paint.rest.into_rgba8(),
+    });
+    let colors: Vec<_> = colors.collect();
+    let mask = wave.mask(width as usize, height as usize);
+    let pixels = mask.iter().enumerate().flat_map(|(i, a)| {
+        // A wave of nothing has no columns.
+        let [r, g, b, _] = colors.get(i % width as usize).copied().unwrap_or_default();
+        [r, g, b, *a]
+    });
+    Handle::from_rgba(width, height, pixels.collect::<Vec<u8>>())
+}
+
+impl Session {
+    /// The colours of an episode's cover.
+    pub fn paint(&self, key: &EpisodeKey) -> Paint {
+        use crate::artwork::Cover;
+        let own = self.colors.get(&Cover::Episode(key.clone()));
+        let color = own.or_else(|| self.colors.get(&Cover::Feed(key.slug.clone())));
+        theme::paint(color.copied().flatten())
+    }
+}
+
+impl App {
+    /// A copy on this PC can be measured even if the server could not tell.
+    pub(crate) fn measure_again(&mut self, key: &EpisodeKey) {
+        if let Some(s) = &mut self.session
+            && matches!(s.shapes.waves.get(key), Some(None))
+        {
+            s.waves_asked.remove(key);
+        }
+    }
+
+    /// Finds out how the episodes sound that are shown with their progress.
+    pub(crate) fn fetch_waves(&mut self) -> Task<Message> {
+        let (Some(s), Some(store)) = (&mut self.session, &self.store) else {
+            return Task::none();
+        };
+        let slug = s.list_slug();
+        let shown = s.visible_episodes().iter().map(|e| e.key(slug));
+        let started = shown.chain(s.unfinished.iter().cloned()).filter(|k| {
+            let l = s.listened.get(k);
+            l.is_some_and(|l| !l.finished && l.position >= 1.0)
+        });
+        let now = s.now.as_ref().map(|n| n.key.clone());
+        let mut keys: Vec<_> = now.iter().cloned().collect();
+        for key in started.take(AT_MOST) {
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        keys.retain(|k| s.waves_asked.insert(k.clone()));
+        let asks = keys.into_iter().map(|key| {
+            let file = s.downloads.iter().find(|d| d.key == key);
+            let file = file.map(|d| d.path.clone());
+            let length = s.listened.get(&key).map(|l| l.duration);
+            let length = length.filter(|l| *l > 0.0);
+            let urgent = now.as_ref() == Some(&key);
+            (key, file, length, urgent, store.clone())
+        });
+        let asks: Vec<_> = asks.collect();
+        Task::batch(asks.into_iter().map(|(key, file, length, urgent, store)| {
+            self.call(move |client| async move {
+                let wave = minuspod_core::wave(&client, &store, &key, file, length, urgent).await;
+                Event::Wave(key, wave)
+            })
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_has_the_heard_part_in_the_colour_of_the_cover() {
+        let paint = theme::paint(Some([214, 102, 0]));
+        let key = EpisodeKey {
+            slug: "a".into(),
+            episode_id: "1".into(),
+        };
+        let mut shapes = Shapes::default();
+        assert!(shapes.small(&key, &paint, 0.5).is_none());
+        let wave = Wave {
+            length: 60.0,
+            peaks: vec![255; 2400],
+            bodies: vec![255; 2400],
+        };
+        shapes.insert(key.clone(), Some(wave));
+        let Some(Handle::Rgba { pixels, width, .. }) = shapes.small(&key, &paint, 0.5) else {
+            panic!()
+        };
+        let middle = |x: u32| {
+            let at = ((SMALL.1 / 2 * width + x) * 4) as usize;
+            [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
+        };
+        assert!(middle(10)[0] > middle(10)[2] + 60, "orange");
+        assert_eq!(middle(150), paint.rest.into_rgba8());
+        // The same picture is not made twice.
+        let id = |h: Option<Handle>| h.unwrap().id();
+        assert_eq!(
+            id(shapes.small(&key, &paint, 0.5)),
+            id(shapes.small(&key, &paint, 0.5))
+        );
+        shapes.insert(key.clone(), None);
+        assert!(shapes.wide(&key, &paint).is_none());
+    }
+}

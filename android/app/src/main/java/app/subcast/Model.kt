@@ -99,6 +99,7 @@ class Model(val app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val settings = Settings(app)
     val art = Art(this)
+    val waves = Waves(this)
     val player = PlayerLink(this)
     val discover = Discover(this)
     val updater = Updater(this)

@@ -326,9 +326,10 @@ fun EpisodeRow(e: Episode, picks: EpisodePicks, inPodcast: Boolean = false) {
     }
     val busy = download != null || job != null || e.state is EpisodeState.Queued || e.state is EpisodeState.Processing
     val ready = e.state is EpisodeState.Ready
+    val art = if (e.hasArtwork) Cover.OfEpisode(e.key) else Cover.OfFeed(e.key.slug)
     Row(e.listed(), if (inPodcast) day(e.published) else "${day(e.published)}, ${e.podcast}", line, episode = e, picks = picks,
         cut = e.timeSaved.takeIf { it > 0 && !busy }, bad = e.state is EpisodeState.Failed, file = file,
-        cover = if (e.hasArtwork) Cover.OfEpisode(e.key) else Cover.OfFeed(e.key.slug), done = heard?.finished == true,
+        cover = art, done = heard?.finished == true,
         tools = {
             if (download != null) Tool(Icons.Close, "Stop the download") { m.cancelDownload(e.key) }
             else if (file) Tool(Icons.Trash, "Delete from this phone") { m.delete(listOf(e.key), fromServer = false) }
@@ -339,22 +340,23 @@ fun EpisodeRow(e: Episode, picks: EpisodePicks, inPodcast: Boolean = false) {
         when {
             e.state is EpisodeState.Queued || e.state is EpisodeState.Processing || job != null ->
                 Press(Icons.Close, "Stop processing") { m.cancel(e.key) }
-            file || ready || download != null -> PlayButton(e.listed())
+            file || ready || download != null -> PlayButton(e.listed(), art)
             else -> Press(Icons.Scissors, if (e.state is EpisodeState.Failed) "Try to remove ads again" else "Remove ads on the server", tint = colors.cut) { m.process(e) }
         }
     }
 }
 
 @Composable
-fun PlayButton(e: Listed) {
+fun PlayButton(e: Listed, cover: Cover = Cover.OfEpisode(e.key)) {
     val m = model
     val on = m.player.now?.key == e.key && m.player.playing
     val play = player(e)
+    val paint = paint(cover)
     Box(Modifier.size(48.dp).clip(CircleShape).clickable { if (on) m.player.toggle() else play() }
         .semantics { contentDescription = if (on) "Pause ${e.title}" else "Play ${e.title}" }, Alignment.Center) {
-        Box(Modifier.size(38.dp).clip(CircleShape).background(colors.accent), Alignment.Center) {
-            if (on && m.player.loading) CircularProgressIndicator(Modifier.size(20.dp), colors.onAccent, 2.dp)
-            else Icon(if (on) Icons.Pause else Icons.Play, null, Modifier.size(20.dp), tint = colors.onAccent)
+        Box(Modifier.size(38.dp).clip(CircleShape).background(paint.fill), Alignment.Center) {
+            if (on && m.player.loading) CircularProgressIndicator(Modifier.size(20.dp), paint.on, 2.dp)
+            else Icon(if (on) Icons.Pause else Icons.Play, null, Modifier.size(20.dp), tint = paint.on)
         }
     }
 }
@@ -399,9 +401,15 @@ private fun Row(
                 if (cut != null) Text("${length(cut)} cut", color = colors.cut, fontSize = 12.sp, maxLines = 1)
             }
             Text(e.title.ifEmpty { "Untitled episode" }, color = if (done) colors.text2 else colors.text, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // An episode that was started has its bar and what is left on a line of their own.
+            val heard = m.lists.listened[e.key]?.takeIf { !it.finished && it.position > 0 && it.duration > 0 && line.endsWith(" left") }
+            if (heard != null) Row(Modifier.padding(top = 4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                HeardBar(e.key, cover, (heard.position / heard.duration).toFloat())
+                Text(line, color = colors.text2, fontSize = 13.sp, maxLines = 1)
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (file) Icon(Icons.Phone, "On this phone", Modifier.padding(end = 4.dp).size(14.dp), tint = colors.ok)
-                Text(line, Modifier.weight(1f), color = if (bad) colors.dangerText else colors.text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (heard != null) "" else line, Modifier.weight(1f), color = if (bad) colors.dangerText else colors.text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!picking) {
                     if (star) StarTool(e)
                     tools()

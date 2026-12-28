@@ -229,6 +229,10 @@ impl Client {
         Ok((episode, details))
     }
 
+    pub(crate) async fn episode_json(&self, key: &EpisodeKey) -> Result<Value> {
+        json(self.get(&["feeds", &key.slug, "episodes", &key.episode_id])).await
+    }
+
     /// What the server wrote down while it went over an episode.
     pub async fn run_log(&self, key: &EpisodeKey, run: u32) -> Result<RunLog> {
         let run = run.to_string();

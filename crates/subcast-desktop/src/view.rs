@@ -155,10 +155,18 @@ fn window(app: &App) -> El<'_> {
         (Page::Licence(i), _) => crate::licences::one(*i),
         (Page::Server(area, tab), _) => crate::server_view::server_page(s, *area, *tab),
     };
+    // Pages about one podcast begin in the colour of its cover.
+    let of = match (&s.page, now) {
+        (Page::Podcast(slug), _) => Some(s.paint(&feed_key(slug))),
+        (Page::Episode(key), _) => Some(s.paint(key)),
+        (Page::Playing | Page::Narration, Some(now)) => Some(s.paint(&now.key)),
+        _ => None,
+    };
+    let back = of.map_or(look(SURFACE), |p| p.back);
     let main = container(stack![page, notice(app)])
         .width(Fill)
         .height(Fill)
-        .style(theme::panel(SURFACE, 0.0));
+        .style(theme::fade(back));
     // Reading along gets the whole width.
     let reading = s.page == Page::Narration && now.is_some();
     let side = (!reading).then(|| sidebar(app));
@@ -365,7 +373,7 @@ fn sidebar(app: &App) -> El<'_> {
         button(line)
             .width(Fill)
             .padding([pad, 12.0])
-            .style(theme::menu_place(color, on))
+            .style(theme::menu_place(on))
             .on_press(go)
     };
     let n = |count: fn(&Session) -> usize| s.map_or(0, count);
@@ -924,13 +932,18 @@ fn podcast_line<'a>(s: &'a Session, f: &'a Feed, details: bool) -> El<'a> {
     .into()
 }
 
+/// Stands for a podcast as a whole.
+fn feed_key(slug: &str) -> EpisodeKey {
+    EpisodeKey {
+        slug: slug.to_owned(),
+        episode_id: String::new(),
+    }
+}
+
 fn podcast<'a>(s: &'a Session, slug: &'a str) -> El<'a> {
     let feed = s.feeds.iter().find(|f| f.slug == slug);
     let name = feed.map_or(slug, Feed::name);
-    let show = EpisodeKey {
-        slug: slug.to_owned(),
-        episode_id: String::new(),
-    };
+    let show = feed_key(slug);
     let mut about = s.details_of(&show).unwrap_or_default();
     let author = if about.author.is_empty() {
         feed.and_then(|f| f.author.clone()).unwrap_or_default()
@@ -948,11 +961,19 @@ fn podcast<'a>(s: &'a Session, slug: &'a str) -> El<'a> {
         b(name, 28),
         (!author.is_empty()).then(|| t(author, 14, TEXT2)),
         line(facts.join("  ·  "), 14, TEXT3, FONT),
-        (about != Details::default()).then(|| btn(
-            toggle,
-            Kind::Quiet(true),
-            Some(Message::Ui(Event::ToggleAbout))
-        )),
+        row![
+            (!s.episodes.is_empty()).then(|| btn(
+                "Play all",
+                Kind::Cover(s.paint(&show)),
+                Some(extras::more(More::PlayAll))
+            )),
+            (about != Details::default()).then(|| btn(
+                toggle,
+                Kind::Quiet(true),
+                Some(Message::Ui(Event::ToggleAbout))
+            )),
+        ]
+        .spacing(8),
     ]
     .width(Fill);
     let back = icon_btn(
@@ -1152,7 +1173,7 @@ fn episode<'a>(s: &'a Session, key: &'a EpisodeKey) -> El<'a> {
     let cover = mouse_area(episode_cover(s, key, podcast, 96.0))
         .interaction(iced::mouse::Interaction::Pointer)
         .on_press(show.clone());
-    let from = button(t(podcast, 15, ACCENT))
+    let from = button(t(podcast, 15, s.paint(key).ink))
         .padding(0)
         .style(|_, _| button::Style::default())
         .on_press(show);
@@ -1170,8 +1191,9 @@ fn episode<'a>(s: &'a Session, key: &'a EpisodeKey) -> El<'a> {
     };
     let chapters = (!d.chapters.is_empty()).then(|| {
         let all = std::mem::take(&mut d.chapters);
+        let ink = s.paint(key).ink;
         let rows = all.into_iter().map(|c| {
-            let at = t(format::duration(c.start_time), 14, ACCENT).width(70);
+            let at = t(format::duration(c.start_time), 14, ink).width(70);
             button(row![at, t(c.title, 14, TEXT).width(Fill)].spacing(8))
                 .padding([6, 8])
                 .width(Fill)
@@ -1396,21 +1418,25 @@ pub fn known_row<'a>(s: &'a Session, key: &EpisodeKey, buttons: Vec<El<'a>>) -> 
     let info = s.known.get(key)?;
     let current = s.now.as_ref().is_some_and(|n| n.key == *key);
     let names = column![
-        title(&info.title, key, if current { ACCENT } else { TEXT }),
+        title(
+            &info.title,
+            key,
+            if current { s.paint(key).ink } else { TEXT }
+        ),
         line(&info.podcast, 13, TEXT2, FONT)
     ]
     .spacing(2);
     let state = if let Some(a) = s.active.get(key) {
-        t(format!("Downloading {}", percent(a)), 13, ACCENT)
+        row![t(format!("Downloading {}", percent(a)), 13, ACCENT)]
     } else {
         let left = format::remaining(s.listened.get(key).copied(), info.duration);
-        t(left, 13, TEXT2)
+        row![heard_bar(s, key), t(left, 13, TEXT2)].spacing(8)
     };
     let cells = row![
         episode_cover(s, key, &info.podcast, 44.0),
         names,
         star_btn(s, key),
-        state.width(140),
+        state.width(210).align_y(Center),
         row(buttons).push(more_btn(key)).spacing(4)
     ];
     let row = container(cells.spacing(12).align_y(Center)).padding([6, 12]);
@@ -1599,26 +1625,31 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
         .unwrap_or_default();
     // The page itself says which podcast it is, unless the rows come from many.
     let from = (key.slug != slug).then(|| s.podcast_name(&key.slug).to_owned());
-    let details = [
-        (from.unwrap_or_default(), TEXT2),
-        (date, TEXT2),
-        (length, TEXT2),
-        (cut, CUT),
-        (
-            if s.archived.contains(&key) {
-                "Archived".into()
-            } else {
-                String::new()
-            },
-            TEXT3,
-        ),
-        (e.error.clone().unwrap_or_default(), DANGER_TEXT),
+    let archived = if s.archived.contains(&key) {
+        "Archived"
+    } else {
+        ""
+    };
+    let word = |text: String, color| {
+        let some = !text.is_empty();
+        some.then(|| t(text, 13, color).wrapping(Wrapping::None))
+    };
+    let details = row![
+        word(from.unwrap_or_default(), TEXT2),
+        word(date, TEXT2),
+        // The time that is left has its bar beside it.
+        row![heard_bar(s, &key), word(length, TEXT2)].spacing(8),
+        word(cut, CUT),
+        word(archived.into(), TEXT3),
+        word(e.error.clone().unwrap_or_default(), DANGER_TEXT),
     ];
-    let details = details.into_iter().filter(|(text, _)| !text.is_empty());
-    let details = details.map(|(text, color)| t(text, 13, color).wrapping(Wrapping::None).into());
     let names = column![
-        title(&e.title, &key, if current { ACCENT } else { TEXT }),
-        container(row(details).spacing(14)).width(Fill).clip(true)
+        title(
+            &e.title,
+            &key,
+            if current { s.paint(&key).ink } else { TEXT }
+        ),
+        container(details.spacing(14)).width(Fill).clip(true)
     ]
     .spacing(2);
     let cells = row![
@@ -1646,12 +1677,38 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
 /// Shows pause while this very episode is playing.
 pub fn play_btn<'a>(s: &Session, key: &EpisodeKey) -> El<'a> {
     let playing = s.now.as_ref().is_some_and(|n| n.key == *key && n.playing);
-    let on = Event::Play(key.clone());
+    let (on, ink) = (Event::Play(key.clone()), s.paint(key).ink);
     if playing {
-        icon_btn(icon!("pause", 18, ACCENT), "Pause", on)
+        icon_btn(icon!("pause", 18, ink), "Pause", on)
     } else {
-        icon_btn(icon!("play", 18, TEXT), "Play", on)
+        icon_btn(icon!("play", 18, ink), "Play", on)
     }
+}
+
+/// How far an episode that was started has been heard. The small picture is how it sounds.
+pub fn heard_bar<'a>(s: &Session, key: &EpisodeKey) -> Option<El<'a>> {
+    let l = s.listened.get(key).filter(|l| !l.finished)?;
+    if l.position < 1.0 || l.duration <= 0.0 {
+        return None;
+    }
+    let (paint, part) = (s.paint(key), l.position / l.duration);
+    let bar = match s.shapes.small(key, &paint, part) {
+        Some(picture) => image(picture)
+            .width(96)
+            .height(18)
+            .content_fit(ContentFit::Fill)
+            .into(),
+        None => container(
+            progress_bar(0.0..=1.0, part as f32)
+                .length(96)
+                .girth(4)
+                .style(theme::bar(paint.fill)),
+        )
+        .height(18)
+        .align_y(Center)
+        .into(),
+    };
+    Some(bar)
 }
 
 fn percent(a: &Active) -> String {
@@ -1725,6 +1782,7 @@ fn downloads(s: &Session) -> El<'_> {
             episode_cover(s, &d.key, &d.podcast, 44.0),
             body,
             star_btn(s, &d.key),
+            heard_bar(s, &d.key),
             t(
                 format::remaining(s.listened.get(&d.key).copied(), None),
                 13,

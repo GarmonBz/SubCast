@@ -462,6 +462,9 @@ fn run(v: &Value) -> Run {
 }
 
 /// Everything the server took for an ad, whatever became of it.
+/// What became of an ad that is still there, but with a beep over it.
+pub(crate) const BEEPED: &str = "Beeped over";
+
 pub(crate) fn found(v: &Value) -> Vec<Found> {
     let lists = [
         ("adMarkers", "Cut out"),
@@ -480,7 +483,7 @@ pub(crate) fn found(v: &Value) -> Vec<Found> {
             }
             let action = word(&m["actionApplied"]);
             let fate = match (key, action) {
-                ("adMarkers", "beep") => "Beeped over",
+                ("adMarkers", "beep") => BEEPED,
                 ("adMarkers", "keep" | "mark") => "Left in",
                 _ => fate,
             };
@@ -505,7 +508,7 @@ pub(crate) fn found(v: &Value) -> Vec<Found> {
                 start,
                 end,
                 fate: fate.into(),
-                cut: matches!(fate, "Cut out" | "Beeped over"),
+                cut: matches!(fate, "Cut out" | BEEPED),
                 text,
             });
         }

@@ -78,7 +78,9 @@ import app.subcast.ui.SubCastTheme
 import app.subcast.ui.SyncScreen
 import app.subcast.ui.Ticking
 import app.subcast.ui.UpNextScreen
+import app.subcast.ui.Painted
 import app.subcast.ui.colors
+import app.subcast.ui.fade
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.receiveAsFlow
 
@@ -165,12 +167,12 @@ class MainActivity : ComponentActivity() {
             },
             bottomBar = {
                 if (!full) Column(Modifier.background(colors.bg)) {
-                    MiniPlayer()
+                    m.player.now?.let { Painted(Cover.OfEpisode(it.key)) { MiniPlayer() } }
                     NavigationBar(containerColor = colors.bg) {
                         val tab = m.stack.first()
                         @Composable fun entry(to: Screen, icon: ImageVector, tint: Color, name: String) =
                             NavigationBarItem(tab == to, { m.tab(to) }, { Icon(icon, null, tint = tint) }, label = { Text(name, maxLines = 1) })
-                        entry(Screen.Podcasts, Icons.Podcasts, colors.accentText, "Podcasts")
+                        entry(Screen.Podcasts, Icons.Podcasts, colors.place.podcasts, "Podcasts")
                         entry(Screen.Playlists, Icons.Playlist, colors.place.new, "Playlists")
                         entry(Screen.Discover, Icons.Compass, colors.place.discover, "Discover")
                         entry(Screen.UpNext, Icons.Queue, colors.place.upNext, "Up next")
@@ -179,7 +181,14 @@ class MainActivity : ComponentActivity() {
                 }
             },
         ) { inside ->
-            Box(Modifier.fillMaxSize().then(if (screen == Screen.Player && connected) Modifier else Modifier.padding(inside))) {
+            // Pages about one podcast begin in the colour of its cover, up to behind the clock.
+            val of = when (screen) {
+                is Screen.Podcast -> Cover.OfFeed(screen.slug)
+                is Screen.Episode -> Cover.OfEpisode(screen.episode.key)
+                else -> null
+            }
+            val behind = if (of != null && connected) Modifier.background(fade(of)) else Modifier
+            Box(Modifier.fillMaxSize().then(behind).then(if (screen == Screen.Player && connected) Modifier else Modifier.padding(inside))) {
                 if (!connected) ConnectScreen()
                 // Scroll positions and searches survive going deeper and back.
                 else saved.SaveableStateProvider(screen.toString()) { Show(screen) }
@@ -193,7 +202,7 @@ class MainActivity : ComponentActivity() {
         Screen.Playlists -> PlaylistsScreen()
         Screen.Discover -> DiscoverScreen()
         Screen.Profile -> ProfileScreen()
-        is Screen.Podcast -> PodcastScreen(screen.slug)
+        is Screen.Podcast -> Painted(Cover.OfFeed(screen.slug)) { PodcastScreen(screen.slug) }
         is Screen.Chart -> ChartScreen(screen.genre)
         Screen.Categories -> CategoriesScreen()
         is Screen.Preview -> PreviewScreen(screen.show)
@@ -204,7 +213,7 @@ class MainActivity : ComponentActivity() {
         is Screen.Missed -> MissedScreen(screen)
         is Screen.ShowSettings -> ShowSettingsScreen(screen.slug)
         is Screen.Each -> EachScreen(screen.what)
-        is Screen.Episode -> EpisodeScreen(screen.episode)
+        is Screen.Episode -> Painted(Cover.OfEpisode(screen.episode.key)) { EpisodeScreen(screen.episode) }
         Screen.NewReleases -> NewReleasesScreen()
         Screen.InProgress -> InProgressScreen()
         Screen.Downloads -> DownloadsScreen()
@@ -221,7 +230,7 @@ class MainActivity : ComponentActivity() {
         Screen.SignIn -> ConnectScreen()
         Screen.ServerJobs -> ServerScreen()
         Screen.Sync -> SyncScreen()
-        Screen.Player -> PlayerScreen()
+        Screen.Player -> model.player.now.let { now -> if (now == null) PlayerScreen() else Painted(Cover.OfEpisode(now.key)) { PlayerScreen() } }
         Screen.Licences -> LicencesScreen()
         is Screen.Licence -> LicenceScreen(screen.of)
     }

@@ -66,7 +66,7 @@ fun PreviewScreen(show: Show) {
     val art = Cover.OfShow(show.artworkUrl.ifEmpty { found?.artworkUrl.orEmpty() })
     val about = found?.details?.description?.ifEmpty { null } ?: show.description
     val link = found?.details?.link.orEmpty().takeIf { it.startsWith("http://") || it.startsWith("https://") }
-    val glow = (cover(art)?.color ?: colors.raised).copy(alpha = .45f).compositeOver(colors.bg)
+    val glow = paint(art).back
     val listed = remember(found, search) {
         found?.episodes.orEmpty().withIndex().filter { search.isBlank() || it.value.title.contains(search.trim(), ignoreCase = true) }
     }

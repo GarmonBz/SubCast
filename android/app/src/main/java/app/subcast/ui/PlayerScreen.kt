@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -72,9 +73,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -101,6 +104,7 @@ import app.subcast.Screen
 import app.subcast.chapterAfter
 import app.subcast.chapterBefore
 import app.subcast.clock
+import app.subcast.core.EpisodeKey
 import app.subcast.core.Listed
 import app.subcast.core.Passage
 import app.subcast.download
@@ -128,7 +132,7 @@ fun MiniPlayer() {
     var menu by remember { mutableStateOf(false) }
     val art = Cover.OfEpisode(now.key)
     // A touch of the cover's colour, as in the player.
-    val back = (cover(art)?.color ?: colors.raised).copy(alpha = .22f).compositeOver(colors.raised)
+    val back = lerp(colors.surface, paint(art).back, .5f)
     Box(Modifier.padding(horizontal = 8.dp).padding(bottom = 6.dp)) {
         Column(
             Modifier.clip(RoundedCornerShape(14.dp)).background(back)
@@ -219,8 +223,6 @@ fun PlayerScreen() {
         }
     }
     val art = Cover.OfEpisode(now.key)
-    // Mostly background, so the text stays readable on every cover.
-    val glow = (cover(art)?.color ?: colors.raised).copy(alpha = .35f).compositeOver(colors.bg)
     // The panel begins above the system's own bar.
     val below = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
     BottomSheetScaffold(
@@ -240,7 +242,7 @@ fun PlayerScreen() {
                 } } }
             }
         },
-        modifier = Modifier.background(Brush.verticalGradient(listOf(glow, colors.bg))),
+        modifier = Modifier.background(fade(art)),
         scaffoldState = sheet,
         sheetPeekHeight = PEEK + below,
         sheetShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
@@ -267,7 +269,7 @@ fun PlayerScreen() {
             // Only moves the audio when the finger lets go.
             var drag by remember(now.key) { mutableStateOf<Double?>(null) }
             val at = drag ?: p.position
-            SeekBar(at, p.duration, starts, { drag = it }) { p.seekTo(it) }
+            SeekBar(now.key, art, at, p.duration, starts, { drag = it }) { p.seekTo(it) }
             Row(Modifier.fillMaxWidth()) {
                 Text(clock(at), color = colors.text2, fontSize = 13.sp)
                 val under = drag?.let { d -> chapters.lastOrNull { it.start <= d }?.title }.orEmpty()
@@ -382,14 +384,22 @@ private fun SpeedSheet(close: () -> Unit) = ModalBottomSheet(close, sheetState =
     }
 }
 
-/** The progress bar, with a gap where a chapter begins. */
+private val MARK = Color(0xFFFF3341)
+/** The marks of the chapters reach above the sound. */
+private val ABOVE = 7.dp
+private val WAVE = 48.dp
+
+/** How the episode sounds, with a red mark where a chapter begins. A plain bar while that is not known. */
 @Composable
-private fun SeekBar(at: Double, duration: Double, starts: List<Double>, drag: (Double?) -> Unit, seek: (Double) -> Unit) {
+private fun SeekBar(key: EpisodeKey, cover: Cover, at: Double, duration: Double, starts: List<Double>, drag: (Double?) -> Unit, seek: (Double) -> Unit) {
     val parts = remember(starts, duration) { segments(starts, duration) }
-    val (done, rest, knob) = Triple(colors.accentText, colors.line, colors.text)
+    val (paint, knob) = paint(cover) to colors.text
     val now by rememberUpdatedState(at)
+    val sound = wave(key, urgent = true)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val picture = picture(sound, maxWidth, WAVE)
     Canvas(
-        Modifier.fillMaxWidth().height(36.dp)
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).height(WAVE + ABOVE).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .semantics {
                 contentDescription = "Position"
                 stateDescription = "${clock(now)} of ${clock(duration)}"
@@ -409,18 +419,29 @@ private fun SeekBar(at: Double, duration: Double, starts: List<Double>, drag: (D
                 }
             },
     ) {
-        val gap = 3.dp.toPx()
-        fun x(time: Double) = (time / duration * size.width).toFloat()
-        for (part in parts) {
-            val here = at >= part.start && at < part.endInclusive
-            val high = (if (here && parts.size > 1) 9.dp else 5.dp).toPx()
-            val from = x(part.start)
-            val to = maxOf(x(part.endInclusive) - if (part.endInclusive < duration) gap else 0f, from + 1f)
-            fun piece(end: Float, color: Color) = drawRoundRect(color, Offset(from, center.y - high / 2), Size(end - from, high), CornerRadius(high / 2))
-            piece(to, rest)
-            if (at > part.start) piece(x(at).coerceIn(from, to), done)
+        val (above, high) = ABOVE.toPx() to WAVE.toPx()
+        val middle = above + high / 2
+        val here = if (duration > 0) (at / duration).coerceIn(0.0, 1.0).toFloat() * size.width else 0f
+        if (picture != null) sound(picture, here, above, paint) else {
+            val thick = 5.dp.toPx()
+            fun bar(end: Float, color: Color) = drawRoundRect(color, Offset(0f, middle - thick / 2), Size(end, thick), CornerRadius(thick / 2))
+            bar(size.width, paint.rest)
+            bar(here, paint.fill)
         }
-        if (duration > 0) drawCircle(knob, 8.dp.toPx(), Offset(x(at.coerceIn(0.0, duration)).coerceIn(8.dp.toPx(), size.width - 8.dp.toPx()), center.y))
+        val reach = if (picture != null) high else 18.dp.toPx()
+        for (part in parts.drop(1)) {
+            val x = (part.start / duration * size.width).toFloat()
+            val top = middle - reach / 2
+            // The page shows through beside the mark.
+            drawRect(Color.Black, Offset(x - 3.dp.toPx(), top), Size(6.dp.toPx(), reach), blendMode = BlendMode.Clear)
+            drawRect(MARK, Offset(x - 1.dp.toPx(), top - 5.dp.toPx()), Size(2.dp.toPx(), reach + 5.dp.toPx()))
+            drawRoundRect(MARK, Offset(x - 3.5.dp.toPx(), top - 7.dp.toPx()), Size(7.dp.toPx(), 5.dp.toPx()), CornerRadius(1.dp.toPx()))
+        }
+        if (duration > 0) {
+            if (picture != null) drawRoundRect(knob, Offset((here - 1.25.dp.toPx()).coerceIn(0f, size.width - 2.5.dp.toPx()), above), Size(2.5.dp.toPx(), high), CornerRadius(1.dp.toPx()))
+            else drawCircle(knob, 8.dp.toPx(), Offset(here.coerceIn(8.dp.toPx(), size.width - 8.dp.toPx()), middle))
+        }
+    }
     }
 }
 

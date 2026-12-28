@@ -1293,3 +1293,43 @@ async fn deleting_tells_what_was_gone_already_from_what_is_busy() {
     );
     assert_eq!(report.deleted, [key("a", "1"), key("a", "2")]);
 }
+
+#[tokio::test]
+async fn the_shape_of_an_episode_leaves_out_its_ads_and_is_asked_for_once() {
+    let server = MockServer::start().await;
+    let ok = |body| ResponseTemplate::new(200).set_body_json(body);
+    // 1000 seconds, with 100 seconds of loud ads that were cut out.
+    let peaks: Vec<f32> = (0..1000)
+        .map(|i| if (200..300).contains(&i) { 1.0 } else { 0.3 })
+        .collect();
+    mount(
+        &server,
+        "GET",
+        "/api/v1/feeds/a/episodes/1",
+        ok(json!({
+            "originalDuration": 1000.0, "newDuration": 900.0,
+            "adMarkers": [{ "start": 200.0, "end": 300.0, "was_cut": true }],
+        })),
+    )
+    .await;
+    mount(
+        &server,
+        "GET",
+        "/api/v1/feeds/a/episodes/1/peaks",
+        ok(json!({ "resolutionMs": 1000, "peaks": peaks })),
+    )
+    .await;
+    let (client, store) = (client(&server), Store::in_memory().unwrap());
+    let known = key("a", "1");
+    let ask = |length| wave(&client, &store, &known, None, length, false);
+    let first = ask(None).await.unwrap().expect("a shape");
+    assert_eq!((first.length, first.peaks.len()), (900.0, 900));
+    // Without the ads all of it is equally loud.
+    assert!(first.peaks.iter().all(|p| *p == 255));
+    // Each request may come once only.
+    assert_eq!(ask(Some(900.4)).await.unwrap(), Some(first));
+
+    // The server has no such episode, and nothing was downloaded.
+    let gone = wave(&client, &store, &key("a", "2"), None, None, true).await;
+    assert!(!matches!(gone, Ok(Some(_))));
+}
