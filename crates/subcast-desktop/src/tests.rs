@@ -2481,13 +2481,14 @@ async fn a_new_version_is_offered_on_the_main_screen() {
 }
 
 /// A cover of one colour with a dark circle on it.
-fn painted(color: [u8; 3]) -> image::Handle {
+/// A record in the second colour.
+fn painted(color: [u8; 3], second: [u8; 3]) -> image::Handle {
     let pixels = (0..336 * 336).flat_map(|i| {
         let (x, y) = ((i % 336) as f32 - 220.0, (i / 336) as f32 - 140.0);
         let far = (x * x + y * y).sqrt();
         let [r, g, b] = match far {
             ..38.0 => [233, 220, 200],
-            38.0..95.0 => color.map(|c| c / 5),
+            38.0..95.0 => second,
             _ => color,
         };
         [r, g, b, 255]
@@ -2546,7 +2547,9 @@ fn covers_and_sound(light: bool) {
     s.unfinished = vec![key("1"), key("2")];
     let now = s.now.as_mut().unwrap();
     (now.position, now.duration) = (984.0, 2811.0);
-    let starts = [0.0, 253.0, 620.0, 871.0, 1321.0, 1690.0, 2080.0, 2470.0];
+    let starts = [
+        0.0, 253.0, 300.0, 620.0, 871.0, 1321.0, 1690.0, 2080.0, 2470.0,
+    ];
     let chapter = |(i, start_time)| minuspod_core::Chapter {
         title: format!("Part {}", i + 1),
         start_time,
@@ -2570,15 +2573,15 @@ fn covers_and_sound(light: bool) {
         let _ = app.event(Event::Wave(key(k), Ok(Some(wave.clone()))));
     }
     let colors = [
-        ("orange", [214, 102, 0]),
-        ("teal", [15, 124, 112]),
-        ("yellow", [250, 220, 40]),
-        ("grey", [120, 120, 120]),
+        ("orange", [214, 102, 0], [20, 150, 142]),
+        ("teal", [15, 124, 112], [3, 24, 22]),
+        ("yellow", [250, 220, 40], [190, 30, 50]),
+        ("grey", [120, 120, 120], [24, 24, 24]),
     ];
     theme::set_light(light);
     let end = if light { "-light" } else { "" };
-    for (name, color) in colors {
-        let _ = app.event(Event::Artwork(feed(), Ok(Some(painted(color)))));
+    for (name, color, second) in colors {
+        let _ = app.event(Event::Artwork(feed(), Ok(Some(painted(color, second)))));
         let paint = app.session.as_ref().unwrap().paint(&key("1"));
         assert_eq!(paint == theme::paint(None), name == "grey");
         app.session.as_mut().unwrap().page = podcast.clone();

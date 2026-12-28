@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use iced::widget::image::Handle;
-use minuspod_core::{Client, Directory, EpisodeKey, Error, Rgb, cover_color};
+use minuspod_core::{Client, CoverColor, Directory, EpisodeKey, Error, cover_color};
 use tokio::sync::Semaphore;
 
 /// Twice the size on screen, so covers stay sharp on a scaled display.
@@ -69,8 +69,8 @@ fn shrink(bytes: &[u8], size: u32) -> Option<Handle> {
     ))
 }
 
-/// The colour that stands out most. A few thousand pixels are enough to tell.
-pub fn color(picture: &Handle) -> Option<Rgb> {
+/// The colours that stand out most. A few thousand pixels are enough to tell.
+pub fn color(picture: &Handle) -> Option<CoverColor> {
     let Handle::Rgba { pixels, .. } = picture else {
         return None;
     };

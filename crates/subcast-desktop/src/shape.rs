@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// As wide as fits into one piece of the graphics memory that iced uses.
-const WIDE: (u32, u32) = (2000, 88);
+const WIDE: (u32, u32) = (2000, 66);
 /// Twice the size on screen, to stay sharp on a scaled display.
 const SMALL: (u32, u32) = (192, 36);
 /// How many of the episodes that were started get one. The others are far down the list.
@@ -148,7 +148,10 @@ mod tests {
 
     #[test]
     fn a_picture_has_the_heard_part_in_the_colour_of_the_cover() {
-        let paint = theme::paint(Some([214, 102, 0]));
+        let paint = theme::paint(Some(minuspod_core::CoverColor {
+            main: [214, 102, 0],
+            second: None,
+        }));
         let key = EpisodeKey {
             slug: "a".into(),
             episode_id: "1".into(),

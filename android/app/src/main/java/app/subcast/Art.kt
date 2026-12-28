@@ -6,6 +6,7 @@ import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.scale
+import app.subcast.core.CoverColor
 import app.subcast.core.EpisodeKey
 import app.subcast.core.SubCastException
 import app.subcast.core.coverColor
@@ -25,8 +26,8 @@ sealed interface Cover {
 
 /** Covers, kept in memory and in the cache folder. */
 class Art(private val model: Model) {
-    /** `color` is the one that stands out, as 0xRRGGBB. Grey covers have none. */
-    class Picture(val image: ImageBitmap, val color: UInt?)
+    /** Grey covers have no `color`. */
+    class Picture(val image: ImageBitmap, val color: CoverColor?)
 
     private val memory = LruCache<Cover, Picture>(150)
     private val missing = HashSet<Cover>()

@@ -50,6 +50,20 @@ pub struct CoverPaint {
     pub on: u32,
     pub ink: u32,
     pub back: u32,
+    /// The chapters, and what is written on them.
+    pub mark: u32,
+    pub on_mark: u32,
+}
+
+/// The colours of a cover. `second` is clearly different from `main`, if there is such a one.
+#[derive(uniffi::Record)]
+pub struct CoverColor {
+    pub main: u32,
+    pub second: Option<u32>,
+}
+
+fn whole([r, g, b]: core::Rgb) -> u32 {
+    u32::from_be_bytes([0, r, g, b])
 }
 
 fn parts(color: u32) -> core::Rgb {
@@ -57,24 +71,79 @@ fn parts(color: u32) -> core::Rgb {
     [r, g, b]
 }
 
-/// The colour that stands out most among these pixels. None if all is black, white or grey.
+/// The colours that stand out most among these pixels. None if all is black, white or grey.
 #[uniffi::export]
-pub fn cover_color(pixels: Vec<i32>) -> Option<u32> {
+pub fn cover_color(pixels: Vec<i32>) -> Option<CoverColor> {
     let all = pixels.into_iter().map(|p| parts(p as u32));
-    core::cover_color(all).map(|[r, g, b]| u32::from_be_bytes([0, r, g, b]))
+    core::cover_color(all).map(|c| CoverColor {
+        main: whole(c.main),
+        second: c.second.map(whole),
+    })
 }
 
 /// `accent` is for covers without a colour.
 #[uniffi::export]
-pub fn cover_paint(color: Option<u32>, accent: u32, light: bool) -> CoverPaint {
-    let p = core::cover_paint(color.map(parts), parts(accent), light);
-    let [fill, on, ink, back] =
-        [p.fill, p.on, p.ink, p.back].map(|[r, g, b]| u32::from_be_bytes([0, r, g, b]));
+pub fn cover_paint(color: Option<CoverColor>, accent: u32, light: bool) -> CoverPaint {
+    let color = color.map(|c| core::CoverColor {
+        main: parts(c.main),
+        second: c.second.map(parts),
+    });
+    let p = core::cover_paint(color, parts(accent), light);
     CoverPaint {
-        fill,
-        on,
-        ink,
-        back,
+        fill: whole(p.fill),
+        on: whole(p.on),
+        ink: whole(p.ink),
+        back: whole(p.back),
+        mark: whole(p.mark),
+        on_mark: whole(p.on_mark),
+    }
+}
+
+/// A chapter's number, or the first and last of some that are too close together.
+#[derive(uniffi::Record)]
+pub struct ChapterTab {
+    pub text: String,
+    pub left: f32,
+    pub width: f32,
+}
+
+#[derive(uniffi::Record)]
+pub struct ClockMark {
+    pub text: String,
+    pub center: f32,
+}
+
+/// What goes below the sound of an episode. `lines` is where the chapters start.
+#[derive(uniffi::Record)]
+pub struct ChapterMarks {
+    pub lines: Vec<f32>,
+    pub tabs: Vec<ChapterTab>,
+    pub times: Vec<ClockMark>,
+}
+
+/// `starts` and `length` are in seconds, `width` and the answer in dp.
+#[uniffi::export]
+pub fn chapter_marks(starts: Vec<f64>, length: f64, width: f32) -> ChapterMarks {
+    let style = core::TabStyle {
+        least: 18.0,
+        digit: 7.2,
+        clock: 6.4,
+        shared: false,
+    };
+    let core::Marks { lines, tabs, times } = core::chapter_marks(&starts, length, width, &style);
+    let tabs = tabs.into_iter().map(|t| ChapterTab {
+        text: t.text,
+        left: t.left,
+        width: t.width,
+    });
+    let times = times.into_iter().map(|t| ClockMark {
+        text: t.text,
+        center: t.center,
+    });
+    ChapterMarks {
+        lines,
+        tabs: tabs.collect(),
+        times: times.collect(),
     }
 }
 

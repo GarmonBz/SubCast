@@ -3,6 +3,15 @@
 /// Red, green and blue.
 pub type Rgb = [u8; 3];
 
+/// The colours of one cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoverColor {
+    /// The one that stands out most.
+    pub main: Rgb,
+    /// The next one that is clearly different, if there is any.
+    pub second: Option<Rgb>,
+}
+
 /// What to paint with beside one cover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CoverPaint {
@@ -14,6 +23,10 @@ pub struct CoverPaint {
     pub ink: Rgb,
     /// The top of the page behind the cover. It fades into the usual background.
     pub back: Rgb,
+    /// The chapters. It can be told from `fill`.
+    pub mark: Rgb,
+    /// What is written on `mark`.
+    pub on_mark: Rgb,
 }
 
 const DARK: [Rgb; 3] = [[0x15, 0x18, 0x1D], [0x27, 0x2C, 0x34], [0xB4, 0xBB, 0xC6]];
@@ -21,6 +34,10 @@ const LIGHT: [Rgb; 3] = [[0xE9, 0xEC, 0xF2], [0xDF, 0xE4, 0xEC], [0x45, 0x4D, 0x
 /// For covers without a colour.
 const GREY: Rgb = [0x7A, 0x82, 0x8E];
 const BINS: usize = 24;
+/// From this far apart, two hues are two colours.
+const DIFFERENT: f32 = 0.07;
+/// How far the hue is turned if a cover has only one.
+const TURN: f32 = 0.14;
 
 fn hsl([r, g, b]: Rgb) -> (f32, f32, f32) {
     let [r, g, b] = [r, g, b].map(|v| f32::from(v) / 255.0);
@@ -73,8 +90,14 @@ fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     [part(0), part(1), part(2)]
 }
 
-/// The colour that stands out most on a cover. None if it is black, white or grey.
-pub fn cover_color(pixels: impl IntoIterator<Item = Rgb>) -> Option<Rgb> {
+/// How far two hues are apart, at most half a turn.
+fn apart(a: f32, b: f32) -> f32 {
+    let d = (a - b).rem_euclid(1.0);
+    d.min(1.0 - d)
+}
+
+/// The colours that stand out most on a cover. None if it is black, white or grey.
+pub fn cover_color(pixels: impl IntoIterator<Item = Rgb>) -> Option<CoverColor> {
     let mut bins = [(0.0_f32, [0.0_f32; 3]); BINS];
     let mut all = 0.0;
     for p in pixels {
@@ -91,17 +114,29 @@ pub fn cover_color(pixels: impl IntoIterator<Item = Rgb>) -> Option<Rgb> {
         }
     }
     // A hue at the edge of two bins counts as much as any other.
-    let around =
-        |i: usize| bins[i].0 + (bins[(i + 1) % BINS].0 + bins[(i + BINS - 1) % BINS].0) / 2.0;
-    let best = (0..BINS).max_by(|a, b| around(*a).total_cmp(&around(*b)))?;
-    let (weight, sum) = bins[best];
-    (weight > 0.0 && around(best) > all * 0.02).then(|| sum.map(|v| (v / weight).round() as u8))
+    let strongest = |bins: &[(f32, [f32; 3]); BINS], least: f32| {
+        let around =
+            |i: usize| bins[i].0 + (bins[(i + 1) % BINS].0 + bins[(i + BINS - 1) % BINS].0) / 2.0;
+        let best = (0..BINS).max_by(|a, b| around(*a).total_cmp(&around(*b)))?;
+        let (weight, sum) = bins[best];
+        let color = sum.map(|v| (v / weight).round() as u8);
+        (weight > 0.0 && around(best) > least).then_some((best, color, around(best)))
+    };
+    let (best, main, weight) = strongest(&bins, all * 0.02)?;
+    // Shades of the first one do not count as another.
+    for near in [BINS - 1, 0, 1] {
+        bins[(best + near) % BINS] = (0.0, [0.0; 3]);
+    }
+    let second = strongest(&bins, (all * 0.01).max(weight * 0.06));
+    let second = second.map(|(_, color, _)| color);
+    let second = second.filter(|c| apart(hsl(*c).0, hsl(main).0) >= DIFFERENT);
+    Some(CoverColor { main, second })
 }
 
 /// `color` is the cover's, and `accent` the listener's own choice, for covers that have none.
-pub fn cover_paint(color: Option<Rgb>, accent: Rgb, light: bool) -> CoverPaint {
+pub fn cover_paint(color: Option<CoverColor>, accent: Rgb, light: bool) -> CoverPaint {
     let [page, raised, text] = if light { LIGHT } else { DARK };
-    let (hue, strong, bright) = hsl(color.unwrap_or(accent));
+    let (hue, strong, bright) = hsl(color.map_or(accent, |c| c.main));
     // Strong enough to be seen as a colour, and not so strong that it glares.
     let strong = strong.clamp(0.5, 0.95);
     // What is written on it is white or nearly black, whichever is easier to read.
@@ -139,11 +174,38 @@ pub fn cover_paint(color: Option<Rgb>, accent: Rgb, light: bool) -> CoverPaint {
         }
         share -= 0.02;
     };
+    // Never pale, and clear of both the page and the colour behind the cover.
+    let marked = |hue: f32, strong: f32, bright: f32| {
+        let strong = strong.clamp(0.62, 0.95);
+        let mut bright = bright.clamp(0.4, 0.55);
+        loop {
+            let c = rgb(hue, strong, bright);
+            let clear = contrast(c, page) >= 3.6 && contrast(c, back) >= 2.2;
+            if clear && contrast(c, written(c)) >= 4.5 || !(0.2..=0.7).contains(&bright) {
+                return c;
+            }
+            bright += if light { -0.01 } else { 0.01 };
+        }
+    };
+    let mark = if let Some(second) = color.and_then(|c| c.second) {
+        let (hue, strong, bright) = hsl(second);
+        marked(hue, strong, bright)
+    } else {
+        // Whichever neighbour is easier to tell from it.
+        let [a, b] = [hue + TURN, hue - TURN].map(|h| marked(h.rem_euclid(1.0), strong, bright));
+        if contrast(a, fill) >= contrast(b, fill) {
+            a
+        } else {
+            b
+        }
+    };
     CoverPaint {
         fill,
         on,
         ink,
         back,
+        mark,
+        on_mark: written(mark),
     }
 }
 
@@ -175,7 +237,12 @@ mod tests {
         let cover = std::iter::repeat_n([20, 20, 20], 600)
             .chain(std::iter::repeat_n(orange, 300))
             .chain(std::iter::repeat_n([30, 60, 200], 100));
-        assert_eq!(cover_color(cover), Some(orange));
+        let found = cover_color(cover).unwrap();
+        assert_eq!(found.main, orange);
+        assert_eq!(found.second, Some([30, 60, 200]));
+        // Lighter and darker is still one colour.
+        let shades = [[214, 102, 0], [150, 71, 0], [240, 130, 30]];
+        assert_eq!(cover_color(shades).unwrap().second, None);
         assert_eq!(cover_color(std::iter::repeat_n([90, 92, 95], 100)), None);
         assert_eq!(cover_color([]), None);
     }
@@ -183,21 +250,37 @@ mod tests {
     #[test]
     fn everything_can_be_read_beside_every_cover() {
         let accent = [0x4A, 0x9A, 0xEB];
+        let one = |main| Some(CoverColor { main, second: None });
         for light in [false, true] {
             let [page, raised, text] = if light { LIGHT } else { DARK };
             let mut colors = vec![
                 None,
-                Some([255, 255, 0]),
-                Some([0, 0, 60]),
-                Some([250, 210, 220]),
+                one([255, 255, 0]),
+                one([0, 0, 60]),
+                one([250, 210, 220]),
             ];
-            colors.extend((0..36).map(|i| Some(rgb(i as f32 / 36.0, 0.9, 0.45))));
+            for i in 0..36 {
+                let main = rgb(i as f32 / 36.0, 0.9, 0.45);
+                colors.push(one(main));
+                for (turn, strong, bright) in [(0.08, 0.9, 0.5), (0.5, 0.2, 0.9), (0.3, 1.0, 0.1)] {
+                    let second = rgb((i as f32 / 36.0 + turn).fract(), strong, bright);
+                    colors.push(Some(CoverColor {
+                        main,
+                        second: Some(second),
+                    }));
+                }
+            }
             for c in colors {
                 let p = cover_paint(c, accent, light);
                 assert!(contrast(p.fill, page) >= 3.5, "{c:?} {p:?}");
                 assert!(contrast(p.on, p.fill) >= 4.5, "{c:?} {p:?}");
                 assert!(contrast(p.ink, raised) >= 4.5, "{c:?} {p:?}");
                 assert!(contrast(text, p.back) >= 4.5, "{c:?} {p:?}");
+                assert!(contrast(p.mark, page) >= 3.5, "{c:?} {p:?}");
+                assert!(contrast(p.mark, p.back) >= 2.1, "{c:?} {p:?}");
+                assert!(contrast(p.on_mark, p.mark) >= 4.4, "{c:?} {p:?}");
+                assert!(apart(hsl(p.mark).0, hsl(p.fill).0) > 0.06, "{c:?} {p:?}");
+                assert!(hsl(p.mark).1 > 0.55, "pale: {c:?} {p:?}");
             }
         }
     }

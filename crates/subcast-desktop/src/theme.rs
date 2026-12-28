@@ -8,7 +8,7 @@ use iced::{
     widget::{button, container, progress_bar, slider, svg, text},
 };
 
-use minuspod_core::{Rgb, cover_paint};
+use minuspod_core::{CoverColor, cover_paint};
 
 use crate::config::Accent;
 
@@ -220,14 +220,18 @@ pub struct Paint {
     pub rest: Color,
     /// The top of a page.
     pub back: Color,
+    /// The chapters.
+    pub mark: Color,
+    /// What is written on `mark`.
+    pub on_mark: Color,
 }
 
 /// For a cover of this colour, or for one without any.
-pub fn paint(color: Option<Rgb>) -> Paint {
+pub fn paint(color: Option<CoverColor>) -> Paint {
     let [r, g, b, _] = look(ACCENT).into_rgba8();
     let p = cover_paint(color, [r, g, b], LIGHT.get());
-    let [fill, on, ink, back] =
-        [p.fill, p.on, p.ink, p.back].map(|[r, g, b]| Color::from_rgb8(r, g, b));
+    let all = [p.fill, p.on, p.ink, p.back, p.mark, p.on_mark];
+    let [fill, on, ink, back, mark, on_mark] = all.map(|[r, g, b]| Color::from_rgb8(r, g, b));
     let grey = if LIGHT.get() {
         Color::from_rgb8(0x8A, 0x93, 0xA1)
     } else {
@@ -239,6 +243,8 @@ pub fn paint(color: Option<Rgb>) -> Paint {
         ink,
         rest: mix(fill, grey, 0.82),
         back,
+        mark,
+        on_mark,
     }
 }
 

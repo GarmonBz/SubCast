@@ -54,9 +54,6 @@ class FormatTest {
 
     @Test fun chapters() {
         val starts = listOf(0.0, 60.0, 90.0)
-        assertEquals(listOf(0.0..60.0, 60.0..90.0, 90.0..100.0), segments(starts, 100.0))
-        assertEquals(listOf(0.0..100.0), segments(emptyList(), 100.0))
-        assertEquals(emptyList<Any>(), segments(starts, 0.0))
         assertEquals(0.0, chapterBefore(starts, 61.0), 0.0)
         assertEquals(60.0, chapterBefore(starts, 70.0), 0.0)
         assertEquals(90.0, chapterAfter(starts, 70.0)!!, 0.0)

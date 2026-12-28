@@ -61,13 +61,6 @@ fun deleted(r: DeleteReport): String {
     return parts.joinToString(" ").ifEmpty { "There was nothing to delete." }
 }
 
-/** The parts of the progress bar, cut where a chapter begins. */
-fun segments(starts: List<Double>, duration: Double): List<ClosedFloatingPointRange<Double>> {
-    if (duration <= 0) return emptyList()
-    val cuts = listOf(0.0) + starts.filter { it > 0 && it < duration }.distinct().sorted() + duration
-    return cuts.zipWithNext { from, to -> from..to }
-}
-
 /** Where "previous chapter" leads. Shortly after a chapter began it is the one before. */
 fun chapterBefore(starts: List<Double>, at: Double): Double = starts.lastOrNull { it < at - 3 } ?: 0.0
 fun chapterAfter(starts: List<Double>, at: Double): Double? = starts.firstOrNull { it > at + 0.5 }

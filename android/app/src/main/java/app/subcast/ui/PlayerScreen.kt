@@ -76,6 +76,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -91,8 +92,10 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -107,9 +110,9 @@ import app.subcast.clock
 import app.subcast.core.EpisodeKey
 import app.subcast.core.Listed
 import app.subcast.core.Passage
+import app.subcast.core.chapterMarks
 import app.subcast.download
 import app.subcast.isFile
-import app.subcast.segments
 import app.subcast.speedName
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -384,22 +387,26 @@ private fun SpeedSheet(close: () -> Unit) = ModalBottomSheet(close, sheetState =
     }
 }
 
-private val MARK = Color(0xFFFF3341)
-/** The marks of the chapters reach above the sound. */
-private val ABOVE = 7.dp
+/** The lines of the chapters reach a little above the sound. */
+private val ABOVE = 3.dp
 private val WAVE = 48.dp
+private val TAB = 18.dp
+private val TIMES = 18.dp
 
-/** How the episode sounds, with a red mark where a chapter begins. A plain bar while that is not known. */
+/** How the episode sounds, with a line and a numbered tab where a chapter begins, and the times. A plain bar while the sound is not known. */
 @Composable
 private fun SeekBar(key: EpisodeKey, cover: Cover, at: Double, duration: Double, starts: List<Double>, drag: (Double?) -> Unit, seek: (Double) -> Unit) {
-    val parts = remember(starts, duration) { segments(starts, duration) }
-    val (paint, knob) = paint(cover) to colors.text
+    val (paint, knob, faint) = Triple(paint(cover), colors.text, colors.text2)
+    val writer = rememberTextMeasurer()
     val now by rememberUpdatedState(at)
     val sound = wave(key, urgent = true)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
     val picture = picture(sound, maxWidth, WAVE)
+    val wide = maxWidth.value
+    val marks = remember(starts, duration, wide) { chapterMarks(starts, duration, wide) }
+    // The room is there from the start, so nothing moves once the chapters are known.
     Canvas(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp).height(WAVE + ABOVE).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).height(ABOVE + WAVE + TAB + TIMES).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .semantics {
                 contentDescription = "Position"
                 stateDescription = "${clock(now)} of ${clock(duration)}"
@@ -429,14 +436,34 @@ private fun SeekBar(key: EpisodeKey, cover: Cover, at: Double, duration: Double,
             bar(here, paint.fill)
         }
         val reach = if (picture != null) high else 18.dp.toPx()
-        for (part in parts.drop(1)) {
-            val x = (part.start / duration * size.width).toFloat()
-            val top = middle - reach / 2
-            // The page shows through beside the mark.
-            drawRect(Color.Black, Offset(x - 3.dp.toPx(), top), Size(6.dp.toPx(), reach), blendMode = BlendMode.Clear)
-            drawRect(MARK, Offset(x - 1.dp.toPx(), top - 5.dp.toPx()), Size(2.dp.toPx(), reach + 5.dp.toPx()))
-            drawRoundRect(MARK, Offset(x - 3.5.dp.toPx(), top - 7.dp.toPx()), Size(7.dp.toPx(), 5.dp.toPx()), CornerRadius(1.dp.toPx()))
+        val (row, top) = above + high to middle - reach / 2 - above
+        fun line(x: Float, wide: Dp, color: Color, mode: BlendMode = BlendMode.SrcOver) =
+            drawRect(color, Offset((x.dp - wide / 2).toPx().coerceIn(0f, size.width - wide.toPx()), top), Size(wide.toPx(), row - top), blendMode = mode)
+        // The page shows through beside a line.
+        for (x in marks.lines) line(x, 4.dp, Color.Black, BlendMode.Clear)
+        for (x in marks.lines) line(x, 1.5.dp, paint.mark)
+        // Drawn like the picture, so a larger text size does not push the numbers out of their tabs.
+        fun write(text: String, height: Dp, color: Color, bold: Boolean, x: Float, y: Float) {
+            val style = TextStyle(color, height.toSp(), if (bold) FontWeight.Bold else FontWeight.Normal)
+            val made = writer.measure(text, style, softWrap = false, maxLines = 1)
+            drawText(made, topLeft = Offset((x - made.size.width / 2f).coerceIn(0f, (size.width - made.size.width).coerceAtLeast(0f)), y - made.size.height / 2f))
         }
+        for (tab in marks.tabs) {
+            val (left, right) = tab.left.dp.toPx() to (tab.left + tab.width).dp.toPx()
+            val (end, notch, r) = Triple(row + TAB.toPx(), 3.dp.toPx(), 2.dp.toPx())
+            drawPath(Path().apply {
+                moveTo(left, row + r)
+                quadraticTo(left, row, left + r, row)
+                lineTo(right - r, row)
+                quadraticTo(right, row, right, row + r)
+                lineTo(right, end)
+                lineTo((left + right) / 2, end - notch)
+                lineTo(left, end)
+                close()
+            }, paint.mark)
+            write(tab.text, 12.dp, paint.onMark, true, (left + right) / 2, row + (TAB.toPx() - notch) / 2)
+        }
+        for (time in marks.times) write(time.text, 11.dp, faint, false, time.center.dp.toPx(), size.height - TIMES.toPx() / 2 + 1.dp.toPx())
         if (duration > 0) {
             if (picture != null) drawRoundRect(knob, Offset((here - 1.25.dp.toPx()).coerceIn(0f, size.width - 2.5.dp.toPx()), above), Size(2.5.dp.toPx(), high), CornerRadius(1.dp.toPx()))
             else drawCircle(knob, 8.dp.toPx(), Offset(here.coerceIn(8.dp.toPx(), size.width - 8.dp.toPx()), middle))

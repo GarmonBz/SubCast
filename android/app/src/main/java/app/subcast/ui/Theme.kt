@@ -70,8 +70,8 @@ private val type = Typography().let { t ->
 private val LocalPalette = staticCompositionLocalOf { dark(Accent.Blue) }
 val colors: Palette @Composable get() = LocalPalette.current
 
-/** What a cover lends to the controls beside it. `rest` is what has not been heard yet, `back` the top of a page. */
-class CoverColors(val fill: Color, val on: Color, val ink: Color, val rest: Color, val back: Color)
+/** What a cover lends to the controls beside it. `rest` is what has not been heard yet, `back` the top of a page, `mark` the chapters. */
+class CoverColors(val fill: Color, val on: Color, val ink: Color, val rest: Color, val back: Color, val mark: Color, val onMark: Color)
 
 @Composable
 fun paint(cover: Cover): CoverColors {
@@ -82,7 +82,8 @@ fun paint(cover: Cover): CoverColors {
         val own = if (dark) accent.paint.fill else accent.paint.onLight
         val p = coverPaint(color, own.toArgb().toUInt() and 0xFFFFFFu, !dark)
         fun of(c: UInt) = Color(0xFF000000 or c.toLong())
-        CoverColors(of(p.fill), of(p.on), of(p.ink), lerp(of(p.fill), if (dark) Color(0xFF6A7280) else Color(0xFF8A93A1), .82f), of(p.back))
+        CoverColors(of(p.fill), of(p.on), of(p.ink), lerp(of(p.fill), if (dark) Color(0xFF6A7280) else Color(0xFF8A93A1), .82f), of(p.back),
+            of(p.mark), of(p.onMark))
     }
 }
 

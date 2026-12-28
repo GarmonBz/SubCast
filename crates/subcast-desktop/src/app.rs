@@ -8,10 +8,10 @@ use std::{
 use iced::{Point, Size, Subscription, Task, futures::SinkExt, mouse, task, widget::image};
 pub use minuspod_core::feed_id;
 use minuspod_core::{
-    Admission, Bookmark, Checked, Client, DeleteReport, Details, Directory, Download, Episode,
-    EpisodeInfo, EpisodeKey, EpisodePage, EpisodeQuery, Error, FILES, Feed, Heard, ImportReport,
-    JobState, Listened, Mark, Playlist, ProcessingStatus, Redo, Rgb, Show, ShowDetails, Sort,
-    Stats, Store, Token, Wave, download_path,
+    Admission, Bookmark, Checked, Client, CoverColor, DeleteReport, Details, Directory, Download,
+    Episode, EpisodeInfo, EpisodeKey, EpisodePage, EpisodeQuery, Error, FILES, Feed, Heard,
+    ImportReport, JobState, Listened, Mark, Playlist, ProcessingStatus, Redo, Show, ShowDetails,
+    Sort, Stats, Store, Token, Wave, download_path,
 };
 use tokio::sync::Semaphore;
 
@@ -192,7 +192,7 @@ pub struct Session {
     pub feeds_known: bool,
     pub artwork: HashMap<Cover, image::Handle>,
     /// The colour of each of them. None for a grey one.
-    pub colors: HashMap<Cover, Option<Rgb>>,
+    pub colors: HashMap<Cover, Option<CoverColor>>,
     pub shapes: Shapes,
     /// Episodes whose sound was asked for already.
     pub waves_asked: HashSet<EpisodeKey>,
