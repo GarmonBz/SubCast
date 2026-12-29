@@ -71,6 +71,7 @@ import app.subcast.ui.ProfileScreen
 import app.subcast.ui.ReviewScreen
 import app.subcast.ui.SearchScreen
 import app.subcast.ui.ServerScreen
+import app.subcast.ui.ShareSheet
 import app.subcast.ui.ShowSettingsScreen
 import app.subcast.ui.StarredScreen
 import app.subcast.ui.StatsScreen
@@ -117,10 +118,14 @@ class MainActivity : ComponentActivity() {
         follow(intent)
     }
 
-    /** Goes to the episode of a notification. */
+    /** Goes to the episode of a notification, or takes what another app shares. */
     private fun follow(intent: Intent) {
         // An old notification does not count again when the app is opened from the recent ones.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        if (intent.action == Intent.ACTION_SEND) {
+            intent.getStringExtra(Intent.EXTRA_TEXT)?.let { model.receive(it) }
+            return
+        }
         val e = intent.episode() ?: return
         model.silence(e.key)
         model.follow(e, intent.getBooleanExtra("play", false))
@@ -192,6 +197,7 @@ class MainActivity : ComponentActivity() {
                 if (!connected) ConnectScreen()
                 // Scroll positions and searches survive going deeper and back.
                 else saved.SaveableStateProvider(screen.toString()) { Show(screen) }
+                if (connected) m.shared?.let { ShareSheet(it) { m.shared = null } }
             }
         }
     }

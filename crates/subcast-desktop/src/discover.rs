@@ -14,6 +14,7 @@ use crate::{
     artwork::Cover,
     preview::opener,
     theme::{self, *},
+    videos::card,
     view::{El, b, btn, empty, finder, icon, icon_btn, line, page, picture, shows, t},
 };
 
@@ -94,7 +95,7 @@ impl App {
 pub fn discover(s: &Session) -> El<'_> {
     let input = finder(
         DISCOVER,
-        "Podcast name, or the address of its feed",
+        "Podcast name, feed address or YouTube link",
         &s.query,
         12.0,
         |q| on(Event::Query(q)),
@@ -113,6 +114,9 @@ pub fn discover(s: &Session) -> El<'_> {
         let home = Some(on(Event::Look(Look::Home)));
         btn("Back to Discover", Kind::Secondary, home)
     };
+    if let Some(linked) = &s.linked {
+        return page(head, column![home(), card(s, linked)].spacing(14));
+    }
     if let Some(found) = &s.results {
         let body = if found.is_empty() {
             empty(

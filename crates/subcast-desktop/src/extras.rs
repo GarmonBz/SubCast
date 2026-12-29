@@ -8,7 +8,7 @@ use std::{
 use iced::Task;
 use minuspod_core::{
     Episode, EpisodeInfo, EpisodeKey, Error, FILES, Found, ListSort, Playlist, Result, Rules, Show,
-    refresh_catalog, wanted_downloads,
+    refresh_catalog, wanted_downloads, youtube_link,
 };
 
 use crate::{
@@ -19,6 +19,7 @@ use crate::{
     lists::Place,
     preview::Peek,
     theme,
+    videos::VideoEvent,
 };
 
 /// How long typing must pause before the server is asked. Its podcast search allows 30 a minute.
@@ -189,6 +190,12 @@ impl App {
             }
             More::SearchNow => {
                 let text = s.search.text.trim().to_owned();
+                if let Some(link) = youtube_link(&text) {
+                    s.search.text.clear();
+                    let open = self.event(Event::Open(Page::Discover));
+                    let _ = self.event(Event::Query(text));
+                    return Task::batch([open, self.video(VideoEvent::Look(link))]);
+                }
                 if is_address(&text) {
                     s.search.text.clear();
                     return self.peek(Peek::Open(Show {

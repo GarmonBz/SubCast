@@ -55,6 +55,7 @@ import app.subcast.core.Show
 import app.subcast.core.SubCastException
 import app.subcast.core.Suggestion
 import app.subcast.core.genres
+import app.subcast.core.youtubeLink
 
 private const val SOURCE = "Charts come from Apple's public podcast directory. Adding a podcast makes your MinusPod server follow it."
 
@@ -68,7 +69,8 @@ fun DiscoverScreen() {
     var typed by rememberSaveable { mutableStateOf("") }
     var searched by rememberSaveable { mutableStateOf("") }
     val adding = rememberAdding()
-    val found = load(searched) { if (searched.isEmpty()) null else server.search(searched) }
+    val link = remember(searched) { youtubeLink(searched) }
+    val found = load(searched) { if (searched.isEmpty() || link != null) null else server.search(searched) }
     val top = load(server) { m.discover.chart(country(), null) }
     LaunchedEffect(server, m.feeds == null) {
         // Discover is complete without them.
@@ -78,12 +80,13 @@ fun DiscoverScreen() {
         Top("Discover", back = false) { Press(Icons.Search, "Search everywhere") { m.open(Screen.Search) } }
         OutlinedTextField(
             typed, { typed = it; if (it.isEmpty()) searched = "" }, Modifier.fillMaxWidth().padding(16.dp, 0.dp, 16.dp, 8.dp),
-            placeholder = { Text("Search podcasts or paste a feed address", color = colors.text3, maxLines = 1, overflow = TextOverflow.Ellipsis) }, singleLine = true, shape = CircleShape,
+            placeholder = { Text("Podcast, feed address or YouTube link", color = colors.text3, maxLines = 1, overflow = TextOverflow.Ellipsis) }, singleLine = true, shape = CircleShape,
             leadingIcon = { Icon(Icons.Search, null, Modifier.size(20.dp), tint = colors.text2) },
             trailingIcon = { if (typed.isNotEmpty()) Press(Icons.Close, "Clear") { typed = ""; searched = "" } },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { defaultKeyboardAction(ImeAction.Done); searched = typed.trim() }),
         )
-        if (searched.isNotEmpty()) LazyColumn {
+        if (link != null) LazyColumn { item { VideoCard(link) } }
+        else if (searched.isNotEmpty()) LazyColumn {
             if (searched.startsWith("http://") || searched.startsWith("https://")) item { LookAt(searched) }
             val shows = found.value
             found.problem?.let { item { Problem(it, again = found.again) } }

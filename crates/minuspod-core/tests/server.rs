@@ -1504,3 +1504,87 @@ async fn chores_are_listed_and_started() {
     assert_eq!(all[2].when, local_time("2026-12-28T05:00:00Z"));
     client.start_chore(&all[0].id).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_video_is_looked_at_and_saved() {
+    let server = MockServer::start().await;
+    let link = "https://www.youtube.com/watch?v=aB3_dE-gH1k";
+    let found = json!({ "enabled": true, "videoId": null, "rssMatches": [], "source": {
+        "kind": "video", "id": "aB3_dE-gH1k", "title": "The Night Train", "description": null,
+        "author": "Slow Rails", "artworkUrl": null, "videoCount": 1, "alreadyAdded": null } });
+    Mock::given(path("/api/v1/youtube/preview"))
+        .and(body_json(json!({ "url": link })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(found))
+        .mount(&server)
+        .await;
+    let saved = json!({ "created": true, "feedSlug": "one-offs", "feedCreated": true,
+        "episode": { "episodeId": "0123456789ab", "title": "The Night Train", "status": "pending" } });
+    Mock::given(path("/api/v1/youtube/one-offs"))
+        .and(body_json(json!({ "url": link, "title": "Single videos" })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(saved))
+        .mount(&server)
+        .await;
+    // The server would wait for others to mark the ads first.
+    let started = ResponseTemplate::new(202).set_body_json(json!({ "status": "queued" }));
+    let at = "/api/v1/episodes/one-offs/0123456789ab/reprocess";
+    mount(&server, "POST", at, started).await;
+    let client = client(&server);
+    let video = client.look_at_video(link).await.unwrap().unwrap();
+    assert_eq!(
+        (video.kind, &*video.author),
+        (VideoKind::Video, "Slow Rails")
+    );
+    let picture = "https://i.ytimg.com/vi/aB3_dE-gH1k/hqdefault.jpg";
+    assert_eq!(video.artwork_url, picture);
+    let saved = client.save_video(link).await.unwrap().unwrap();
+    assert_eq!(saved.key, key("one-offs", "0123456789ab"));
+    assert!(saved.new && saved.new_podcast);
+}
+
+#[tokio::test]
+async fn youtube_can_be_off_and_says_why_it_failed() {
+    let server = MockServer::start().await;
+    let off = json!({ "enabled": false, "source": null, "rssMatches": [] });
+    let off = ResponseTemplate::new(200).set_body_json(off);
+    mount(&server, "POST", "/api/v1/youtube/preview", off).await;
+    let live = "This video is live or upcoming. Add it after the stream has ended.";
+    let refused = ResponseTemplate::new(409).set_body_json(json!({ "error": live }));
+    mount(&server, "POST", "/api/v1/youtube/one-offs", refused).await;
+    Mock::given(method("PUT"))
+        .and(path("/api/v1/settings/youtube"))
+        .and(body_json(json!({ "enabled": true })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "enabled": true })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client(&server);
+    assert_eq!(client.look_at_video("x").await.unwrap(), None);
+    client.allow_videos().await.unwrap();
+    assert_eq!(client.save_video("x").await.unwrap_err().to_string(), live);
+}
+
+#[tokio::test]
+async fn a_channel_is_followed_like_a_podcast() {
+    let server = MockServer::start().await;
+    let sent = json!({ "feedType": "youtube", "sourceKind": "channel", "sourceId": "UC1",
+        "title": "Slow Rails", "description": "", "author": "Slow Rails" });
+    Mock::given(path("/api/v1/feeds"))
+        .and(body_json(sent))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "slug": "slow-rails" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let of = Video {
+        kind: VideoKind::Channel,
+        id: "UC1".into(),
+        link: String::new(),
+        title: "Slow Rails".into(),
+        author: "Slow Rails".into(),
+        description: String::new(),
+        artwork_url: String::new(),
+        count: Some(80),
+        added: None,
+    };
+    let slug = client(&server).follow_videos(&of).await.unwrap();
+    assert_eq!(slug, "slow-rails");
+}

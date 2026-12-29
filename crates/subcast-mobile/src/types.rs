@@ -383,6 +383,90 @@ pub struct EpisodeDetails {
     pub details: Details,
 }
 
+/// What a YouTube link leads to.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Video {
+    pub kind: VideoKind,
+    pub id: String,
+    pub link: String,
+    pub title: String,
+    pub author: String,
+    pub description: String,
+    pub artwork_url: String,
+    /// How many videos a channel or playlist has.
+    pub count: Option<u64>,
+    /// The podcast on the server that already follows it.
+    pub added: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum VideoKind {
+    Video,
+    Channel,
+    Playlist,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SavedVideo {
+    pub key: EpisodeKey,
+    pub title: String,
+    pub duration: Option<f64>,
+    /// False if the server had it already.
+    pub is_new: bool,
+}
+
+impl From<core::VideoKind> for VideoKind {
+    fn from(k: core::VideoKind) -> Self {
+        match k {
+            core::VideoKind::Video => Self::Video,
+            core::VideoKind::Channel => Self::Channel,
+            core::VideoKind::Playlist => Self::Playlist,
+        }
+    }
+}
+
+impl From<VideoKind> for core::VideoKind {
+    fn from(k: VideoKind) -> Self {
+        match k {
+            VideoKind::Video => Self::Video,
+            VideoKind::Channel => Self::Channel,
+            VideoKind::Playlist => Self::Playlist,
+        }
+    }
+}
+
+impl From<core::Video> for Video {
+    fn from(v: core::Video) -> Self {
+        Self {
+            kind: v.kind.into(),
+            id: v.id,
+            link: v.link,
+            title: v.title,
+            author: v.author,
+            description: v.description,
+            artwork_url: v.artwork_url,
+            count: v.count,
+            added: v.added,
+        }
+    }
+}
+
+impl From<Video> for core::Video {
+    fn from(v: Video) -> Self {
+        Self {
+            kind: v.kind.into(),
+            id: v.id,
+            link: v.link,
+            title: v.title,
+            author: v.author,
+            description: v.description,
+            artwork_url: v.artwork_url,
+            count: v.count,
+            added: v.added,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Show {
     pub title: String,

@@ -12,6 +12,7 @@ use minuspod_core::{
     Download, Early, EarlyRules, Episode, EpisodeInfo, EpisodeKey, EpisodePage, EpisodeQuery,
     Error, FILES, Feed, Heard, ImportReport, JobState, Listened, Mark, Playlist, ProcessingStatus,
     Redo, Settled, Show, ShowDetails, Sort, Stats, Store, Token, Trouble, Wave, download_path,
+    youtube_link,
 };
 use tokio::sync::Semaphore;
 
@@ -31,6 +32,7 @@ use crate::{
     shape::Shapes,
     sync::{Sync, SyncEvent},
     update::{LOOK_EVERY, Update, UpdateEvent},
+    videos::{Linked, VideoEvent},
     work_view::{Work, WorkEvent},
 };
 
@@ -275,6 +277,8 @@ pub struct Session {
     pub query: String,
     pub searching: bool,
     pub results: Option<Vec<Show>>,
+    /// The YouTube link that Discover looks at.
+    pub linked: Option<Linked>,
     /// Feed addresses the server is adding right now.
     pub adding: HashSet<String>,
     pub sync: Sync,
@@ -367,6 +371,7 @@ impl Session {
             query: String::new(),
             searching: false,
             results: None,
+            linked: None,
             adding: HashSet::new(),
             sync: Sync::default(),
             review: Review::default(),
@@ -681,6 +686,7 @@ pub enum Event {
     AddFeed(String),
     Peek(Peek),
     Added(String, Loaded<()>),
+    Video(VideoEvent),
     Queue(EpisodeKey, Place),
     Unqueue(EpisodeKey),
     MoveInQueue(EpisodeKey, isize),
@@ -1060,7 +1066,8 @@ impl App {
                     }
                     Page::Discover => {
                         if again {
-                            (s.look, s.genre, s.results) = (Look::Home, None, None);
+                            (s.look, s.genre) = (Look::Home, None);
+                            (s.results, s.linked) = (None, None);
                         }
                         return Task::batch([self.load_chart(), self.load_suggestions()]);
                     }
@@ -1255,6 +1262,7 @@ impl App {
             Event::Marking(event) => return self.marking(event),
             Event::More(event) => return self.more(event),
             Event::Peek(event) => return self.peek(event),
+            Event::Video(event) => return self.video(event),
             Event::Poll => {
                 if s.quiet_until.is_some_and(|t| t > Instant::now()) {
                     return Task::none();
@@ -1665,7 +1673,7 @@ impl App {
             Event::ClearQuery => {
                 // Back to the charts.
                 s.query.clear();
-                s.results = None;
+                (s.results, s.linked) = (None, None);
                 return focus(DISCOVER);
             }
             Event::Search => {
@@ -1675,9 +1683,13 @@ impl App {
                 }
                 if q.is_empty() {
                     // Back to the charts.
-                    s.results = None;
+                    (s.results, s.linked) = (None, None);
                     return Task::none();
                 }
+                if let Some(link) = youtube_link(&q) {
+                    return self.video(VideoEvent::Look(link));
+                }
+                s.linked = None;
                 if q.starts_with("http://") || q.starts_with("https://") {
                     let feed_url = q;
                     return self.peek(Peek::Open(Show {
@@ -1700,7 +1712,7 @@ impl App {
                 }
             }
             Event::Genre(genre) => {
-                (s.genre, s.results) = (genre, None);
+                (s.genre, s.results, s.linked) = (genre, None, None);
                 if s.look != Look::Home || genre.is_some() || s.charts.contains_key(&None) {
                     s.look = Look::Chart;
                 }
@@ -1708,7 +1720,8 @@ impl App {
                 return self.load_chart();
             }
             Event::Look(look) => {
-                (s.look, s.genre, s.results) = (look, None, None);
+                (s.look, s.genre) = (look, None);
+                (s.results, s.linked) = (None, None);
                 s.query.clear();
                 return self.load_chart();
             }

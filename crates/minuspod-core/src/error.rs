@@ -6,6 +6,9 @@ pub enum Error {
     /// About a preview, in words of its own.
     #[error("{0}")]
     Early(String),
+    /// About a YouTube video, in the server's words.
+    #[error("{0}")]
+    Video(String),
     #[error("That is not a valid server address. Try something like http://192.168.1.20:8000")]
     InvalidAddress,
     #[error("The server needs a valid API token. {0}")]

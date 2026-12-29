@@ -39,7 +39,7 @@ The Processing page starts with what went wrong, and ends with the server's back
   ([description](docs/listening-sync.md)).
 - `install-sync.cmd`: builds and starts that service on Windows with Docker Desktop, then shows its token.
 
-Version 0.1.10 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
+Version 0.1.11 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
 
     cargo run
     cargo test
@@ -169,7 +169,7 @@ if it has the size and SHA-256 that GitHub lists.
 - Android: hands the APK to Android, which asks before it installs. The first time it also wants SubCast to be
   allowed to install apps. The APK must be signed with the same key as the installed one.
 
-A release therefore needs a tag like `v0.1.10` and files named `SubCast-Setup.exe`, `SubCast.exe` and
+A release therefore needs a tag like `v0.1.11` and files named `SubCast-Setup.exe`, `SubCast.exe` and
 `SubCast.apk`. For tests, build with `SUBCAST_TEST_UPDATES=http://127.0.0.1:18097` to ask another address, and
 never publish such a build. Version 0.1.2 and older do not have this button.
 
@@ -179,7 +179,7 @@ never publish such a build. Version 0.1.2 and older do not have this button.
 
 ```
 cargo build --release -p subcast-desktop
-ISCC /DVersion=0.1.10 installer\subcast.iss
+ISCC /DVersion=0.1.11 installer\subcast.iss
 ```
 
 `/DExe=` names the program file if it is not in `target\release`. The result is in `installer\Output`.
@@ -233,6 +233,12 @@ Both apps do this the same way; the code is `crates/minuspod-core/src/library.rs
 Where things come from:
 
 - Adding a podcast in Discover subscribes the MinusPod server to its feed.
+- A YouTube link in the search box of Discover becomes an episode (`videos.rs`), and a channel or playlist
+  a podcast. On Android, the YouTube app can also share a video to SubCast. The MinusPod server looks it up
+  and gets the sound; the app only loads the thumbnail from YouTube. Needs MinusPod with YouTube turned on,
+  which the app offers to do.
+  A saved video is processed at once. Without captions on YouTube, MinusPod leaves its ads in unless
+  "Transcribe without captions" is on in the server's YouTube settings.
 - A click on a podcast in Discover or the search shows it before it is added (`preview.rs`): description,
   website, episodes with their notes, and the chart of its category. This comes from the publisher's own feed,
   so the publisher sees the address of the device, as with any podcast app. MinusPod is not asked.

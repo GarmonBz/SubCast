@@ -32,6 +32,12 @@ pub fn trust_certificates(authorities: Vec<Vec<u8>>) {
     drop(authorities);
 }
 
+/// The first YouTube link in what was pasted or shared, without what tells who shared it.
+#[uniffi::export]
+pub fn youtube_link(text: String) -> Option<String> {
+    core::youtube_link(&text)
+}
+
 #[uniffi::export]
 pub fn genres() -> Vec<Genre> {
     let all = core::GENRES.iter().zip(core::GENRE_COLORS);
@@ -721,6 +727,36 @@ impl Server {
     pub async fn add_feed(&self, feed_url: String) -> Result<()> {
         self.client.add_feed(&feed_url).await?;
         Ok(self.store.podcasts_changed(self.client.address())?)
+    }
+
+    /// What a YouTube link leads to, or None if YouTube is off on the server.
+    pub async fn look_at_video(&self, link: String) -> Result<Option<Video>> {
+        Ok(self.client.look_at_video(&link).await?.map(Into::into))
+    }
+
+    /// Has the server make an episode of a video. None if YouTube is off there.
+    pub async fn save_video(&self, link: String) -> Result<Option<SavedVideo>> {
+        let saved = self.client.save_video(&link).await?;
+        if saved.as_ref().is_some_and(|s| s.new_podcast) {
+            self.store.podcasts_changed(self.client.address())?;
+        }
+        Ok(saved.map(|s| SavedVideo {
+            key: s.key.into(),
+            title: s.episode.title,
+            duration: s.episode.original_duration,
+            is_new: s.new,
+        }))
+    }
+
+    /// Has the server follow a YouTube channel or playlist, and says which podcast it became.
+    pub async fn follow_videos(&self, of: Video) -> Result<String> {
+        let slug = self.client.follow_videos(&of.into()).await?;
+        self.store.podcasts_changed(self.client.address())?;
+        Ok(slug)
+    }
+
+    pub async fn allow_videos(&self) -> Result<()> {
+        Ok(self.client.allow_videos().await?)
     }
 
     /// Has the server drop a podcast with all its episodes. Copies on the phone stay.

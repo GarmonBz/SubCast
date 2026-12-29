@@ -1165,6 +1165,113 @@ fn discover_starts_with_podcasts_like_the_followed_ones() {
 }
 
 #[test]
+fn a_youtube_link_becomes_an_episode() {
+    use crate::videos::VideoEvent as V;
+    use minuspod_core::{SavedVideo, Video, VideoKind};
+    let (mut app, _dir) = app();
+    let link = "https://www.youtube.com/watch?v=aB3_dE-gH1k";
+    let shown = app
+        .session
+        .as_mut()
+        .unwrap()
+        .episode_mut(&key("1"))
+        .unwrap()
+        .clone();
+    let paste = |app: &mut App, text: &str| {
+        let _ = app.event(Event::Query(text.into()));
+        click(app, "Search");
+    };
+    let _ = app.event(Event::Open(Page::Discover));
+    paste(&mut app, "https://youtu.be/aB3_dE-gH1k?si=whoSharedIt");
+    assert!(ui(&app).find("Looking up the link").is_ok());
+    let _ = app.event(Event::Video(V::Seen(link.into(), Ok(None))));
+    assert!(ui(&app).find("YouTube is off on your server").is_ok());
+    shot_sync(&app, "video-off");
+    click(&mut app, "Turn on YouTube");
+    assert!(ui(&app).find("Turning on").is_ok());
+    let _ = app.event(Event::Video(V::Allowed(link.into(), Ok(()))));
+    assert!(ui(&app).find("Looking up the link").is_ok());
+    let video = Video {
+        kind: VideoKind::Video,
+        id: "aB3_dE-gH1k".into(),
+        link: link.into(),
+        title: "Riding the last night train through the mountains".into(),
+        author: "Slow Rails".into(),
+        description: String::new(),
+        artwork_url: "https://pictures.test/1.jpg".into(),
+        count: Some(1),
+        added: None,
+    };
+    // The answer to an older link does not count.
+    let _ = app.event(Event::Video(V::Seen("other".into(), Ok(None))));
+    assert!(ui(&app).find("Looking up the link").is_ok());
+    let _ = app.event(Event::Video(V::Seen(link.into(), Ok(Some(video.clone())))));
+    let dots = (0..320 * 180u32).flat_map(|i| [(i % 320 / 3) as u8, 60, (i / 320) as u8, 255]);
+    let art = iced::widget::image::Handle::from_rgba(320, 180, dots.collect::<Vec<u8>>());
+    let place = crate::artwork::Cover::Large(video.artwork_url.clone());
+    let s = app.session.as_mut().unwrap();
+    s.artwork.insert(place, art);
+    assert!(ui(&app).find("Slow Rails").is_ok());
+    shot_sync(&app, "video-found");
+    click(&mut app, "Save as episode");
+    assert!(ui(&app).find("Saving").is_ok());
+    let live = "This video is live or upcoming. Add it after the stream has ended.";
+    let refused = Err(Error::Video(live.into()));
+    let _ = app.event(Event::Video(V::Saved(link.into(), refused)));
+    assert_eq!(app.notice.as_ref().unwrap().text, live);
+    click(&mut app, "Save as episode");
+    let mut episode = shown.clone();
+    episode.episode_id = "77".into();
+    let at = EpisodeKey {
+        slug: "one-offs".into(),
+        episode_id: "77".into(),
+    };
+    let saved = SavedVideo {
+        key: at.clone(),
+        episode,
+        new: true,
+        new_podcast: true,
+    };
+    let _ = app.event(Event::Video(V::Saved(link.into(), Ok(Some(saved)))));
+    assert!(ui(&app).find("Saved").is_ok());
+    shot_sync(&app, "video-saved");
+    click(&mut app, "Open episode");
+    assert_eq!(app.session.as_ref().unwrap().page, Page::Episode(at));
+
+    // A channel is followed instead. The way back leads to the charts.
+    let _ = app.event(Event::Open(Page::Discover));
+    paste(&mut app, "youtube.com/@slowrails");
+    let link = "https://www.youtube.com/@slowrails";
+    let channel = Video {
+        kind: VideoKind::Channel,
+        title: "Slow Rails".into(),
+        count: Some(84),
+        ..video
+    };
+    let _ = app.event(Event::Video(V::Seen(link.into(), Ok(Some(channel)))));
+    assert!(ui(&app).find("YouTube channel  ·  84 videos").is_ok());
+    shot_sync(&app, "video-channel");
+    click(&mut app, "Add as podcast");
+    let _ = app.event(Event::Video(V::Followed(
+        link.into(),
+        Ok("slow-rails".into()),
+    )));
+    assert!(ui(&app).find("Open podcast").is_ok());
+    let _ = app.go_back();
+    assert!(app.session.as_ref().unwrap().linked.is_none());
+    // The search box in the menu takes such a link too.
+    use crate::extras::More;
+    let _ = app.event(Event::Open(Page::Podcasts));
+    let _ = app.event(Event::More(More::SearchFor(link.into())));
+    click(&mut app, "Look at this YouTube link");
+    assert_eq!(app.session.as_ref().unwrap().page, Page::Discover);
+    assert!(ui(&app).find("Looking up the link").is_ok());
+    // Any other address is still that of a feed.
+    paste(&mut app, "https://claims.test/rss");
+    assert_eq!(app.session.as_ref().unwrap().page, Page::Preview);
+}
+
+#[test]
 fn a_podcast_can_be_looked_at_before_it_is_added() {
     use crate::preview::Peek;
     use minuspod_core::{Preview, PreviewEpisode};

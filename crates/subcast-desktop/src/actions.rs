@@ -448,7 +448,9 @@ impl App {
         if s.popup.take().is_some() {
             return Task::none();
         }
-        if s.page == Page::Discover && (s.look != Look::Home || s.results.is_some()) {
+        if s.page == Page::Discover
+            && (s.look != Look::Home || s.results.is_some() || s.linked.is_some())
+        {
             return self.event(Event::Open(Page::Discover));
         }
         while let Some(page) = s.trail.pop() {

@@ -31,6 +31,7 @@ mod theme;
 mod timeline;
 mod trim;
 mod update;
+mod videos;
 mod view;
 mod wave;
 mod work_view;

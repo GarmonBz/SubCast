@@ -109,6 +109,11 @@ class Model(val app: Application) {
     val player = PlayerLink(this)
     val discover = Discover(this)
     val updater = Updater(this)
+    /** The YouTube link that another app shared, until it is dealt with. */
+    var shared by mutableStateOf<String?>(null)
+    private var link: Linked? = null
+    /** The last link is kept, so that turning the phone does not ask the server again. */
+    fun linked(to: String): Linked = link?.takeIf { it.link == to && it.server === server } ?: Linked(this, to).also { link = it }
 
     var server by mutableStateOf<Server?>(null)
         private set

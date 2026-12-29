@@ -67,6 +67,7 @@ import app.subcast.core.Rules
 import app.subcast.core.Show
 import app.subcast.core.Stats
 import app.subcast.core.SubCastException
+import app.subcast.core.youtubeLink
 import app.subcast.day
 import app.subcast.episodes
 import app.subcast.isAddress
@@ -158,6 +159,7 @@ fun SearchScreen() {
                 }
             }
         }
+        youtubeLink(words)?.let { return@Column LookUp(it) }
         if (isAddress(words)) return@Column LookAt(words)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
             for (k in Kind.entries) {

@@ -8,7 +8,7 @@ use iced::{
         toggler, tooltip,
     },
 };
-use minuspod_core::{Episode, EpisodeKey, ListSort, Playlist, Rules, Stats};
+use minuspod_core::{Episode, EpisodeKey, ListSort, Playlist, Rules, Stats, youtube_link};
 
 use crate::{
     app::{ALL, App, Event, Message, Page, Popup, Session},
@@ -89,6 +89,13 @@ pub fn search(s: &Session) -> El<'_> {
                 .into()
         });
         return page(head, column![title, column(rows)].spacing(8).max_width(720));
+    }
+    if youtube_link(words).is_some() {
+        let look = Some(more(More::SearchNow));
+        let look = btn("Look at this YouTube link", Kind::Primary, look);
+        let hint =
+            "Your server can save a video as an episode, or follow a channel like a podcast.";
+        return page(head, column![t(hint, 15, TEXT2), look].spacing(16));
     }
     if is_address(words) {
         let add = btn(
