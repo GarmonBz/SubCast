@@ -46,7 +46,7 @@ pub use missed::{LONGEST_AD, SHORTEST_AD, Spot, Spots, ad_spots, wait_until_cut}
 pub use model::*;
 pub use narration::{Passage, passages};
 pub use preview::{Preview, PreviewEpisode};
-pub use progress::Fact;
+pub use progress::{Fact, Step, StepState};
 pub use remote::{Remote, RemoteReader};
 pub use review::{Cut, CutKind, CutPage, Recuts};
 pub use store::{

@@ -479,6 +479,37 @@ pub struct ServerJob {
     pub progress: f32,
     /// Higher ones are taken first. Null if it cannot be changed.
     pub priority: Option<i64>,
+    /// All that is done to the episode, in order. Empty while it waits.
+    pub steps: Vec<ServerStep>,
+    /// How long the server has been at it.
+    pub took: Option<String>,
+    /// How long it has been waiting.
+    pub waited: Option<String>,
+    /// Where in the line it is. Empty while the server works on it.
+    pub place: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ServerStep {
+    pub name: String,
+    pub done: bool,
+    /// It is at work on this one.
+    pub now: bool,
+    /// How much of it is done, from 0 to 1, if the server tells.
+    pub part: Option<f32>,
+    pub text: String,
+}
+
+impl From<core::Step> for ServerStep {
+    fn from(s: core::Step) -> Self {
+        Self {
+            name: s.name.into(),
+            done: s.state == core::StepState::Done,
+            now: s.state == core::StepState::Now,
+            part: s.part,
+            text: s.text,
+        }
+    }
 }
 
 impl From<core::Job> for ServerJob {
@@ -489,6 +520,10 @@ impl From<core::Job> for ServerJob {
             stage_text: j.stage_text(),
             stage_progress: j.stage_progress(),
             times: j.times(),
+            steps: Vec::new(),
+            took: j.took(),
+            waited: j.waited(),
+            place: String::new(),
             held: j.held,
             title: j.title,
             podcast: j.podcast_name,

@@ -192,6 +192,8 @@ class Model(val app: Application) {
         private set
     /** The Server page shows progress and is refreshed more often. */
     var watchingServer = false
+    /** The episode whose page is open while the server works on it or has it in its queue. */
+    var following: EpisodeKey? = null
 
     private lateinit var library: PhoneStore
     /** One at a time and in order, so that quick taps cannot overtake each other. */
@@ -576,10 +578,14 @@ class Model(val app: Application) {
     suspend fun refreshStatus() {
         val s = server ?: return
         val before = status?.running?.map { it.key }.orEmpty()
-        // Only the page of the server shows the whole line, so only it asks for it.
-        val new = s.status(watchingServer)
+        // Only asked for where the whole line matters, as it asks more of the server.
+        val waits = following?.let { it !in before } ?: false
+        val new = s.status(watchingServer || waits)
         if (s !== server) return
+        val known = following?.takeIf { k -> status?.let { it.running + it.waiting }.orEmpty().any { it.key == k } }
         status = new
+        // Its page shows what came of it, even if it was done between two looks.
+        if (known != null && known !in before && (new.running + new.waiting).none { it.key == known }) changes++
         if (expected.isNotEmpty()) scope.launch { checkExpected() }
         if (!new.running.map { it.key }.containsAll(before)) {
             changes++
@@ -602,7 +608,7 @@ class Model(val app: Application) {
                     }
                     refreshIndex()
                     // MinusPod allows 1000 of these an hour.
-                    if (watchingServer || status?.running?.isNotEmpty() == true) wait = 6_000
+                    if (watchingServer || following != null || status?.running?.isNotEmpty() == true) wait = 6_000
                 } catch (e: SubCastException) {
                     offline = offline || e is SubCastException.Other
                     if (e is SubCastException.RateLimited) wait = e.waitSecs.toLong().coerceIn(30, 3600) * 1000

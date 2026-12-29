@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -50,6 +51,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -71,8 +73,10 @@ import app.subcast.SyncState
 import app.subcast.cancelDownload
 import app.subcast.clock
 import app.subcast.core.Details
+import app.subcast.core.EpisodeKey
 import app.subcast.core.EpisodeState
 import app.subcast.core.Listed
+import app.subcast.core.ServerJob
 import app.subcast.core.Show
 import app.subcast.core.genres
 import app.subcast.day
@@ -204,6 +208,10 @@ fun EpisodeScreen(e: Listed) {
     if (redoing) RedoSheet(now) { redoing = false }
     val starred = m.lists.starred.any { it.key == e.key }
     val ready = state is EpisodeState.Ready
+    DisposableEffect(e.key, busy) {
+        if (busy) { m.following = e.key; m.statusWanted.trySend(Unit) }
+        onDispose { if (m.following == e.key) m.following = null }
+    }
     val early = file == null && episode != null && m.playsEarly(episode)
     val here = early && m.early?.key == e.key
     val work = rememberWork(server, e.key)
@@ -258,7 +266,7 @@ fun EpisodeScreen(e: Listed) {
                     file != null || ready || here || early && !busy -> Round(if (playing) Icons.Pause else Icons.Play, if (playing) "Pause" else "Play", colors.accent, colors.onAccent) { if (playing) m.player.toggle() else m.player.play(now) }
                     busy -> {
                         Round(Icons.Close, "Stop processing", colors.raised, colors.cut) { m.cancel(e.key) }
-                        if (job != null) CircularProgressIndicator({ job.progress / 100 }, Modifier.size(76.dp), color = colors.cut, trackColor = colors.line)
+                        if (job != null) CircularProgressIndicator({ job.progress / 100 }, Modifier.size(76.dp).clearAndSetSemantics {}, color = colors.cut, trackColor = colors.line)
                     }
                     episode != null -> Round(Icons.Scissors, if (state is EpisodeState.Failed) "Try again to remove ads" else "Remove ads on the server", colors.cut, colors.bg) { m.process(episode) }
                 }
@@ -272,8 +280,8 @@ fun EpisodeScreen(e: Listed) {
                     if (left != null && heard.duration > 0) HeardBar(e.key, Cover.OfEpisode(e.key), (heard.position / heard.duration).toFloat())
                     Text(left ?: now.duration?.let(::length).orEmpty(), color = if (left != null) colors.accentText else colors.text3, fontSize = 14.sp)
                 }
-                if (file == null && !ready) when {
-                    busy -> Text(if (job != null) "${job.stage} ${job.progress.toInt()}%" else "In the server's queue", color = colors.cut)
+                if (busy && !here) Work(e.key, job)
+                if (file == null && !ready && !(busy && !here)) when {
                     e.key in m.expected -> Text("It downloads when its ads are removed.", color = colors.text2)
                     here -> Text("You hear a preview while the server removes the ads. An ad can slip through.", color = colors.text2)
                     episode != null -> {
@@ -312,6 +320,43 @@ fun EpisodeScreen(e: Listed) {
                 }
             }
             if (details.hasOriginalWords) originalWords(work, original)
+        }
+    }
+}
+
+/** What the server does to remove the ads, or how long the episode still has to wait for that. */
+@Composable
+private fun Work(key: EpisodeKey, job: ServerJob?) = Column(
+    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.surface).padding(16.dp), Arrangement.spacedBy(10.dp),
+) {
+    val m = model
+    if (job != null) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Removing ads", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+            job.took?.let { Text(it, color = colors.text2, fontSize = 13.sp) }
+        }
+        for (s in job.steps) Row(
+            Modifier.fillMaxWidth().semantics(mergeDescendants = true) { stateDescription = if (s.done) "Done" else if (s.now) "At work" else "Still to do" },
+            Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+        ) {
+            if (s.done || s.now) androidx.compose.material3.Icon(if (s.done) Icons.Check else Icons.Scissors, null, Modifier.size(20.dp), tint = if (s.done) colors.ok else colors.cut)
+            else Box(Modifier.size(20.dp).padding(3.dp).border(1.5.dp, colors.text3, CircleShape))
+            Column(Modifier.weight(1f), Arrangement.spacedBy(6.dp)) {
+                Text(s.name, color = if (s.now) colors.cut else if (s.done) colors.text else colors.text3, fontSize = 15.sp, fontWeight = if (s.now) FontWeight.SemiBold else FontWeight.Normal)
+                s.part?.let { part -> LinearProgressIndicator({ part }, Modifier.fillMaxWidth(), color = colors.cut, trackColor = colors.line, drawStopIndicator = {}) }
+            }
+            if (s.text.isNotEmpty()) Text(s.text, color = colors.cut, fontSize = 13.sp)
+        }
+    } else {
+        val waits = m.status?.waiting?.find { it.key == key }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.Icon(Icons.Progress, null, Modifier.size(24.dp), tint = colors.cut)
+            Column(Modifier.weight(1f)) {
+                Text(waits?.place ?: "In the server's queue", fontWeight = FontWeight.SemiBold)
+                waits?.waited?.let { Text(it, color = colors.text2, fontSize = 13.sp) }
+                waits?.held?.let { Text(it, color = colors.cut, fontSize = 13.sp) }
+            }
+            if (waits?.priority != null && m.status?.waiting?.firstOrNull()?.key != key) Quiet("Do it next") { m.moveInLine(key, true) }
         }
     }
 }

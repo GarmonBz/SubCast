@@ -439,6 +439,89 @@ fn a_failed_poll_shows_the_server_as_not_answering() {
     assert!(ui(&app).find("Connected").is_ok());
 }
 
+#[test]
+fn the_page_of_an_episode_shows_what_the_server_does_to_it() {
+    let (mut app, _dir) = app();
+    let job = |stage: &str, progress| Job {
+        slug: "night-freight".into(),
+        episode_id: "3".into(),
+        title: "Bonus: scanner tape".into(),
+        podcast_name: "Night Freight".into(),
+        stage: stage.into(),
+        progress,
+        priority: Some(20),
+        ..Default::default()
+    };
+    let shot = |app: &App, name: &str| {
+        for light in [false, true] {
+            theme::set_light(light);
+            let end = if light { "-light" } else { "" };
+            let picture = ui(app).snapshot(&theme::theme(app)).unwrap();
+            if let Some(dir) = std::env::var_os("SUBCAST_SHOTS") {
+                let same = picture.matches_image(PathBuf::from(dir).join(format!("{name}{end}")));
+                assert!(same.unwrap(), "{name}{end} changed");
+            }
+        }
+        theme::set_light(false);
+    };
+    let s = app.session.as_mut().unwrap();
+    s.page = Page::Episode(key("3"));
+    s.episodes = vec![s.episodes[2].clone()];
+    s.episodes[0].feed_slug = Some("night-freight".into());
+    assert!(s.followed_work().is_none());
+    assert!(ui(&app).find("Removing ads").is_err());
+
+    // It waits.
+    let s = app.session.as_mut().unwrap();
+    let other = Job {
+        episode_id: "7".into(),
+        ..job("", 0.0)
+    };
+    let waits = Job {
+        queued_at: Some(1_798_000_000.0),
+        ..job("", 0.0)
+    };
+    s.status.queued_episodes = vec![other, waits];
+    s.status.queue_length = 2;
+    s.episodes[0].job_state = minuspod_core::JobState::Queued;
+    assert!(ui(&app).find("Second in the server's queue").is_ok());
+    assert!(ui(&app).find("Do it next").is_ok() && ui(&app).find("Take out").is_ok());
+    shot(&app, "work-waits");
+    // Nothing is before it any more.
+    let s = app.session.as_mut().unwrap();
+    s.status.queued_episodes.reverse();
+    assert!(ui(&app).find("Next in the server's queue").is_ok());
+    assert!(ui(&app).find("Do it next").is_err());
+
+    // Its turn has come.
+    let s = app.session.as_mut().unwrap();
+    s.status = ProcessingStatus {
+        jobs: vec![Job {
+            started_at: Some(1_798_000_000.0),
+            elapsed: Some(508.0),
+            ..job("pass1:detecting:6/17", 58.0)
+        }],
+        ..Default::default()
+    };
+    for text in [
+        "Removing ads",
+        "Find ads",
+        "6 of 17",
+        "Detecting ads 58%",
+        "8 min 28 s so far",
+        "Check again",
+    ] {
+        assert!(ui(&app).find(text).is_ok(), "{text}");
+    }
+    shot(&app, "work-steps");
+
+    // Done.
+    let s = app.session.as_mut().unwrap();
+    s.status = Default::default();
+    s.episodes[0].job_state = Default::default();
+    assert!(ui(&app).find("Removing ads").is_err());
+}
+
 /// Set SUBCAST_SHOTS to a folder to keep the pictures.
 #[test]
 fn every_page_renders() {

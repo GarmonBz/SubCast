@@ -10,6 +10,7 @@ use iced::{
 };
 use minuspod_core::{
     Details, Download, Episode, EpisodeKey, EpisodeStatus, Feed, Job, Link, Mark, Show, Sort,
+    StepState,
 };
 
 use crate::{
@@ -1269,6 +1270,7 @@ fn episode<'a>(s: &'a Session, key: &'a EpisodeKey) -> El<'a> {
     let original = work_view::original(s, &d);
     let body = column![
         actions,
+        progress_of(s, key),
         marks,
         chapters,
         facts_of(d, false),
@@ -1277,6 +1279,73 @@ fn episode<'a>(s: &'a Session, key: &'a EpisodeKey) -> El<'a> {
         original
     ];
     page(head, body.spacing(26))
+}
+
+/// What the server does to remove the ads, or how long the episode still has to wait for that.
+fn progress_of<'a>(s: &'a Session, key: &EpisodeKey) -> Option<El<'a>> {
+    // While a preview plays, the player tells how far it is.
+    if s.followed_work() != Some(key) || s.early.as_ref().is_some_and(|p| p.0 == *key) {
+        return None;
+    }
+    let stop = |name| {
+        let go = Message::Ui(Event::Cancel(key.clone()));
+        btn(name, Kind::Secondary, Some(go))
+    };
+    let inside: El = if let Some(j) = s.status.job(key) {
+        let head = row![
+            b("Removing ads", 16).width(Fill),
+            j.took().map(|x| t(x, 14, TEXT2)),
+            stop("Stop")
+        ];
+        let steps = j.steps().into_iter().map(|step| {
+            let (mark, ink) = match step.state {
+                StepState::Done => (icon!("check", 18, OK), TEXT),
+                StepState::Now => (icon!("scissors", 18, CUT), CUT),
+                StepState::Later => (icon!("circle", 18, TEXT3), TEXT3),
+            };
+            let now = step.state == StepState::Now;
+            let name = t(step.name, 15, ink).font(if now { BOLD } else { FONT });
+            let bar = step.part.map(|part| {
+                progress_bar(0.0..=1.0, part)
+                    .girth(4)
+                    .style(theme::bar(CUT))
+            });
+            row![
+                mark,
+                column![name, bar].spacing(7).width(Fill),
+                t(step.text, 14, CUT)
+            ]
+            .spacing(12)
+            .align_y(Center)
+            .into()
+        });
+        let head = head.spacing(16).align_y(Center);
+        column![head, column(steps).spacing(11)].spacing(14).into()
+    } else {
+        let waits = s.status.waits(key);
+        let is_next = s.status.queued_episodes.first().map(Job::key).as_ref() == Some(key);
+        let movable = waits.filter(|j| j.priority.is_some() && !is_next);
+        let first = movable.map(|_| {
+            let go = Message::Ui(Event::MoveInLine(key.clone(), true));
+            btn("Do it next", Kind::Secondary, Some(go))
+        });
+        let words = column![
+            b(s.status.place(key), 16),
+            waits.and_then(Job::waited).map(|x| t(x, 14, TEXT2)),
+            waits.and_then(|j| j.held.clone()).map(|x| t(x, 14, CUT))
+        ];
+        let words = words.spacing(3).width(Fill);
+        row![icon!("history", 22, CUT), words, first, stop("Take out")]
+            .spacing(12)
+            .align_y(Center)
+            .into()
+    };
+    let card = container(inside)
+        .padding(20)
+        .width(Fill)
+        .max_width(980)
+        .style(theme::panel(RAISED, 10.0));
+    Some(card.into())
 }
 
 fn new_releases(s: &Session) -> El<'_> {

@@ -660,10 +660,18 @@ impl Server {
             self.client.status().await?
         };
         let facts = s.facts().into_iter().map(Into::into).collect();
+        let running = s.jobs.iter().map(|j| ServerJob {
+            steps: j.steps().into_iter().map(Into::into).collect(),
+            ..ServerJob::from(j.clone())
+        });
+        let waiting = s.queued_episodes.iter().map(|j| ServerJob {
+            place: s.place(&j.key()),
+            ..ServerJob::from(j.clone())
+        });
         Ok(ServerStatus {
             facts,
-            running: s.jobs.into_iter().map(Into::into).collect(),
-            waiting: s.queued_episodes.into_iter().map(Into::into).collect(),
+            running: running.collect(),
+            waiting: waiting.collect(),
         })
     }
 

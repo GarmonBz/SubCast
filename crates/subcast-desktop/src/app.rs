@@ -385,11 +385,21 @@ impl Session {
         })
     }
 
+    /// The episode whose page is open, if the server works on it or has it in its queue.
+    pub fn followed_work(&self) -> Option<&EpisodeKey> {
+        let Page::Episode(key) = &self.page else {
+            return None;
+        };
+        let known = self.status.job(key).is_some() || self.status.waits(key).is_some();
+        let busy = known || self.episodes.first().is_some_and(Episode::is_busy);
+        busy.then_some(key)
+    }
+
     /// The server allows 1000 status requests an hour from one address, which other PCs at
     /// home may share.
     fn poll_every(&self) -> Duration {
         let busy = !self.status.jobs.is_empty() || self.status.queue_length > 0;
-        let watching = busy && self.page == Page::Processing;
+        let watching = busy && self.page == Page::Processing || self.followed_work().is_some();
         Duration::from_secs(match (watching, busy) {
             (true, _) => 5,
             (_, true) => 10,
@@ -1215,8 +1225,9 @@ impl App {
                 if s.quiet_until.is_some_and(|t| t > Instant::now()) {
                     return Task::none();
                 }
-                // Only that page shows the whole line, so only it asks for it.
-                let whole = s.page == Page::Processing;
+                // Only where the whole line matters, as it asks more of the server.
+                let waits = |k| s.status.job(k).is_none();
+                let whole = s.page == Page::Processing || s.followed_work().is_some_and(waits);
                 return self.call(move |c| async move {
                     Event::Status(if whole {
                         c.status_in_order().await
