@@ -31,7 +31,8 @@ import kotlinx.coroutines.withContext
 @Composable
 fun wave(key: EpisodeKey, urgent: Boolean = false): Wave? {
     val m = model
-    LaunchedEffect(key, m.server) { m.waves.want(key, urgent) }
+    // Asked again when the finished version takes the place of a preview.
+    LaunchedEffect(key, m.server, m.early?.key == key) { m.waves.want(key, urgent) }
     return m.waves.ready(key)
 }
 

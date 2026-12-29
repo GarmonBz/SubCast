@@ -39,6 +39,7 @@ import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.SessionToken
 import app.subcast.core.EpisodeKey
 import app.subcast.core.Listed
+import app.subcast.core.Server
 import app.subcast.core.SubCastException
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -71,7 +72,8 @@ sealed interface Sleep {
 /** The episode as the player and other apps know it. */
 fun Model.item(e: Listed, extras: android.os.Bundle = android.os.Bundle()): MediaItem {
     val file = downloadOf(e.key)?.path
-    val uri = if (file != null || e.key.isFile) File(file.orEmpty()).toUri() else server?.streamUrl(e.key).orEmpty().toUri()
+    val uri = if (file != null || e.key.isFile) File(file.orEmpty()).toUri()
+        else if (early?.key == e.key) earlyUri(e.key) else server?.streamUrl(e.key).orEmpty().toUri()
     val about = MediaMetadata.Builder()
         .setTitle(e.title)
         .setArtist(e.podcast)
@@ -92,6 +94,7 @@ fun Model.item(e: Listed, extras: android.os.Bundle = android.os.Bundle()): Medi
 
 /** The episode to play and where to start, in milliseconds. */
 suspend fun Model.playable(e: Listed): Pair<MediaItem, Long> {
+    preview(e.key)
     val item = item(e)
     val heard = lists.listened[e.key]?.takeIf { !it.finished }
     val at = heard?.position ?: 0.0
@@ -116,6 +119,8 @@ class PlayerLink(private val model: Model) {
     /** It plays the copy on this phone, not the server's. */
     var local by mutableStateOf(false)
         private set
+    /** The server is still at work on it. */
+    val early get() = model.early?.takeIf { it.key == now?.key && !local }
     var loading by mutableStateOf(false)
         private set
     var position by mutableDoubleStateOf(0.0)
@@ -163,6 +168,8 @@ class PlayerLink(private val model: Model) {
 
     private fun read(p: Player) {
         now = p.currentMediaItem?.listed()
+        // The marks are those of another episode.
+        model.marking?.takeIf { it.key != now?.key }?.let { it.stop(); model.marking = null }
         local = p.currentMediaItem?.requestMetadata?.mediaUri?.scheme == "file"
         playing = p.playWhenReady && p.playbackState in listOf(Player.STATE_READY, Player.STATE_BUFFERING)
         loading = p.playbackState == Player.STATE_BUFFERING
@@ -175,6 +182,7 @@ class PlayerLink(private val model: Model) {
         val p = controller ?: return
         position = p.currentPosition.coerceAtLeast(0) / 1000.0
         val known = now?.let { it.duration ?: model.lists.listened[it.key]?.duration } ?: 0.0
+        early?.let { duration = it.length(now?.duration); return }
         duration = if (p.duration != C.TIME_UNSET) p.duration / 1000.0 else known
     }
 
@@ -200,8 +208,44 @@ class PlayerLink(private val model: Model) {
             c.playWhenReady && c.playbackState != Player.STATE_IDLE -> c.pause()
             c.currentMediaItem == null -> model.resume()
             // After a problem, for example without a connection.
+            // A preview may be finished by now, or closed.
+            uri(c) == EARLY && early?.state?.let { it.complete || it.problem != null } != false -> again(c)
             c.playbackState == Player.STATE_IDLE -> { c.prepare(); c.play() }
             else -> c.play()
+        }
+    }
+
+    /** Loads the same episode anew, after `move` has put its saved position in the right place. */
+    suspend fun renew(move: (Server) -> Unit) {
+        val e = now ?: return
+        val c = controller?.takeIf { it.isConnected } ?: return model.changeNow(move)
+        val playing = c.playWhenReady
+        model.savePosition(e, position, duration).join()
+        model.changeNow(move)
+        val (item, from) = model.playable(e)
+        if (!c.isConnected || now?.key != e.key) return
+        c.setMediaItem(item, from)
+        c.prepare()
+        c.playWhenReady = playing
+    }
+
+    fun resume() = use { it.play() }
+    fun pause() = use { it.pause() }
+
+    private fun uri(c: MediaController) = c.currentMediaItem?.requestMetadata?.mediaUri?.scheme
+
+    /** Goes on with the finished version if there is one, and else with the preview. */
+    private fun again(c: MediaController) {
+        val e = now ?: return
+        model.scope.launch {
+            model.savePosition(e, position, duration).join()
+            val (item, from) = model.playable(e)
+            if (!c.isConnected) return@launch
+            if (item.requestMetadata.mediaUri?.scheme != EARLY || c.playbackState == Player.STATE_IDLE) {
+                c.setMediaItem(item, from)
+                c.prepare()
+            }
+            c.play()
         }
     }
 
@@ -231,10 +275,15 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         model = (application as SubCast).model
-        val extractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
+        // Of a preview nobody knows the size.
+        val extractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true).setConstantBitrateSeekingAlwaysEnabled(true)
+        val files = DefaultDataSource.Factory(this, model.http())
+        val sources = DefaultMediaSourceFactory({ EarlySource(model, files.createDataSource()) }, extractors).setLoadErrorHandlingPolicy(Patience())
         val speech = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build()
         phone = ExoPlayer.Builder(this, boost.renderers(this))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, model.http()), extractors))
+            .setMediaSourceFactory(sources)
+            // The server may take long for the next part of a preview.
+            .setStuckBufferingDetectionTimeoutMs(30 * 60_000)
             .setAudioAttributes(speech, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -436,10 +485,12 @@ class PlaybackService : MediaLibraryService() {
 
     private fun loadChapters() {
         val key = player.currentMediaItem?.listed()?.key
-        if (key == chaptersOf) return
-        chaptersOf = key
+        val early = player.currentMediaItem?.requestMetadata?.mediaUri?.scheme == EARLY
+        if (key == chaptersOf && !early) return
+        chaptersOf = key.takeIf { !early }
         chapters = emptyList()
-        if (key == null || key.isFile) return
+        // Those of a preview come with the finished version.
+        if (key == null || key.isFile || early) return
         scope.launch {
             val found = try { model.server?.episodeDetails(key)?.details?.chapters } catch (_: SubCastException) { null }
             if (key == chaptersOf) chapters = found.orEmpty().map { it.start }
@@ -473,7 +524,8 @@ class PlaybackService : MediaLibraryService() {
 
     private fun save(item: MediaItem? = player.currentMediaItem, at: Long = player.currentPosition) {
         val e = item?.listed() ?: return
-        val length = player.duration.takeIf { it > 0 }?.div(1000.0) ?: e.duration ?: return
+        val known = player.duration.takeIf { it > 0 }?.div(1000.0) ?: e.duration
+        val length = model.early?.takeIf { it.key == e.key }?.length(e.duration) ?: known ?: return
         // The end is not a position to come back to.
         if (player.playbackState != Player.STATE_ENDED && item?.mediaId != ended && at > 0) model.savePosition(e, at / 1000.0, length)
     }
@@ -524,6 +576,7 @@ class PlaybackService : MediaLibraryService() {
             jumped = true
             ended = null
             before = 0
+            if (mediaItem == null) model.closePreview()
             sound(model.effects(slug()))
             loadChapters()
         }
@@ -537,6 +590,8 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onPlayerError(error: PlaybackException) {
             val e = player.currentMediaItem?.listed()
+            val early = generateSequence<Throwable>(error) { it.cause }.firstOrNull { it is EarlyException }
+            if (early != null) return model.tell(early.message.orEmpty())
             model.tell(when (error.errorCode) {
                 PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "The server has no ad-free audio for ${e?.title}. Open the episode to process it."
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
@@ -573,9 +628,13 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
+        /** Nobody can jump to what the server has not made yet. */
+        private fun ready() = model.early?.takeIf { it.key == currentMediaItem?.listed()?.key }?.let { ((it.core.state().ready - 1) * 1000).toLong().coerceAtLeast(0) }
+        override fun seekTo(positionMs: Long) = super.seekTo(positionMs.coerceAtMost(ready() ?: Long.MAX_VALUE))
+
         private fun to(ms: Long) {
             val from = currentPosition
-            val end = if (duration > 0) duration else Long.MAX_VALUE
+            val end = ready() ?: if (duration > 0) duration else Long.MAX_VALUE
             val at = ms.coerceIn(0, end)
             currentMediaItem?.listed()?.takeIf { at > from }?.let { model.skipped(it, (at - from) / 1000.0) }
             seekTo(at)

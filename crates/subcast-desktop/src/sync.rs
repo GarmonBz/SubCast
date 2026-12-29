@@ -1,5 +1,6 @@
-//! Keeps progress and Up next the same on all devices. MinusPod does it if it can. Otherwise a SubCast
-//! sync service does, once the user has entered its address.
+//! Keeps progress and Up next the same on all devices. MinusPod does it if it can, from version 2.107.1
+//! on. Otherwise a SubCast sync service does, once the user has entered its address. Who has one keeps
+//! it until they switch to MinusPod, and can go back.
 
 use std::{
     collections::HashSet,
@@ -19,7 +20,7 @@ use crate::{
 /// How soon a change goes out, and how often to look for changes from elsewhere. MinusPod allows
 /// 1000 requests an hour.
 const SOON: Duration = Duration::from_secs(4);
-const REGULAR: Duration = Duration::from_secs(15);
+const REGULAR: Duration = Duration::from_secs(30);
 /// How long closing the app may wait for the last position to go out.
 const LAST_CHANCE: Duration = Duration::from_secs(3);
 
@@ -29,6 +30,8 @@ type Outcome = Result<Option<Vec<EpisodeKey>>, Error>;
 pub struct Sync {
     /// The sync service that was set up. Without it, MinusPod itself is asked.
     pub service: Option<Client>,
+    /// The sync service from before MinusPod's own sync was chosen.
+    pub old_service: Option<Client>,
     pub state: State,
     pub address: String,
     pub token: String,
@@ -58,6 +61,10 @@ pub enum SyncEvent {
     Tried(Client, Outcome),
     Finished(Outcome),
     TurnOff,
+    /// Tries MinusPod's own sync, and stays with it if that works.
+    Switch,
+    Switched(Outcome),
+    GoBack,
 }
 
 impl Sync {
@@ -82,8 +89,9 @@ impl App {
         let Some(s) = &mut self.session else {
             return Task::none();
         };
-        if let Some(address) = config::load_sync(&self.dir, s.client.address()) {
+        if let Some((address, resting)) = config::load_sync(&self.dir, s.client.address()) {
             match Client::new(&address, config::load_token(&address)) {
+                Ok(client) if resting => s.sync.old_service = Some(client),
                 Ok(client) => s.sync.service = Some(client),
                 Err(e) => s.sync.form_error = Some(e.to_string()),
             }
@@ -139,11 +147,12 @@ impl App {
             }
             SyncEvent::Tried(client, Ok(changed)) => {
                 let (server, address) = (s.client.address(), client.address());
-                let saved = config::save_sync(&self.dir, server, Some(address))
+                let saved = config::save_sync(&self.dir, server, Some((address, false)))
                     .and_then(|()| config::save_token(address, Token::new(&s.sync.token).as_ref()));
                 s.sync.address = address.to_owned();
                 s.sync.token.clear();
                 s.sync.service = Some(client);
+                s.sync.old_service = None;
                 if let Err(e) = saved {
                     self.problem(e);
                 }
@@ -156,15 +165,61 @@ impl App {
                 }
                 return self.sync_event(SyncEvent::Due);
             }
+            SyncEvent::Switch => {
+                s.sync.form_error = None;
+                if s.sync.busy || s.sync.service.is_none() {
+                    return Task::none();
+                }
+                let client = s.client.clone();
+                return self.exchange(client, SyncEvent::Switched);
+            }
+            SyncEvent::Switched(Err(e)) => {
+                s.sync.busy = false;
+                // Whatever changed meanwhile still goes to the service.
+                s.sync.wanted = true;
+                s.sync.form_error = Some(match e {
+                    Error::NotFound(_) => "Your MinusPod server has no sync of its own yet. It \
+                                           needs version 2.107.1 or newer. Nothing was changed."
+                        .into(),
+                    e => format!("{e} Nothing was changed."),
+                });
+            }
+            SyncEvent::Switched(Ok(changed)) => {
+                s.sync.old_service = s.sync.service.take();
+                self.rest_service(true);
+                return self.synced(Ok(changed));
+            }
+            SyncEvent::GoBack => {
+                if s.sync.busy || s.sync.old_service.is_none() {
+                    return Task::none();
+                }
+                s.sync.service = s.sync.old_service.take();
+                s.sync.state = State::Unknown;
+                s.sync.quiet_until = None;
+                self.rest_service(false);
+                return self.sync_event(SyncEvent::Due);
+            }
         }
         Task::none()
+    }
+
+    /// Remembers whether the sync service is only kept for going back.
+    fn rest_service(&mut self, resting: bool) {
+        let Some(s) = &self.session else { return };
+        let service = s.sync.service.as_ref().or(s.sync.old_service.as_ref());
+        let service = service.map(|c| (c.address(), resting));
+        if let Err(e) = config::save_sync(&self.dir, s.client.address(), service) {
+            self.problem(e);
+        }
     }
 
     /// Forgets the sync service and its token. Says what went wrong, if anything did.
     pub(crate) fn forget_sync(&mut self) -> Option<String> {
         let s = self.session.as_mut()?;
-        let service = s.sync.service.take()?;
-        s.sync.state = State::Unknown;
+        if s.sync.service.is_some() {
+            s.sync.state = State::Unknown;
+        }
+        let service = s.sync.service.take().or(s.sync.old_service.take())?;
         config::save_token(service.address(), None)
             .and_then(|()| config::save_sync(&self.dir, s.client.address(), None))
             .err()

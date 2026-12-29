@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.scale
 import app.subcast.core.CoverColor
 import app.subcast.core.EpisodeKey
+import app.subcast.core.Server
 import app.subcast.core.SubCastException
 import app.subcast.core.coverColor
 import java.io.File
@@ -33,12 +34,16 @@ class Art(private val model: Model) {
     private val missing = HashSet<Cover>()
     private val folder = File(model.app.cacheDir, "covers")
     private val few = Semaphore(4)
+    private val quick = Semaphore(4)
 
     fun ready(cover: Cover): Picture? = memory.get(cover)
 
     suspend fun load(cover: Cover): Picture? {
         ready(cover)?.let { return it }
         if (cover in missing) return null
+        // What is on the phone does not wait for what has to be downloaded.
+        val kept = quick.withPermit { ready(cover) ?: withContext(Dispatchers.IO) { fresh(cover)?.let(::picture) } }
+        if (kept != null) return kept.also { memory.put(cover, it) }
         return few.withPermit {
             ready(cover) ?: withContext(Dispatchers.IO) { bytes(cover)?.let(::picture) }
                 ?.also { memory.put(cover, it) }
@@ -48,14 +53,24 @@ class Art(private val model: Model) {
     /** The image file itself, for the notification and the lock screen. */
     suspend fun file(cover: Cover): ByteArray? = withContext(Dispatchers.IO) { bytes(cover) }
 
+    private fun file(server: Server, cover: Cover): File {
+        val name = MessageDigest.getInstance("SHA-256").digest("${server.address()} $cover".toByteArray())
+        return File(folder, name.joinToString("") { "%02x".format(it) })
+    }
+
+    /** What was saved lately. */
+    private fun fresh(cover: Cover): ByteArray? {
+        val file = file(model.server ?: return null, cover)
+        val fresh = System.currentTimeMillis() - file.lastModified() < 14L * 24 * 3600 * 1000
+        return if (fresh) runCatching { file.readBytes() }.getOrNull() else null
+    }
+
     private suspend fun bytes(cover: Cover): ByteArray? {
         // The server knows nothing of these.
         if (cover is Cover.OfEpisode && cover.key.isFile || cover is Cover.OfFeed && cover.slug == FILES) return null
         val server = model.server ?: return null
-        val name = MessageDigest.getInstance("SHA-256").digest("${server.address()} $cover".toByteArray())
-        val file = File(folder, name.joinToString("") { "%02x".format(it) })
-        val fresh = System.currentTimeMillis() - file.lastModified() < 14L * 24 * 3600 * 1000
-        if (fresh) return file.readBytes()
+        fresh(cover)?.let { return it }
+        val file = file(server, cover)
         return try {
             val new = when (cover) {
                 is Cover.OfFeed -> server.feedArtwork(cover.slug)

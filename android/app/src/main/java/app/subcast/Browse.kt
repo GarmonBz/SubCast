@@ -219,7 +219,9 @@ open class Browsing(private val model: Model, private val scope: CoroutineScope)
     override fun onPlaybackResumption(session: MediaSession, by: MediaSession.ControllerInfo, isForPlayback: Boolean): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = future {
         val e = model.lastOrNext()
         if (e == null || model.server == null) throw UnsupportedOperationException()
-        val (item, at) = model.playable(e)
+        // Android only wants to show it. Making it ready would close the preview of another episode.
+        val (item, at) = if (isForPlayback) model.playable(e)
+            else model.item(e) to ((model.lists.listened[e.key]?.position ?: 0.0) * 1000).toLong()
         MediaSession.MediaItemsWithStartPosition(listOf(item), 0, at)
     }
 

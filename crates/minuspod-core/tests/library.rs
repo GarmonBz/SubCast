@@ -541,3 +541,39 @@ fn unplayed_episodes_are_counted() {
         .unwrap();
     assert_eq!((count("odd"), count("other")), (Some((0, false)), None));
 }
+
+#[test]
+fn the_newest_of_every_podcast_are_known_without_the_server() {
+    let store = store();
+    let ids = |per_feed| {
+        let all = store.newest(S, per_feed).unwrap();
+        all.into_iter().map(|e| e.episode_id).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(2), ["1", "2", "3", "4"]);
+    assert_eq!(ids(20).len(), 6);
+    assert!(store.newest("elsewhere", 2).unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "only tells how long it takes"]
+fn the_newest_of_a_big_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("big.db")).unwrap();
+    let all: Vec<Episode> = (0..60 * 300)
+        .map(|n| {
+            serde_json::from_value(json!({
+                "feedSlug": format!("podcast-{}", n % 60), "episodeId": n.to_string(),
+                "title": format!("Number {n}"), "status": "completed",
+                "published": iso(1_790_000_000 - n * 3000), "newDuration": 1800,
+            }))
+            .unwrap()
+        })
+        .collect();
+    store.save_catalog(S, None, &all).unwrap();
+    let start = std::time::Instant::now();
+    let found = store.newest(S, 10).unwrap().len();
+    println!("{found} of {}: {:?}", all.len(), start.elapsed());
+    let start = std::time::Instant::now();
+    store.save_catalog(S, None, &all[..600]).unwrap();
+    println!("saving 600: {:?}", start.elapsed());
+}

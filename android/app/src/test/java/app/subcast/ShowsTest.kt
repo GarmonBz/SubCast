@@ -9,7 +9,7 @@ import org.junit.Test
 
 class ShowsTest {
     private fun episode(id: String, day: Int, state: EpisodeState = EpisodeState.Ready) =
-        Episode(EpisodeKey("s", id), id, "S", "2026-12-%02dT03:00:00Z".format(day), 60.0, 0u, 0.0, false, false, state)
+        Episode(EpisodeKey("s", id), id, "S", "2026-12-%02dT03:00:00Z".format(day), 60.0, 0u, 0.0, false, false, state, false)
     private fun List<Episode>.ids() = map { it.key.episodeId }
 
     @Test fun firstLookFindsNothing() {

@@ -1,5 +1,15 @@
 # Listening sync
 
+This is what SubCast speaks with the `subcast-sync` service. MinusPod from version 2.107.1 on has the same
+address but its own names, which its `openapi.yaml` describes. `crates/minuspod-core/src/minuspod_sync.rs`
+translates. SubCast uses that when it syncs with the MinusPod server itself. The differences that matter:
+
+- Statistics are whole seconds.
+- Episodes that MinusPod does not know are skipped. They stay on the device that has them.
+- `changedAt` of 1 and 2 in `things` travels as a time in 1970 and 1973, as MinusPod corrects every time by
+  the difference between the clocks.
+- If a change loses, the answer has the winner only if this device has not seen it yet.
+
 One request, `POST /api/v1/listening/sync`, with `Authorization: Bearer <token>`. A device sends what
 changed on it and gets what changed elsewhere.
 

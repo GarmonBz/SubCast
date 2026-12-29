@@ -11,13 +11,16 @@ class Waves(private val model: Model) {
     private val known = mutableStateMapOf<EpisodeKey, Wave>()
     private val asked = HashSet<EpisodeKey>()
 
-    fun ready(key: EpisodeKey): Wave? = known[key]
+    fun ready(key: EpisodeKey): Wave? = preview(key)?.wave ?: known[key]
+
+    private fun preview(key: EpisodeKey) = model.early?.takeIf { it.key == key }
 
     /** Asks once, and goes on when the screen that wanted it is gone. */
     fun want(key: EpisodeKey, urgent: Boolean) {
         val server = model.server ?: return
         val file = model.downloadOf(key)?.path
-        if (key in known || !asked.add(key)) return
+        // The shape of a preview comes with it.
+        if (preview(key) != null || key in known || !asked.add(key)) return
         model.scope.launch {
             try {
                 val length = model.lists.listened[key]?.duration?.takeIf { it > 0 }
@@ -28,6 +31,9 @@ class Waves(private val model: Model) {
             }
         }
     }
+
+    /** The episode has another audio now. */
+    fun renew(key: EpisodeKey) { known.remove(key); asked.remove(key); want(key, true) }
 
     /** A copy on the phone can be measured even if the server could not tell. */
     fun arrived(key: EpisodeKey) { if (key !in known) asked.remove(key) }

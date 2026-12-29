@@ -22,6 +22,7 @@ private fun icon(path: String, width: Float = 1.8f, filled: Boolean = false) =
 
 /** The same set as in the Windows app. */
 object Icons {
+    val Minus by lazy { icon("M5 12 H19") }
     val Add by lazy { icon("M12 5 V19 M5 12 H19") }
     val Less by lazy { icon("M5 12 H19") }
     val Bell by lazy { icon("M6.5 17 V11 A5.5 5.5 0 0 1 17.5 11 V17 L19.5 19 H4.5 Z M10.3 21.5 H13.7 M12 5.5 V3.5") }

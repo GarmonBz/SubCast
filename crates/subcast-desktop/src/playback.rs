@@ -2,11 +2,15 @@
 
 use std::{
     ffi::c_void,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use iced::{Task, futures::channel::mpsc};
-use minuspod_core::{Chapter, EpisodeKey, FILES, Listened, Passage, passages, rewind_after};
+use minuspod_core::{
+    Chapter, Early, EarlyState, EpisodeKey, Error, FILES, Listened, Passage, Settled, passages,
+    rewind_after, settle_early,
+};
 use souvlaki::{
     MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
     SeekDirection,
@@ -28,6 +32,8 @@ const NOTE_EVERY: f64 = 15.0;
 pub enum Control {
     Toggle,
     Play,
+    /// Without going back a little first.
+    Resume,
     Pause,
     Skip(f64),
     /// A skip button or key, forward or back, by what the settings say.
@@ -58,6 +64,12 @@ pub struct Now {
     pub local: bool,
     pub chapters: Vec<Chapter>,
     pub passages: Vec<Passage>,
+    /// The server is still at work on it. This is how far it is.
+    pub early: Option<EarlyState>,
+    /// What the feed says about the length. 0 if nothing.
+    pub told: f64,
+    /// Seconds of the preview whose shape is drawn.
+    pub drawn: f64,
     /// Up next still lists it until it is heard.
     queued: bool,
     drag: Option<f64>,
@@ -87,6 +99,11 @@ impl Now {
     /// The position to show, which follows the slider while it is dragged.
     pub fn shown(&self) -> f64 {
         self.drag.unwrap_or(self.position)
+    }
+
+    /// Whether the last order was carried out.
+    pub fn settled(&self) -> bool {
+        self.settled
     }
 
     /// The chapter being played.
@@ -152,7 +169,8 @@ impl Now {
     }
 
     pub fn needs_updates(&self) -> bool {
-        self.playing || !self.settled
+        let grows = |e: &EarlyState| !e.complete && e.error.is_none();
+        self.playing || !self.settled || self.early.as_ref().is_some_and(grows)
     }
 }
 
@@ -162,7 +180,53 @@ const FADE: f64 = 10.0;
 impl App {
     /// Plays an episode from this PC if it is there, and else from the server.
     pub(crate) fn play(&mut self, key: EpisodeKey) -> Task<Message> {
-        self.load(key, true)
+        self.open_episode(key, true)
+    }
+
+    /// One that was heard early may be finished by now, which takes a question to the server.
+    fn open_episode(&mut self, key: EpisodeKey, play: bool) -> Task<Message> {
+        if let (Some(s), Some(store)) = (&self.session, &self.store)
+            && (store.was_heard_early(s.client.address(), &key)
+                || s.early.as_ref().is_some_and(|e| e.0 == key))
+        {
+            let store = store.clone();
+            return self.call(move |client| async move {
+                let settled = settle_early(&client, &store, &key).await;
+                Event::Settled(key, play, settled)
+            });
+        }
+        self.load(key, play)
+    }
+
+    pub(crate) fn settled(
+        &mut self,
+        key: EpisodeKey,
+        play: bool,
+        settled: Result<Settled, Error>,
+    ) -> Task<Message> {
+        let Some(s) = &mut self.session else {
+            return Task::none();
+        };
+        match settled {
+            Ok(Settled::Finished(moved)) => {
+                if let Some(moved) = moved {
+                    s.listened.insert(key.clone(), moved);
+                    s.sync.wanted = true;
+                }
+                s.early.take_if(|e| e.0 == key);
+                // It is another audio now.
+                s.shapes.forget(&key);
+                s.waves_asked.remove(&key);
+                self.load_as(key, play, false)
+            }
+            Ok(Settled::NotYet) => self.load_as(key, play, true),
+            // The place is hardly off, and playing tells what is wrong.
+            Err(_) => self.load(key, play),
+        }
+    }
+
+    pub(crate) fn load_early_rules(&self) -> Task<Message> {
+        self.call(|c| async move { Event::EarlyRules(c.early_rules().await) })
     }
 
     /// Puts the episode from last time back in the player bar, paused.
@@ -170,12 +234,18 @@ impl App {
         self.load_lists();
         let last = self.session.as_ref().and_then(|s| s.unfinished.first());
         match last.cloned() {
-            Some(key) => self.load(key, false),
+            Some(key) => self.open_episode(key, false),
             None => Task::none(),
         }
     }
 
     fn load(&mut self, key: EpisodeKey, play: bool) -> Task<Message> {
+        let early = self.session.as_ref().is_some_and(|s| s.is_early(&key));
+        self.load_as(key, play, early)
+    }
+
+    /// `early` is for one that the server is not done with.
+    fn load_as(&mut self, key: EpisodeKey, play: bool, early: bool) -> Task<Message> {
         self.note_heard();
         self.save_position();
         let info = self.remember(&key);
@@ -189,9 +259,29 @@ impl App {
             (None, None) => return Task::none(),
         };
         let local = saved.is_some();
-        let media = match saved {
-            Some(d) => Media::File(d.path.clone()),
-            None => Media::Server(s.client.clone(), key.clone()),
+        let early = early && !local;
+        if early {
+            // The server only starts when it is to be played.
+            let known = s.early.as_ref().is_some_and(|e| e.0 == key);
+            if play && !known {
+                let dir = std::env::temp_dir().join("SubCast");
+                s.early = match Early::open(&s.client, &key, &dir) {
+                    Ok(early) => Some((key.clone(), Arc::new(early))),
+                    Err(e) => {
+                        self.problem(e.to_string());
+                        return Task::none();
+                    }
+                };
+            }
+            // Its shape comes with it.
+            s.waves_asked.insert(key.clone());
+        } else {
+            s.early = None;
+        }
+        let media = match (saved, &s.early) {
+            (Some(d), _) => Media::File(d.path.clone()),
+            (None, Some((_, preview))) if early => Media::Early(preview.clone()),
+            (None, _) => Media::Server(s.client.clone(), key.clone()),
         };
         let listened = s.listened.get(&key).copied().unwrap_or_default();
         let position = if play {
@@ -208,11 +298,13 @@ impl App {
             position,
             play,
         });
+        let told = info.and_then(|i| i.duration).unwrap_or(0.0);
         let duration = match listened.duration {
             known if known > 0.0 => known,
-            _ => info.and_then(|i| i.duration).unwrap_or(0.0),
+            _ => told,
         };
         s.reading = None;
+        s.marking = None;
         s.now = Some(Now {
             title,
             podcast,
@@ -221,6 +313,9 @@ impl App {
             playing: play,
             waiting: play,
             local,
+            early: early.then(EarlyState::default),
+            told,
+            drawn: 0.0,
             chapters: Vec::new(),
             passages: Vec::new(),
             queued: play,
@@ -264,6 +359,10 @@ impl App {
             return;
         };
         let Some(now) = &mut s.now else { return };
+        // Those times are for the finished version.
+        if now.early.is_some() {
+            return;
+        }
         now.passages = passages(&d.segments);
         now.chapters = d.chapters;
         now.chapters
@@ -282,6 +381,10 @@ impl App {
     pub(crate) fn control(&mut self, control: Control) -> Task<Message> {
         self.note_heard();
         let now = self.session.as_ref().and_then(|s| s.now.as_ref());
+        let finished = now.is_some_and(|n| {
+            let s = self.session.as_ref();
+            s.is_some_and(|s| s.episode_of(&n.key).is_some_and(|e| e.is_ready()))
+        });
         let back = match (control, now) {
             (Control::Play, Some(now)) if !now.playing => self.rewind(&now.key),
             _ => 0.0,
@@ -303,6 +406,7 @@ impl App {
                     None => jump(forward),
                 }
             }
+            Control::Resume => Control::Play,
             other => other,
         };
         let Some(s) = &mut self.session else {
@@ -323,6 +427,15 @@ impl App {
                 if play && !now.local && s.downloads.iter().any(|d| d.key == now.key) {
                     let key = now.key.clone();
                     return self.load(key, true);
+                }
+                // Finished since, or it was a preview the last time that the app was open.
+                if play && now.early.is_some() {
+                    let key = now.key.clone();
+                    let broken = now.early.as_ref().is_some_and(|e| e.error.is_some());
+                    if finished || broken || s.early.is_none() {
+                        self.save_position();
+                        return self.open_episode(key, true);
+                    }
                 }
                 if back > 0.0 && now.position > 0.0 {
                     now.position = (now.position - back).max(0.0);
@@ -353,14 +466,14 @@ impl App {
                 None => return Task::none(),
                 to => to,
             },
-            Control::Jump(_) | Control::Key(_) => return Task::none(),
+            Control::Jump(_) | Control::Key(_) | Control::Resume => return Task::none(),
         };
         if let Some(to) = seek {
             // Stop just short of the end, so there is always something left to play.
-            let end = if now.duration > 0.0 {
-                now.duration - 1.0
-            } else {
-                f64::MAX
+            let end = match &now.early {
+                Some(e) => e.ready - 1.0,
+                None if now.duration > 0.0 => now.duration - 1.0,
+                None => f64::MAX,
             };
             let to = to.min(end).max(0.0);
             let skipped = to - now.position;
@@ -382,7 +495,32 @@ impl App {
         Task::none()
     }
 
+    /// Takes over how far the preview is that is in the player.
+    fn follow_early(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        let (Some(now), Some((key, early))) = (&mut s.now, &s.early) else {
+            return;
+        };
+        if now.early.is_none() || now.key != *key {
+            return;
+        }
+        let state = early.state();
+        now.duration = state.span(Some(now.told)).0;
+        let measured = early.measured();
+        // Drawing it is some work. A little more of a long episode is not worth that.
+        let step = (now.duration / 400.0).max(2.0);
+        let last = state.complete && measured > now.drawn;
+        if (last || measured - now.drawn >= step)
+            && let Some(wave) = early.wave(now.duration)
+        {
+            now.drawn = measured;
+            s.shapes.insert(key.clone(), Some(wave));
+        }
+        now.early = Some(state);
+    }
+
     pub(crate) fn follow_audio(&mut self) -> Task<Message> {
+        self.follow_early();
         let state = self.audio.state();
         self.heard(state)
     }
@@ -547,7 +685,13 @@ impl App {
         if let Some(now) = s.now.as_mut().filter(|n| n.key == *key) {
             now.saved_at = listened.position;
         }
-        if let Err(e) = store.save_listened(s.client.address(), key, listened) {
+        let server = s.client.address();
+        let mut saved = store.save_listened(server, key, listened);
+        if let Some((_, early)) = s.early.as_ref().filter(|e| e.0 == *key) {
+            let noted = store.note_early(server, key, listened.position, &early.cuts());
+            saved = saved.and(noted);
+        }
+        if let Err(e) = saved {
             self.problem(e);
         }
     }
@@ -557,7 +701,7 @@ impl App {
         self.note_heard();
         self.save_position();
         if let Some(s) = &mut self.session {
-            s.now = None;
+            (s.now, s.early, s.marking) = (None, None, None);
         }
         self.sleep = None;
         self.audio.send(Order::Close);

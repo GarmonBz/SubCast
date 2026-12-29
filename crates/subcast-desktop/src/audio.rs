@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use minuspod_core::{Client, EpisodeKey, Remote};
+use minuspod_core::{Client, Early, EpisodeKey, Remote};
 use rodio::{ChannelCount, Decoder, DeviceSinkBuilder, MixerDeviceSink, SampleRate, Source, cpal};
 
 use crate::{boost::Boost, stretch::Stretch, trim::Trim};
@@ -47,6 +47,8 @@ pub struct State {
 pub enum Media {
     File(PathBuf),
     Server(Client, EpisodeKey),
+    /// While the server still removes its ads.
+    Early(Arc<Early>),
     /// With its ads, for looking them over.
     Original(Client, EpisodeKey),
 }
@@ -241,7 +243,7 @@ impl Deck {
                 // A file is checked at once. The server is only asked when it should play.
                 let checked = match &media {
                     Media::File(path) => open_file(path).map(|f| length(&f)),
-                    Media::Server(..) | Media::Original(..) => Ok(None),
+                    Media::Server(..) | Media::Original(..) | Media::Early(_) => Ok(None),
                 };
                 match checked {
                     Ok(length) => {
@@ -301,7 +303,7 @@ impl Deck {
         let (tx, blocks) = mpsc::sync_channel(READY);
         let (dials, shared) = (self.dials.clone(), flow.clone());
         let remote = match (&media, &self.remote) {
-            (Media::File(_), _) => None,
+            (Media::File(_) | Media::Early(_), _) => None,
             (_, Some(remote)) => Some(remote.clone()),
             (Media::Server(client, key), None) => {
                 let remote = Remote::open(client, key);
@@ -326,6 +328,10 @@ impl Deck {
                 }
                 (Media::File(path), None) => {
                     open_file(&path).and_then(|sound| feed(sound, from, &shared, &dials, &tx))
+                }
+                (Media::Early(early), None) => {
+                    let result = feed_early(&early, from, &shared, &dials, &tx);
+                    early.state().error.map_or(result, |e| Err(e.to_string()))
                 }
                 (Media::Server(..) | Media::Original(..), None) => Ok(()),
             };
@@ -468,7 +474,27 @@ impl Source for Outlet {
     }
 }
 
-/// Decodes from a place in the episode to its end, at the speed that is set at each moment.
+fn feed_early(
+    early: &Early,
+    from: f64,
+    flow: &Flow,
+    dials: &Dials,
+    out: &SyncSender<Block>,
+) -> Result<(), String> {
+    let stopped = |e: std::io::Error| e.to_string();
+    let reader = early.reader(from, flow.stop.clone());
+    let mut reader = reader.map_err(|e| e.to_string())?;
+    let from = reader.begin().map_err(stopped)?;
+    let sound = Decoder::builder()
+        .with_data(BufReader::new(reader))
+        .with_seekable(false)
+        .with_hint("mp3")
+        .build()
+        .map_err(|_| "The server sent something that is not audio.")?;
+    pump(sound, from, flow, dials, out)
+}
+
+/// Decodes from a place in the episode to its end.
 fn feed<R: Read + Seek + Send + Sync + 'static>(
     mut sound: Decoder<R>,
     from: f64,
@@ -484,6 +510,17 @@ fn feed<R: Read + Seek + Send + Sync + 'static>(
             .try_seek(Duration::from_secs_f64(from))
             .map_err(|e| format!("Could not jump to that place in the episode. {e}"))?;
     }
+    pump(sound, from, flow, dials, out)
+}
+
+/// Hands on all that is left of `sound`, which begins at `from`, at the speed that is set at each moment.
+fn pump<R: Read + Seek + Send + Sync + 'static>(
+    mut sound: Decoder<R>,
+    from: f64,
+    flow: &Flow,
+    dials: &Dials,
+    out: &SyncSender<Block>,
+) -> Result<(), String> {
     let (channels, rate) = (sound.channels(), sound.sample_rate());
     let _ = flow.format.set((channels, rate));
     let mut trim = Trim::new(channels.get().into(), rate.get());
@@ -629,6 +666,41 @@ mod tests {
         assert!((length - 4.3).abs() < 0.2, "{length}");
         assert!((last.end - 8.0).abs() < 0.2, "{}", last.end);
         assert!((last.trimmed - 3.7).abs() < 0.2, "{}", last.trimmed);
+    }
+
+    /// Needs a MinusPod with previews on, and one of its episodes that is not processed:
+    /// SUBCAST_LIVE (address), SUBCAST_TOKEN, SUBCAST_EPISODE (podcast/id).
+    #[test]
+    #[ignore = "needs a server"]
+    fn a_preview_plays_from_the_middle_to_its_end() {
+        let var = |name: &str| std::env::var(name).unwrap();
+        let token = minuspod_core::Token::new(&var("SUBCAST_TOKEN"));
+        let client = Client::new(&var("SUBCAST_LIVE"), token).unwrap();
+        let episode = var("SUBCAST_EPISODE");
+        let (slug, id) = episode.split_once('/').unwrap();
+        let key = EpisodeKey {
+            slug: slug.into(),
+            episode_id: id.into(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let early = Early::open(&client, &key, dir.path()).unwrap();
+        let (tx, rx) = mpsc::sync_channel(100);
+        let (mut samples, mut first, mut last) = (0, None, 0.0);
+        std::thread::scope(|scope| {
+            let early = &early;
+            scope.spawn(move || {
+                feed_early(early, 100.0, &Flow::default(), &deck().dials, &tx).unwrap();
+            });
+            for block in rx {
+                samples += block.samples.len();
+                first.get_or_insert(block.end);
+                last = block.end;
+            }
+        });
+        let state = early.state();
+        println!("{state:?}: {samples} samples, {first:?} to {last}");
+        assert!(state.complete && (last - state.ready).abs() < 0.5);
+        assert!((99.0..101.0).contains(&first.unwrap()));
     }
 
     #[test]

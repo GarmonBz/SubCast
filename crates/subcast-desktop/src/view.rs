@@ -8,7 +8,9 @@ use iced::{
         text::Wrapping, text_input,
     },
 };
-use minuspod_core::{Details, Download, Episode, EpisodeKey, Feed, Job, Link, Mark, Show, Sort};
+use minuspod_core::{
+    Details, Download, Episode, EpisodeKey, EpisodeStatus, Feed, Job, Link, Mark, Show, Sort,
+};
 
 use crate::{
     actions::{Each, From},
@@ -550,8 +552,8 @@ fn sync(s: &Session) -> El<'_> {
         (State::Unknown, _) => ("Checking", "Asking who keeps your progress.".to_owned()),
         (State::Unavailable, _) => (
             "Only on this PC",
-            "Your MinusPod server does not keep listening progress yet. Run the SubCast sync \
-             service next to it, then enter its address and token below."
+            "Your MinusPod server does not keep listening progress yet. Update it to version 2.107.1 \
+             or newer, or run the SubCast sync service next to it and enter its address and token below."
                 .into(),
         ),
         (State::Failed(e), _) => (
@@ -570,34 +572,65 @@ fn sync(s: &Session) -> El<'_> {
     let now = btn(
         "Sync now",
         Kind::Secondary,
-        on(SyncEvent::Due).filter(|_| !f.busy && f.state != State::Unavailable),
+        on(SyncEvent::Due).filter(|_| !f.busy),
     );
     let head = header("Sync", now);
     let status = column![
         b(title, 17).color(look(color)),
         t(text, 14, TEXT2),
         t(
-            if service.is_some() {
-                "Positions, played marks, Up next, statistics, stars, bookmarks, playlists and history follow \
-                 you to every device that runs SubCast. So do archived and deleted episodes. Downloads stay on this PC. \
-                 Everything keeps working offline."
-            } else {
-                "Positions, played marks and Up next follow you to every device that runs SubCast. With the \
-                 SubCast sync service, so do statistics, stars, bookmarks, playlists and history. \
-                 Everything keeps working offline."
-            },
+            "Positions, played marks, Up next, statistics, stars, bookmarks, playlists and history follow \
+             you to every device that runs SubCast. So do archived and deleted episodes. Downloads stay on this PC. \
+             Everything keeps working offline.",
             14,
             TEXT3
         ),
     ]
     .spacing(8);
+    let free = |e| on(e).filter(|_| !f.busy);
     if service.is_some() {
-        let off = btn(
-            "Stop using this service",
-            Kind::Secondary,
-            on(SyncEvent::TurnOff),
-        );
-        return page(head, column![status, off].spacing(24).max_width(560));
+        let switch = column![
+            b("Sync without this service", 15),
+            t(
+                "MinusPod 2.107.1 and newer can sync by itself, with the sign-in you already have. The \
+                 first time, this PC sends it everything it knows. Switch all your devices: until then they \
+                 do not see each other's changes. The service is kept, so that you can go back.",
+                14,
+                TEXT2
+            ),
+            f.form_error.as_ref().map(|e| t(e, 14, DANGER_TEXT)),
+            row![
+                btn("Switch to MinusPod", Kind::Primary, free(SyncEvent::Switch)),
+                btn(
+                    "Stop using this service",
+                    Kind::Secondary,
+                    free(SyncEvent::TurnOff)
+                ),
+            ]
+            .spacing(12),
+        ];
+        let all = column![status, switch.spacing(12)];
+        return page(head, all.spacing(28).max_width(560));
+    }
+    if let Some(old) = &f.old_service {
+        let back = column![
+            b("Your sync service", 15),
+            t(
+                format!(
+                    "{} is no longer used on this PC. Let it run until all your devices have switched.",
+                    old.address()
+                ),
+                14,
+                TEXT2
+            ),
+            row![
+                btn("Go back", Kind::Secondary, free(SyncEvent::GoBack)),
+                btn("Forget it", Kind::Secondary, free(SyncEvent::TurnOff)),
+            ]
+            .spacing(12),
+        ];
+        let all = column![status, back.spacing(12)];
+        return page(head, all.spacing(28).max_width(560));
     }
     if f.state == State::Done {
         return page(head, status.max_width(560));
@@ -1572,6 +1605,7 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
         _ if e.is_busy() => ("Queued".into(), CUT),
         _ if saved => ("On this PC".into(), OK),
         _ if e.is_ready() => ("Ready on server".into(), TEXT2),
+        _ if e.status == EpisodeStatus::Streamed => ("Preview".into(), CUT),
         _ if e.has_failed() => ("Failed".into(), DANGER_TEXT),
         _ if e.audio_removed => ("Deleted from server".into(), TEXT3),
         _ => ("Not processed".into(), TEXT3),
@@ -1582,6 +1616,8 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
         String::new()
     };
     let playable = saved || (e.is_ready() && active.is_none());
+    let early = !playable && active.is_none() && s.allows_early(&key, e);
+    let here = s.early.as_ref().is_some_and(|p| p.0 == key);
     let action = if active.is_some() {
         icon_btn(
             icon!("close", 18, TEXT2),
@@ -1609,11 +1645,22 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
     let buttons = if playable {
         let [_, last] = queue_btns(s, &key);
         row![play_btn(s, &key), last, action, played, pc, server, more]
+    } else if early && here {
+        // Its other buttons are for what is finished.
+        let stop = e.is_busy().then_some(action);
+        row![play_btn(s, &key), space().width(Fill), stop, played, more]
     } else if active.is_none() && !e.is_busy() {
         let label = if e.has_failed() { "Retry" } else { "Process" };
         let go = Some(Message::Ui(Event::Process(key.clone())));
         let go = btn(label, Kind::Secondary, go);
-        row![space().width(Fill), go, played, gap(), gap(), more]
+        if early {
+            let now = Some(Message::Ui(Event::Play(key.clone())));
+            let now = btn("Play now", Kind::Primary, now);
+            let buttons = row![now, go].spacing(6);
+            row![space().width(Fill), buttons, played, more]
+        } else {
+            row![space().width(Fill), go, played, gap(), gap(), more]
+        }
     } else {
         row![space().width(Fill), action, played, gap(), gap(), more]
     };

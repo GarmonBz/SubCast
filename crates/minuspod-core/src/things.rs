@@ -416,26 +416,30 @@ pub(crate) fn take_in(
     }
     let mut changed = false;
     for t in &answer.items {
-        let mine: Option<(Option<String>, bool)> = tx
-            .query_row(
-                "SELECT value, synced FROM things WHERE server = ?1 AND kind = ?2 AND id = ?3",
-                [server, &t.kind, &t.id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        if mine.as_ref().is_some_and(|(_, synced)| !synced) {
-            continue;
-        }
-        let json = t.value.as_ref().map(ToString::to_string);
-        if mine.map(|(value, _)| value) != Some(json.clone()) {
-            apply(tx, server, t)?;
-            changed = true;
-        }
         let at = if t.changed_at <= 2 {
             t.changed_at
         } else {
             t.changed_at.saturating_add(clock)
         };
+        let mine: Option<(Option<String>, bool, i64)> = tx
+            .query_row(
+                "SELECT value, synced, changed_at FROM things
+                 WHERE server = ?1 AND kind = ?2 AND id = ?3",
+                [server, &t.kind, &t.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        // Mine goes out next time, unless the server would refuse it. What is from before all sharing
+        // counts only where there is nothing yet.
+        let newer = |mine: i64| mine > at || mine == at && at > 2;
+        if (mine.as_ref()).is_some_and(|(_, synced, changed_at)| !synced && newer(*changed_at)) {
+            continue;
+        }
+        let json = t.value.as_ref().map(ToString::to_string);
+        if mine.map(|(value, ..)| value) != Some(json.clone()) {
+            apply(tx, server, t)?;
+            changed = true;
+        }
         tx.execute(
             "INSERT OR REPLACE INTO things (server, kind, id, value, changed_at, synced)
              VALUES (?1, ?2, ?3, ?4, ?5, 1)",

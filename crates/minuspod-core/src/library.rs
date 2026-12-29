@@ -705,6 +705,21 @@ impl Store {
         })
     }
 
+    /// The newest episodes of every podcast as they were last known, at most `per_feed` of each,
+    /// newest first. The server takes its time to list them.
+    pub fn newest(&self, server: &str, per_feed: u32) -> Result<Vec<Episode>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT json FROM (
+                 SELECT json, released, row_number() OVER
+                     (PARTITION BY slug ORDER BY released DESC) AS place
+                 FROM catalog WHERE server = ?1 AND released IS NOT NULL
+             ) WHERE place <= ?2 ORDER BY released DESC",
+        )?;
+        let rows = stmt.query_map(params![server, per_feed], |r| r.get::<_, String>(0))?;
+        rows.map(|json| from_json(&json?)).collect()
+    }
+
     /// Fills in what the server's search leaves out, such as the length.
     pub fn complete(&self, server: &str, episodes: &mut [Episode]) -> Result<()> {
         let conn = self.conn();

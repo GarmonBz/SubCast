@@ -13,8 +13,11 @@ use std::{
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 use symphonia::core::{
-    audio::SampleBuffer, codecs::DecoderOptions, errors::Error as SoundError,
-    io::MediaSourceStream, probe::Hint,
+    audio::SampleBuffer,
+    codecs::DecoderOptions,
+    errors::Error as SoundError,
+    io::{MediaSource, MediaSourceStream},
+    probe::Hint,
 };
 use tokio::sync::Semaphore;
 
@@ -25,9 +28,9 @@ const COLUMNS: usize = 2400;
 /// How many pieces the server is asked for, so that each column has several.
 const PIECES: f64 = 24_000.0;
 /// A file is measured in pieces of a twentieth of a second.
-const PIECES_PER_SECOND: u32 = 20;
+pub(crate) const PIECES_PER_SECOND: u32 = 20;
 /// The longest sound that a server puts where an ad was, in seconds.
-const LONGEST_GAP: f64 = 15.0;
+pub(crate) const LONGEST_GAP: f64 = 15.0;
 
 /// Measuring is a lot of work, for the server too.
 static TURNS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(1));
@@ -45,7 +48,21 @@ pub struct Wave {
 impl Wave {
     /// `loud` has the loudest moments of many short pieces in a row.
     fn new(loud: &[f32], length: f64) -> Option<Self> {
-        if loud.len() < 2 || length <= 0.0 {
+        Self::with(loud, loud.len(), length)
+    }
+
+    /// Of an episode that is this long, but of which only the beginning is there yet. `loud` has the
+    /// pieces of a file.
+    pub(crate) fn begun(loud: &[f32], length: f64) -> Option<Self> {
+        let all = (length * f64::from(PIECES_PER_SECOND)).round() as usize;
+        let mut whole = loud.to_vec();
+        whole.resize(all.max(loud.len()), 0.0);
+        Self::with(&whole, loud.len(), length)
+    }
+
+    /// Only the first `known` of them say how loud it gets.
+    fn with(loud: &[f32], known: usize, length: f64) -> Option<Self> {
+        if known < 2 || length <= 0.0 {
             return None;
         }
         let n = loud.len().min(COLUMNS);
@@ -58,9 +75,10 @@ impl Wave {
             })
             .collect();
         // One bang must not make all the rest look flat.
-        let mut sorted: Vec<f32> = parts.iter().map(|p| p.0).collect();
+        let heard = (n * known).div_ceil(loud.len());
+        let mut sorted: Vec<f32> = parts[..heard].iter().map(|p| p.0).collect();
         sorted.sort_by(f32::total_cmp);
-        let top = sorted[(n - 1) * 98 / 100].max(0.01);
+        let top = sorted[(heard - 1) * 98 / 100].max(0.01);
         // Speech is about equally loud all the time. This makes the differences easier to see.
         let shape = |v: f32| ((v / top).min(1.0).powf(1.6) * 255.0).round() as u8;
         Some(Self {
@@ -118,8 +136,69 @@ impl Wave {
     }
 }
 
-/// Leaves out what the server cut. `before` and `after` are the lengths of the episode without and
-/// with the cuts. None if they do not fit together, as when the episode was cut again since.
+/// What the server cut out of the original, and how long the sound is that it put there instead.
+pub(crate) struct Cuts {
+    /// In order, and apart from each other.
+    merged: Vec<(f64, f64)>,
+    gap: f64,
+}
+
+impl Cuts {
+    /// `before` and `after` are the lengths of the episode without and with the cuts. None if they do
+    /// not fit together, as when the episode was cut again since.
+    pub(crate) fn fit(before: f64, after: f64, cuts: &[(f64, f64)]) -> Option<Self> {
+        let mut merged: Vec<(f64, f64)> = Vec::new();
+        let mut sorted = cuts.to_vec();
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (from, to) in sorted {
+            let (from, to) = (from.max(0.0), to.min(before));
+            match merged.last_mut() {
+                Some(last) if from <= last.1 + 1.0 => last.1 = last.1.max(to),
+                _ if to > from => merged.push((from, to)),
+                _ => {}
+            }
+        }
+        let gone: f64 = merged.iter().map(|(from, to)| to - from).sum();
+        let extra = after - (before - gone);
+        let slack = (after * 0.005).max(3.0);
+        // The server may put a short sound where an ad was.
+        let gap = extra / merged.len().max(1) as f64;
+        let fits = if merged.is_empty() {
+            extra.abs() <= slack
+        } else {
+            extra >= -slack && gap <= LONGEST_GAP
+        };
+        let gap = if merged.is_empty() { 0.0 } else { gap.max(0.0) };
+        (fits && before > 0.0).then_some(Self { merged, gap })
+    }
+
+    /// Where something is in the original that is heard at `at`. Right at a cut, a start lies after
+    /// it and an end before it.
+    pub(crate) fn original(&self, at: f64, start: bool) -> f64 {
+        let mut gone = 0.0;
+        for (from, to) in &self.merged {
+            let here = from - gone;
+            if at < here || (!start && at <= here + self.gap) {
+                return (at + gone).min(*from);
+            }
+            gone += to - from - self.gap;
+            if at + gone < *to {
+                return *to;
+            }
+        }
+        at + gone
+    }
+
+    /// Where something of the original is heard.
+    pub(crate) fn heard(&self, at: f64) -> f64 {
+        let past = self.merged.iter().take_while(|c| c.0 < at);
+        at - past
+            .map(|(from, to)| to.min(at) - from - self.gap)
+            .sum::<f64>()
+    }
+}
+
+/// Leaves out what the server cut. None if that does not fit the lengths.
 fn without_cuts(
     loud: &[f32],
     before: f64,
@@ -127,28 +206,8 @@ fn without_cuts(
     cuts: &[(f64, f64)],
     beeps: &[(f64, f64)],
 ) -> Option<Vec<f32>> {
-    let mut merged: Vec<(f64, f64)> = Vec::new();
-    let mut sorted = cuts.to_vec();
-    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (from, to) in sorted {
-        let (from, to) = (from.max(0.0), to.min(before));
-        match merged.last_mut() {
-            Some(last) if from <= last.1 + 1.0 => last.1 = last.1.max(to),
-            _ if to > from => merged.push((from, to)),
-            _ => {}
-        }
-    }
-    let gone: f64 = merged.iter().map(|(from, to)| to - from).sum();
-    let extra = after - (before - gone);
-    let slack = (after * 0.005).max(3.0);
-    // The server may put a short sound where an ad was.
-    let gap = extra / merged.len().max(1) as f64;
-    let fits = if merged.is_empty() {
-        extra.abs() <= slack
-    } else {
-        extra >= -slack && gap <= LONGEST_GAP
-    };
-    if !fits || before <= 0.0 || loud.is_empty() {
+    let Cuts { merged, gap } = Cuts::fit(before, after, cuts)?;
+    if loud.is_empty() {
         return None;
     }
     let per_second = loud.len() as f64 / before;
@@ -157,8 +216,7 @@ fn without_cuts(
     for (from, to) in beeps {
         loud[at(from.max(0.0))..at(to.max(*from).max(0.0))].fill(0.1);
     }
-    let gap = (gap.max(0.0) * per_second).round() as usize;
-    let gap = if merged.is_empty() { 0 } else { gap };
+    let gap = (gap * per_second).round() as usize;
     let mut out = Vec::with_capacity(loud.len());
     let mut next = 0;
     for (from, to) in merged {
@@ -172,11 +230,24 @@ fn without_cuts(
 
 /// Measures an audio file. None if it cannot be read.
 fn measure(path: &Path) -> Option<Wave> {
-    let source = MediaSourceStream::new(Box::new(File::open(path).ok()?), Default::default());
+    let kind = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    let mut loud = Vec::new();
+    let length = listen(Box::new(File::open(path).ok()?), kind, |l| loud.push(l))?;
+    Wave::new(&loud, length)
+}
+
+/// Goes through some audio and tells the loudest moment of each piece. Returns how long it is.
+pub(crate) fn listen(
+    source: Box<dyn MediaSource>,
+    kind: &str,
+    mut on: impl FnMut(f32),
+) -> Option<f64> {
+    let source = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
-    if let Some(kind) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(kind);
-    }
+    hint.with_extension(kind);
     let found = symphonia::default::get_probe()
         .format(&hint, source, &Default::default(), &Default::default())
         .ok()?;
@@ -186,7 +257,6 @@ fn measure(path: &Path) -> Option<Wave> {
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .ok()?;
-    let mut loud = Vec::new();
     let (mut peak, mut seen, mut length) = (0.0_f32, 0, 0.0);
     let mut buffer: Option<SampleBuffer<f32>> = None;
     while let Ok(packet) = file.next_packet() {
@@ -211,14 +281,14 @@ fn measure(path: &Path) -> Option<Wave> {
             peak = frame.iter().fold(peak, |a, b| a.max(b.abs()));
             seen += 1;
             if seen >= piece {
-                loud.push(peak);
+                on(peak);
                 (peak, seen) = (0.0, 0);
             }
         }
         let frames = buffer.len() / spec.channels.count().max(1);
         length += frames as f64 / f64::from(spec.rate.max(1));
     }
-    Wave::new(&loud, length)
+    Some(length)
 }
 
 impl Client {
@@ -350,6 +420,22 @@ mod tests {
         // A beep is as long as the ad under it.
         let out = without_cuts(&loud, 100.0, 100.0, &[], &[(10.0, 30.0)]).unwrap();
         assert_eq!((out.len(), out[15], out[65]), (100, 0.1, 1.0));
+    }
+
+    #[test]
+    fn times_are_found_in_the_original_and_back() {
+        // Two ads of 20 and 10 seconds, each with 2 seconds of another sound in its place.
+        let cuts = Cuts::fit(100.0, 74.0, &[(10.0, 30.0), (60.0, 70.0)]).unwrap();
+        for (heard, original) in [(5.0, 5.0), (15.0, 33.0), (41.0, 59.0), (45.0, 71.0)] {
+            assert_eq!(cuts.original(heard, true), original);
+            assert_eq!(cuts.original(heard, false), original);
+            assert_eq!(cuts.heard(original), heard);
+        }
+        // Inside of the sound, and right beside it.
+        assert_eq!(cuts.original(11.0, true), 30.0);
+        assert_eq!(cuts.original(11.0, false), 10.0);
+        assert_eq!(cuts.original(12.0, true), 30.0);
+        assert_eq!(cuts.original(10.0, false), 10.0);
     }
 
     #[test]

@@ -16,13 +16,14 @@ A Windows and Android podcast client for a [MinusPod](https://github.com/ttlequa
 - `crates/subcast-desktop`: the iced app.
 - `crates/subcast-mobile`: `minuspod-core` for Kotlin, through UniFFI.
 - `android`: the Android app, in Kotlin with Compose and Media3.
-- `crates/subcast-sync`: optional service that syncs progress between devices, for Docker. Its
+- `crates/subcast-sync`: optional service that syncs progress between devices, for Docker. Only for a
+  MinusPod older than 2.107.1, as newer ones sync by themselves. Its
   [README](crates/subcast-sync/README.md) says how to run it.
 - `crates/listening-protocol`: what the app and the service say to each other
   ([description](docs/listening-sync.md)).
 - `install-sync.cmd`: builds and starts that service on Windows with Docker Desktop, then shows its token.
 
-Version 0.1.6 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
+Version 0.1.7 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
 
     cargo run
     cargo test
@@ -49,8 +50,8 @@ phone are trusted, and plain http works, because servers at home often have noth
 Each podcast has its own settings (`Shows.kt`): notifications, adding new episodes to Up next, automatic
 downloads, speed and effects, seconds to skip at the start and end, and archiving. WorkManager looks for
 new episodes about once an hour, also while the app is closed (`News.kt`). An episode counts as new when the
-server has it without ads. The playback settings follow the listener to other phones through the sync
-service. Notifications, automatic downloads and adding to Up next are chosen on each phone.
+server has it without ads. The playback settings follow the listener to other phones that
+sync. Notifications, automatic downloads and adding to Up next are chosen on each phone.
 
 Podcasts can be put into folders (`Folders.kt`) and shown as tiles in three sizes, a list or a list with
 details, with a dot or the number of unplayed episodes. The buttons on the player can be rearranged; the rest
@@ -72,6 +73,18 @@ Outside its own screens:
   audio and the cover over the Wi-Fi, each at a random address. The token stays on the phone.
   Trim silence and volume boost do not work there. Not tried with a real Chromecast yet.
 
+## Play before processing is done
+
+MinusPod 2.107 can remove the ads while somebody listens. It is off at first. Turn it on in the Windows app
+under Settings, "New episodes and queue", tab "Play now"; a podcast can differ in its own settings.
+Episodes that are not processed then have a "Play now" button in both apps.
+
+- The app reads the preview as it is made (`early.rs` in the core). Dots in the player stand for what is not
+  there yet, and jumps only lead to what is.
+- An ad can slip through, so it is marked "Preview" and cannot be downloaded or cast.
+- MinusPod processes the episode fully afterwards. The app changes to that version the next time the episode
+  is played, and goes on at the same words.
+
 ## Windows
 
 The MinusPod password is used once, to create an API token named after this PC, and is not saved. The
@@ -82,11 +95,14 @@ The app was first called MinusPlay. Its folder and token are taken over at the f
 old version before that.
 
 Progress is saved on this PC first and synced when a server is there: the one set on the Sync page, or
-else MinusPod itself if it can. Changes go out after a few seconds, others' changes come in every 15 seconds.
+else MinusPod itself, which can do it from version 2.107.1 on. Changes go out after a few seconds, others'
+changes come in every 30 seconds. Who has the sync service keeps it until pressing "Switch to MinusPod" on
+the Sync page of each device, and can go back there. Clearing the listening data in MinusPod also clears
+positions, played marks and Up next in SubCast.
 
 Episodes play from the file on this PC if there is one, and are streamed from the server otherwise. Both
 share one position. Stars, bookmarks, playlists, history, the archive and what was deleted from the server are
-synced too if the sync service runs. The downloads stay on this PC.
+synced too. The downloads stay on this PC.
 
 Folders and the settings of single podcasts exist only in the Android app.
 
@@ -105,7 +121,8 @@ page says so. Only tried with a stand-in for the server so far.
 
 ## Telling the server what to do
 
-- **Mark a missed ad:** in the menu of the episode that is playing. The app finds the place in the original audio. Set both ends, name the sponsor, then cut it now or only mark it. The server needs a transcript of the original for this.
+- **Mark missed ads:** the scissors in the player. The app outlines stretches of the waveform that may be ads: those the server was not sure about, those with words that ads use (in English), and those that are clearly louder or quieter than the rest. Click the ones that are ads, or press "Mark here" while one plays. Drag the edges, check them with "Hear the edges", name the sponsor and cut them all at once. When the server is done, the player goes on in the new audio at the same words.
+- **Mark a missed ad in close-up:** in the menu of the episode that is playing. The app finds the place in the original audio. Set both ends, name the sponsor, then cut it now or only mark it. The server needs a transcript of the original for this.
 - **Redo the cuts:** in an episode's menu. Cut again, look for ads again, start over, or start over without what the server learned.
 - **Check for new episodes:** on a podcast, on New releases, and in the podcast menus.
 - **Queue order:** the arrows on the page with the server's jobs put a waiting episode first or last.
@@ -129,7 +146,7 @@ if it has the size and SHA-256 that GitHub lists.
 - Android: hands the APK to Android, which asks before it installs. The first time it also wants SubCast to be
   allowed to install apps. The APK must be signed with the same key as the installed one.
 
-A release therefore needs a tag like `v0.1.6` and files named `SubCast-Setup.exe`, `SubCast.exe` and
+A release therefore needs a tag like `v0.1.7` and files named `SubCast-Setup.exe`, `SubCast.exe` and
 `SubCast.apk`. For tests, build with `SUBCAST_TEST_UPDATES=http://127.0.0.1:18097` to ask another address, and
 never publish such a build. Version 0.1.2 and older do not have this button.
 
@@ -139,7 +156,7 @@ never publish such a build. Version 0.1.2 and older do not have this button.
 
 ```
 cargo build --release -p subcast-desktop
-ISCC /DVersion=0.1.6 installer\subcast.iss
+ISCC /DVersion=0.1.7 installer\subcast.iss
 ```
 
 `/DExe=` names the program file if it is not in `target\release`. The result is in `installer\Output`.
@@ -171,8 +188,7 @@ Both apps do this the same way; the code is `crates/minuspod-core/src/library.rs
   read again every 30 minutes, or 5 while playlists are open, and only for podcasts that changed.
 - The search shows what the index knows at once. The server's own search, which also looks in the
   transcripts, and its podcast search follow when the typing pauses.
-- With the sync service, statistics are added up over all devices. MinusPod itself has no place for
-  them. Time spent on own files counts only on the device that has them.
+- Statistics are added up over all devices that sync. Time spent on own files counts only on the device that has them.
 - The sleep timer (the moon by the player) stops after some minutes, or at the end of the chapter or of one or
   more episodes. The minutes only count while something plays, and the sound fades over the last ten
   seconds. Android also has a time of day and several chapters.

@@ -45,6 +45,9 @@ pub struct Feed {
     pub last_episode_date: Option<String>,
     #[serde(default)]
     pub last_refresh_error: Option<String>,
+    /// Whether episodes can be played before they are done. None means as set for the server.
+    #[serde(default, rename = "streamJitOverride")]
+    pub early: Option<bool>,
     /// The publisher's feed. It can hold a private key, so never show or log it.
     #[serde(default, deserialize_with = "or_default")]
     pub source_url: String,
@@ -73,6 +76,9 @@ pub enum EpisodeStatus {
     Failed,
     PermanentlyFailed,
     Deferred,
+    /// Its ads were cut while somebody listened. That preview is never published, so there is no
+    /// ad-free audio yet.
+    Streamed,
     #[default]
     #[serde(other)]
     Unknown,
@@ -336,4 +342,20 @@ pub struct ImportReport {
     pub skipped: u32,
     #[serde(default, deserialize_with = "or_default")]
     pub failed: u32,
+}
+
+#[cfg(test)]
+mod streamed {
+    use super::*;
+
+    #[test]
+    fn a_preview_is_not_ready() {
+        let of = |status: &str| {
+            let e = serde_json::json!({ "episodeId": "1", "status": status });
+            serde_json::from_value::<Episode>(e).unwrap()
+        };
+        assert_eq!(of("streamed").status, EpisodeStatus::Streamed);
+        assert!(!of("streamed").is_ready() && !of("streamed").is_busy());
+        assert!(of("completed").is_ready());
+    }
 }

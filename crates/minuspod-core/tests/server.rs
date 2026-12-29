@@ -1234,6 +1234,71 @@ async fn a_missed_ad_is_found_and_marked() {
 }
 
 #[tokio::test]
+async fn several_missed_ads_are_marked_and_cut_at_once() {
+    use minuspod_core::{Spot, ad_spots};
+    let server = MockServer::start().await;
+    let ok = |body| ResponseTemplate::new(200).set_body_json(body);
+    // One ad of 40 seconds is gone, with 2 seconds of another sound in its place.
+    let about = json!({ "title": "Lock by lock", "hasOriginalAudio": true,
+        "originalDuration": 300.0, "newDuration": 262.0,
+        "adMarkers": [{ "start": 10.0, "end": 50.0 }],
+        "pendingReviewMarkers": [{ "start": 200.0, "end": 230.0, "sponsor": "Oilcan" }],
+        "rejectedAdMarkers": [{ "start": 90.0, "end": 110.0, "sponsor": "Said to be none" },
+            { "start": 120.0, "end": 150.0, "sponsor": "Bolt", "autoClosed": true }] });
+    let often = |at: String, body| {
+        let mock = Mock::given(path(at)).and(method("GET"));
+        mock.respond_with(ok(body)).mount(&server)
+    };
+    often("/api/v1/feeds/a/episodes/1".into(), about).await;
+    let rope =
+        "This hour is brought to you by Rope, the finest rope. Use code LOCK for a free trial.";
+    let oil = "Oilcan keeps every hinge quiet for years, and so on and so on.";
+    let words = json!({ "segments": [
+        { "start": 0.0, "end": 10.0, "text": "Hello and welcome aboard." },
+        { "start": 50.0, "end": 80.0, "text": rope },
+        { "start": 80.0, "end": 200.0, "text": "And we are back." },
+        { "start": 200.0, "end": 230.0, "text": oil } ] });
+    let after = json!({ "segments": [
+        { "start": 0.0, "end": 10.0, "text": "Hello and welcome aboard." },
+        { "start": 12.0, "end": 42.0, "text": rope } ] });
+    let at = |name| format!("/api/v1/feeds/a/episodes/1/{name}");
+    often(at("original-segments"), words).await;
+    often(at("final-segments"), after).await;
+    for (start, end, sponsor, text) in [(50.0, 80.0, "Rope", rope), (200.0, 230.0, "Oilcan", oil)] {
+        Mock::given(method("POST"))
+            .and(path("/api/v1/episodes/a/1/corrections"))
+            .and(body_json(json!({ "type": "create", "start": start, "end": end, "sponsor": sponsor, "text_template": text })))
+            .respond_with(ok(json!({ "message": "New ad marker created" })))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let client = client(&server);
+    let (key, store) = (key("a", "1"), Store::in_memory().unwrap());
+    let found = ad_spots(&client, &store, &key).await.unwrap();
+    let places: Vec<_> = found.all.iter().map(|s| (s.start, s.end)).collect();
+    assert_eq!(places, [(12.0, 42.0), (82.0, 112.0), (162.0, 192.0)]);
+    let names: Vec<_> = found.all.iter().map(|s| s.sponsor.as_str()).collect();
+    assert_eq!(names, ["Rope", "Bolt", "Oilcan"]);
+    // One that is too short keeps the others from being sent too.
+    let mut all = found.all;
+    all.remove(1);
+    let mut wrong = all.clone();
+    wrong.push(Spot {
+        start: 0.0,
+        end: 9.0,
+        sponsor: "No".into(),
+    });
+    let told = client.mark_ads(&key, &wrong, 262.0).await;
+    assert_eq!(told, Err(Error::TooShort));
+    let told = client.mark_ads(&key, &all, 300.0).await;
+    assert_eq!(told, Err(Error::OtherVersion));
+    // Nothing answers the request to cut it again. The ads are noted all the same.
+    let told = client.mark_ads(&key, &all, 262.0).await;
+    assert!(matches!(told, Ok(Some(_))), "{told:?}");
+}
+
+#[tokio::test]
 async fn an_answer_that_breaks_off_is_not_called_unreadable() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

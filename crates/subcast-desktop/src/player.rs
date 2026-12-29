@@ -20,12 +20,13 @@ use crate::{
     extras::{More, is_file, more},
     format,
     lists::Place,
+    marking::{self, MarkEvent},
     pages,
     playback::{Control, Now, Sleep},
     review::ReviewEvent,
     server::ServerEvent,
     theme::{self, *},
-    timeline::timeline,
+    timeline::{Marks, timeline},
     view::{El, b, btn, empty, episode_cover, facts_of, icon, icon_btn, line, star_btn, t, title},
 };
 
@@ -81,11 +82,28 @@ fn seek<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
         |to| on(Control::Drag(to)),
         on(Control::Drop),
     );
-    let left = format!("-{}", format::duration(now.duration - at));
+    let bar = match &s.marking {
+        Some(m) => bar.marks(Marks {
+            marks: m.marks.iter().map(|s| (s.start, s.end)).collect(),
+            chosen: m.chosen,
+            offers: m.offers().map(|(i, s)| (i, s.start, s.end)).collect(),
+            on: Box::new(|e| ui(Event::Marking(e))),
+        }),
+        None => bar,
+    };
+    let growing = now.early.as_ref().filter(|e| !e.complete);
+    let bar = bar.ready(growing.map(|e| e.ready));
+    // Nobody knows yet how much will be cut.
+    let (left, wide) = match growing {
+        Some(e) if !e.span(Some(now.told)).1 => ("length unknown".into(), 98),
+        Some(_) if now.duration < 60.0 => (String::new(), 88),
+        Some(_) => (format!("about {:.0} min", now.duration / 60.0), 88),
+        None => (format!("-{}", format::duration(now.duration - at)), 64),
+    };
     row![
         t(format::duration(at), 13, TEXT2).width(56).align_x(End),
         bar,
-        t(left, 13, TEXT2).width(64)
+        t(left, 13, TEXT2).width(wide).wrapping(Wrapping::None)
     ]
     .spacing(12)
     .align_y(Center)
@@ -134,6 +152,7 @@ pub fn bar<'a>(app: &'a App, s: &'a Session, now: &'a Now) -> El<'a> {
                 .on_press(ui(Event::Popup(Popup::Chapters)))
                 .into()
         }
+        None if now.early.is_some() => preview(now, paint).into(),
         None => t(source, 13, TEXT3).into(),
     };
     let podcast = if now.chapters.is_empty() {
@@ -150,34 +169,58 @@ pub fn bar<'a>(app: &'a App, s: &'a Session, now: &'a Now) -> El<'a> {
         .spacing(12)
         .align_y(Center)
         .width(FillPortion(1));
-    container(
-        column![
-            seek(s, now),
-            row![left, controls(app, now, 44.0, paint), tools(app, s, now)]
-                .spacing(16)
-                .align_y(Center)
-        ]
-        .spacing(4),
-    )
-    .height(BAR)
-    .align_y(Center)
-    .padding([0, 20])
-    .style(theme::plain(bar_color(&paint), 0.0))
-    .into()
+    let below: El = match &s.marking {
+        Some(m) => marking::controls(m, toggle(now, 40.0, paint)),
+        None => row![left, controls(app, now, 44.0, paint), tools(app, s, now)]
+            .spacing(16)
+            .align_y(Center)
+            .into(),
+    };
+    container(column![seek(s, now), below].spacing(4))
+        .height(BAR)
+        .align_y(Center)
+        .padding([0, 20])
+        .style(theme::plain(bar_color(&paint), 0.0))
+        .into()
 }
 
-fn controls<'a>(app: &App, now: &'a Now, size: f32, paint: Paint) -> El<'a> {
+/// That it is a preview, and how far the server is with it.
+fn preview<'a>(now: &Now, paint: Paint) -> iced::widget::Row<'a, Message> {
+    let e = now.early.clone().unwrap_or_default();
+    let text = match e.ads {
+        _ if e.error.is_some() && !now.playing => "Stopped. Press play to try again.".into(),
+        _ if e.ready <= 0.0 && now.playing => "The server prepares the start".into(),
+        _ if now.waiting && now.playing => "Waiting for the next part".into(),
+        0 if e.complete => "No ads cut".into(),
+        0 => "No ads cut yet".into(),
+        _ if e.complete => format!("{} cut", format::count(e.ads as usize, "ad")),
+        n => format!("{} cut so far", format::count(n as usize, "ad")),
+    };
+    let tag = container(t("Preview", 11, paint.mark).font(BOLD))
+        .padding([0, 5])
+        .style(theme::tag(paint));
+    row![tag, t(text, 13, TEXT3).wrapping(Wrapping::None)]
+        .spacing(7)
+        .align_y(Center)
+}
+
+fn toggle<'a>(now: &Now, size: f32, paint: Paint) -> El<'a> {
     let mark = if now.playing {
         icon!("pause", size / 2.0, paint.on)
     } else {
         icon!("play", size / 2.0, paint.on)
     };
-    let toggle = button(center(mark))
+    button(center(mark))
         .width(size)
         .height(size)
         .padding(0)
         .style(theme::round(size / 2.0, paint))
-        .on_press(on(Control::Toggle));
+        .on_press(on(Control::Toggle))
+        .into()
+}
+
+fn controls<'a>(app: &App, now: &'a Now, size: f32, paint: Paint) -> El<'a> {
+    let toggle = toggle(now, size, paint);
     let chapters = !now.chapters.is_empty();
     row![
         chapters.then(|| chapter_jump(now, false)),
@@ -244,6 +287,11 @@ fn tools<'a>(app: &'a App, s: &'a Session, now: &'a Now) -> El<'a> {
             "Bookmark this moment",
             Event::Bookmark
         ),
+        marking::can_mark(now).then(|| icon_btn(
+            icon!("scissors", 20, CUT),
+            "Mark missed ads",
+            Event::Marking(MarkEvent::Open)
+        )),
         speed,
         icon_btn(
             icon!("sleep", 20, ink(app.sleep.is_some())),
@@ -329,6 +377,9 @@ pub fn playing<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
     ]
     .spacing(4);
     let list: El = match s.side {
+        Side::Chapters if now.early.is_some() => {
+            empty("No chapters yet", "They come with the finished version.")
+        }
         Side::Chapters if now.chapters.is_empty() => {
             empty("No chapters", "The server has none for this episode.")
         }
@@ -365,7 +416,13 @@ pub fn playing<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
             large_cover(s, now, art),
             b(now.title.clone(), 22),
             t(now.podcast.clone(), 15, s.paint(&now.key).ink),
-            cut.clone().map(|c| t(c, 14, CUT)),
+            match now.early {
+                Some(_) => Some(El::from(column![
+                    preview(now, s.paint(&now.key)),
+                    t("An ad can slip through.", 13, TEXT3),
+                ])),
+                None => cut.clone().map(|c| t(c, 14, CUT).into()),
+            },
         ]
         .spacing(6)
         .width(art);
@@ -723,11 +780,15 @@ fn episode_menu<'a>(
     let played = s.listened.get(key).is_some_and(|l| l.finished);
     let (starred, archived) = (s.starred.contains(key), s.archived.contains(key));
     let k = || key.clone();
-    let can_play = saved || ready;
+    let early = !saved && listed.is_some_and(|e| s.allows_early(key, e));
+    let can_play = saved || ready || early;
     let play = match (can_play, playing) {
         (false, _) => None,
         (_, true) => item(icon!("pause", 18, TEXT2), "Pause", Event::Play(k())),
-        (_, false) => item(icon!("play", 18, TEXT2), "Play", Event::Play(k())),
+        (_, false) => {
+            let name = if early { "Play now" } else { "Play" };
+            item(icon!("play", 18, TEXT2), name, Event::Play(k()))
+        }
     };
     let next = Event::Queue(k(), Place::Next);
     let last = if queued {

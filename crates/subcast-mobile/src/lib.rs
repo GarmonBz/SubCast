@@ -4,7 +4,7 @@
 mod types;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
@@ -159,6 +159,48 @@ impl Wave {
     }
 }
 
+/// An episode that is played while the server still removes its ads. Close it when it is done with.
+#[derive(uniffi::Object)]
+pub struct Early {
+    key: core::EpisodeKey,
+    inner: core::Early,
+}
+
+#[uniffi::export]
+impl Early {
+    pub fn state(&self) -> EarlyState {
+        let s = self.inner.state();
+        EarlyState {
+            ready: s.ready,
+            length: s.length,
+            ads: s.ads,
+            complete: s.complete,
+            problem: s.error.map(|e| e.to_string()),
+        }
+    }
+
+    /// How many seconds `wave` can tell of.
+    pub fn measured(&self) -> f64 {
+        self.inner.measured()
+    }
+
+    /// How the part sounds that is there, with silence up to `length`.
+    pub fn wave(&self, length: f64) -> Option<Arc<Wave>> {
+        self.inner.wave(length).map(|w| Arc::new(Wave(w)))
+    }
+
+    /// Goes on after a problem.
+    pub fn retry(&self) {
+        self.inner.retry();
+    }
+
+    /// Up to `size` bytes from this place. Waits a moment for them, and brings nothing if they are
+    /// not there by then. None at the end.
+    pub fn bytes(&self, at: u64, size: u32) -> Result<Option<Vec<u8>>> {
+        Ok(self.inner.bytes(at, size as usize)?)
+    }
+}
+
 /// A SubCast on GitHub that is newer than this one.
 #[derive(uniffi::Object)]
 pub struct NewVersion {
@@ -246,10 +288,14 @@ impl PhoneStore {
             store: self.store.clone(),
             episodes: self.episodes.clone(),
             feeds: Mutex::default(),
+            early_rules: Mutex::default(),
+            early: Mutex::default(),
             sync_service: Mutex::default(),
         }))
     }
 }
+
+const RELEASES_PER_FEED: u32 = 5;
 
 /// One MinusPod server and the lists that belong to it.
 #[derive(uniffi::Object)]
@@ -259,6 +305,9 @@ pub struct Server {
     store: Arc<Store>,
     episodes: PathBuf,
     feeds: Mutex<Vec<core::Feed>>,
+    early_rules: Mutex<core::EarlyRules>,
+    /// The episodes that were listed as playable before they are processed.
+    early: Mutex<HashSet<core::EpisodeKey>>,
     sync_service: Mutex<Option<Client>>,
 }
 
@@ -277,7 +326,12 @@ impl Server {
 
     /// The server's podcasts. Load them before anything that names a podcast.
     pub async fn feeds(&self) -> Result<Vec<Feed>> {
-        let feeds = self.client.feeds().await?;
+        let (feeds, rules) = tokio::join!(self.client.feeds(), self.client.early_rules());
+        let feeds = feeds?;
+        // Without an answer nothing changes.
+        if let Ok(rules) = rules {
+            *lock(&self.early_rules) = rules;
+        }
         let out = feeds.iter().map(Feed::from).collect();
         *lock(&self.feeds) = feeds;
         Ok(out)
@@ -318,7 +372,17 @@ impl Server {
     }
 
     pub async fn new_releases(&self) -> Result<Vec<Episode>> {
-        Ok(self.named(&self.client.new_releases(5).await?, ""))
+        let all = self.client.new_releases(RELEASES_PER_FEED).await?;
+        self.store.save_catalog(self.client.address(), None, &all)?;
+        Ok(self.named(&all, ""))
+    }
+
+    /// The same as last known, at once.
+    pub fn saved_releases(&self) -> Result<Vec<Episode>> {
+        let all = self
+            .store
+            .newest(self.client.address(), RELEASES_PER_FEED)?;
+        Ok(self.named(&all, ""))
     }
 
     /// Falls back to what was saved earlier when the server cannot be reached.
@@ -412,6 +476,38 @@ impl Server {
         Ok(found.map(|w| Arc::new(Wave(w))))
     }
 
+    /// Whether to play an episode with [`Self::open_early`]. If it was heard that way and is finished
+    /// by now, this moves the saved position to the same words in the finished version.
+    pub async fn plays_early(&self, key: EpisodeKey) -> Result<bool> {
+        let key = core::EpisodeKey::from(key);
+        let listed = lock(&self.early).contains(&key);
+        // One that is listed may be finished since.
+        if !listed && !self.store.was_heard_early(self.client.address(), &key) {
+            return Ok(false);
+        }
+        let settled = core::settle_early(&self.client, &self.store, &key).await?;
+        let early = settled == core::Settled::NotYet;
+        if !early {
+            lock(&self.early).remove(&key);
+        }
+        Ok(early)
+    }
+
+    /// Has the server begin with an episode that is not processed yet. What it sends is kept in the
+    /// folder `cache` until the object is closed.
+    pub fn open_early(&self, key: EpisodeKey, cache: String) -> Result<Arc<Early>> {
+        let key = core::EpisodeKey::from(key);
+        let inner = core::Early::open(&self.client, &key, &PathBuf::from(cache))?;
+        Ok(Arc::new(Early { key, inner }))
+    }
+
+    /// Remembers that the position just saved belongs to a preview.
+    pub fn note_early(&self, early: Arc<Early>, position: f64) -> Result<()> {
+        let server = self.client.address();
+        let cuts = early.inner.cuts();
+        Ok(self.store.note_early(server, &early.key, position, &cuts)?)
+    }
+
     /// How loud the original is, as numbers from 0 to 1 for equally long pieces.
     pub async fn loudness(&self, key: EpisodeKey, start: f64, end: f64) -> Result<Vec<f32>> {
         Ok(self.client.loudness(&key.into(), start, end).await?)
@@ -489,6 +585,51 @@ impl Server {
     /// Where in the original an ad may be that was heard at `position` of the cut audio.
     pub async fn missed(&self, key: EpisodeKey, position: f64) -> Result<Cut> {
         Ok(self.client.missed(&key.into(), position).await?.into())
+    }
+
+    /// Where the ads may be that the server missed, in the episode as heard.
+    pub async fn ad_spots(&self, key: EpisodeKey) -> Result<Spots> {
+        let found = core::ad_spots(&self.client, &self.store, &key.into()).await?;
+        Ok(found.into())
+    }
+
+    /// The first guess for an ad that is heard at `at`.
+    pub fn guess_ad(&self, spots: Spots, at: f64, length: f64) -> Spot {
+        core::Spots::from(spots).guess(at, length).into()
+    }
+
+    /// Tells the server of ads that it missed, and has it cut the episode again. Returns why it could
+    /// not be cut, if so. The ads are noted then.
+    pub async fn mark_ads(
+        &self,
+        key: EpisodeKey,
+        ads: Vec<Spot>,
+        length: f64,
+    ) -> Result<Option<String>> {
+        let ads: Vec<_> = ads.into_iter().map(Into::into).collect();
+        let problem = self.client.mark_ads(&key.into(), &ads, length).await?;
+        Ok(problem.map(|e| e.to_string()))
+    }
+
+    /// Waits until the server has cut an episode again that was `length` seconds long, and tells how
+    /// long it is now.
+    pub async fn wait_until_cut(&self, key: EpisodeKey, length: f64) -> Result<f64> {
+        Ok(core::wait_until_cut(&self.client, &key.into(), length).await?)
+    }
+
+    /// Moves the saved position to the same words after these ads were cut.
+    pub fn move_after_cut(
+        &self,
+        key: EpisodeKey,
+        ads: Vec<Spot>,
+        before: f64,
+        after: f64,
+    ) -> Result<()> {
+        let ads: Vec<_> = ads.into_iter().map(Into::into).collect();
+        let lengths = (before, after);
+        self.store
+            .move_after_cut(self.client.address(), &key.into(), &ads, lengths)?;
+        Ok(())
     }
 
     /// Tells the server of an ad that it missed.
@@ -1088,10 +1229,28 @@ impl Server {
         feed.map_or(slug, core::Feed::name).to_owned()
     }
 
+    fn allows_early(&self, slug: &str, e: &core::Episode) -> bool {
+        let rules = *lock(&self.early_rules);
+        let allowed = lock(&self.feeds)
+            .iter()
+            .any(|f| f.slug == slug && rules.allow(f));
+        let early = allowed && !e.is_ready() && !e.is_busy();
+        let key = e.key(slug);
+        let mut known = lock(&self.early);
+        // One that is being made can still be played again, until it is ready.
+        if early {
+            known.insert(key);
+        } else if e.is_ready() {
+            known.remove(&key);
+        }
+        early
+    }
+
     fn named(&self, episodes: &[core::Episode], feed: &str) -> Vec<Episode> {
         let named = episodes.iter().map(|e| {
             let slug = e.feed_slug.as_deref().unwrap_or(feed);
-            Episode::new(e, feed, self.podcast_name(slug))
+            let early = self.allows_early(slug, e);
+            Episode::new(e, feed, self.podcast_name(slug), early)
         });
         named.collect()
     }

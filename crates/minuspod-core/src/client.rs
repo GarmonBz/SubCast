@@ -13,6 +13,7 @@ use crate::{
     Admission, BulkResult, Episode, EpisodeKey, EpisodePage, EpisodeQuery, Error, Feed, FeedType,
     Found, ProcessingStatus, Redo, Result, Show, Sort, Spoken,
     details::{Chapter, Details, Segment, ShowDetails, read_feed},
+    minuspod_sync,
     model::{ImportReport, LatestEpisode},
     remote::Piece,
     work_done::{self, RunLog},
@@ -282,11 +283,26 @@ impl Client {
         &self,
         req: &listening_protocol::Request,
     ) -> Result<listening_protocol::Answer> {
-        json(
-            self.request(Method::POST, listening_protocol::PATH)
-                .json(req),
-        )
-        .await
+        let sent = self.request(Method::POST, listening_protocol::PATH);
+        match json(sent.json(req)).await {
+            // A MinusPod was set up in place of a sync service.
+            Err(Error::Server {
+                status: 400,
+                message,
+            }) if message.contains("deviceId") => Err(Error::NotFound(message)),
+            other => other,
+        }
+    }
+
+    /// The same with MinusPod's own sync.
+    pub(crate) async fn minuspod_sync(
+        &self,
+        req: &listening_protocol::Request,
+        device: &str,
+    ) -> Result<listening_protocol::Answer> {
+        let sent = self.request(Method::POST, listening_protocol::PATH);
+        let sent = sent.json(&minuspod_sync::request(req, device));
+        Ok(json::<minuspod_sync::Theirs>(sent).await?.into())
     }
 
     pub async fn status(&self) -> Result<ProcessingStatus> {

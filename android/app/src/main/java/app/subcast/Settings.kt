@@ -64,6 +64,10 @@ class Settings(context: Context) {
     var syncService: String
         get() = saved.getString("sync", "")!!
         set(v) = saved.edit { putString("sync", v) }
+    /** MinusPod's own sync is used instead of the service, which is kept for going back. */
+    var syncResting: Boolean
+        get() = saved.getBoolean("syncResting", false)
+        set(v) = saved.edit { putBoolean("syncResting", v) }
     var speed: Float
         get() = saved.getFloat("speed", 1f)
         set(v) = saved.edit { putFloat("speed", v) }

@@ -13,6 +13,7 @@ mod format;
 mod html;
 mod licences;
 mod lists;
+mod marking;
 mod once;
 mod pages;
 mod playback;
@@ -47,6 +48,7 @@ fn main() -> iced::Result {
         return Ok(());
     }
     update::tidy(&config::data_dir());
+    std::thread::spawn(|| artwork::tidy(&config::data_dir().join(artwork::FOLDER)));
     let prefs = config::load_prefs(&config::data_dir());
     let end = iced::application(App::start, App::update, view::root)
         .title("SubCast")

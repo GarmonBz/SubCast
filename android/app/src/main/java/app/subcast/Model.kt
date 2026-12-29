@@ -21,6 +21,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import app.subcast.core.CountedPlaylist
 import app.subcast.core.Download
 import app.subcast.core.Episode
+import app.subcast.core.EpisodeState
 import app.subcast.core.EpisodeKey
 import app.subcast.core.Feed
 import app.subcast.core.Listed
@@ -100,6 +101,11 @@ class Model(val app: Application) {
     val settings = Settings(app)
     val art = Art(this)
     val waves = Waves(this)
+    /** What New releases showed last, and of which server. */
+    var released: Pair<Server, List<Episode>>? = null
+    /** The preview that is in the player. */
+    var early by mutableStateOf<Preview?>(null)
+        private set
     val player = PlayerLink(this)
     val discover = Discover(this)
     val updater = Updater(this)
@@ -151,6 +157,8 @@ class Model(val app: Application) {
     var actions by mutableStateOf(settings.actions)
         private set
     val review = Review(this)
+    /** Set while the listener marks missed ads in the player. */
+    var marking by mutableStateOf<Marking?>(null)
     private var speed by mutableFloatStateOf(settings.speed)
     private var lookedForNews = 0L
     /** The list that the last episode was started from, to go on with. */
@@ -402,6 +410,7 @@ class Model(val app: Application) {
         settings.saveToken(settings.syncService, "")
         settings.server = ""
         settings.syncService = ""
+        settings.syncResting = false
         server = null
         expected = emptyMap()
         loaded = null
@@ -872,10 +881,43 @@ class Model(val app: Application) {
         tell("Bookmark added at ${clock(at)}")
     }
 
+    /** Whether an episode without finished audio can be heard already. */
+    fun playsEarly(e: Episode) = e.state !is EpisodeState.Ready && (e.early || early?.key == e.key)
+
+    /** Opens the preview of an episode if it has to be played that way, and lets go of any other. */
+    suspend fun preview(key: EpisodeKey): Boolean {
+        val s = server ?: return false
+        val open = early?.takeIf { it.key == key }
+        val had = open != null
+        val wanted = !key.isFile && downloadOf(key) == null && try {
+            withContext(Dispatchers.IO) { s.playsEarly(key) }
+        } catch (_: SubCastException) {
+            // The place is hardly off, and playing tells what is wrong.
+            had
+        }
+        if (wanted && had) return true
+        val new = if (!wanted) null else try {
+            Preview(this, key, withContext(Dispatchers.IO) { s.openEarly(key, app.cacheDir.resolve("early").path) })
+        } catch (e: SubCastException) {
+            tell(e.text())
+            null
+        }
+        closePreview()
+        early = new
+        if (!wanted) { waves.arrived(key); reload(); if (had) changes++ }
+        return new != null
+    }
+
+    fun closePreview() { early?.close(); early = null }
+
     fun savePosition(e: Listed, position: Double, duration: Double) = scope.launch {
         val s = server ?: return@launch
+        val preview = early?.takeIf { it.key == e.key }
         try {
-            if (withContext(database) { s.savePosition(e, position, duration) }) {
+            val saved = withContext(database) {
+                s.savePosition(e, position, duration).also { if (it && preview != null) s.noteEarly(preview.core, position) }
+            }
+            if (saved) {
                 reload()
                 // While it plays, the regular exchange is soon enough.
                 if (!player.playing) syncWanted.trySend(Unit)
@@ -904,7 +946,7 @@ class Model(val app: Application) {
     // Sync with other devices
 
     private fun setSyncService(s: Server) {
-        val address = settings.syncService
+        val address = if (settings.syncResting) "" else settings.syncService
         s.useSyncService(address, settings.token(address))
     }
 
@@ -916,6 +958,7 @@ class Model(val app: Application) {
             s.useSyncService(address, token)
             val changed = s.sync()
             settings.syncService = address.trim()
+            settings.syncResting = false
             settings.saveToken(address.trim(), token)
             sync = SyncState.Done
             follow(changed)
@@ -926,9 +969,37 @@ class Model(val app: Application) {
         }
     }
 
+    /** Tries MinusPod's own sync, and stays with it if that works. Returns what went wrong, or null. */
+    suspend fun switchToMinusPod(): String? {
+        val s = server ?: return null
+        syncing?.join()
+        return try {
+            s.useSyncService("", "")
+            val changed = s.sync()
+            settings.syncResting = true
+            sync = SyncState.Done
+            follow(changed)
+            null
+        } catch (e: SubCastException) {
+            runCatching { setSyncService(s) }
+            syncWanted.trySend(Unit)
+            if (e is SubCastException.NotFound) "Your MinusPod server has no sync of its own yet. It needs version 2.107.1 or newer. Nothing was changed."
+            else e.text() + " Nothing was changed."
+        }
+    }
+
+    fun backToSyncService() {
+        settings.syncResting = false
+        server?.let { runCatching { setSyncService(it) } }
+        quietUntil = 0
+        sync = SyncState.Unknown
+        syncNow()
+    }
+
     fun stopSyncService() {
         settings.saveToken(settings.syncService, "")
         settings.syncService = ""
+        settings.syncResting = false
         server?.let { runCatching { setSyncService(it) } }
         sync = SyncState.Unknown
         syncNow()
@@ -946,7 +1017,7 @@ class Model(val app: Application) {
                 follow(changed)
             } catch (e: SubCastException) {
                 sync = when {
-                    e is SubCastException.NotFound && settings.syncService.isEmpty() -> SyncState.Unavailable
+                    e is SubCastException.NotFound && (settings.syncService.isEmpty() || settings.syncResting) -> SyncState.Unavailable
                     else -> SyncState.Failed(e.text())
                 }
                 if (e is SubCastException.RateLimited) {
@@ -976,7 +1047,7 @@ class Model(val app: Application) {
 
     private suspend fun syncLoop() {
         while (true) {
-            val wanted = withTimeoutOrNull(15_000) { syncWanted.receive() } != null
+            val wanted = withTimeoutOrNull(30_000) { syncWanted.receive() } != null
             // Several changes in a row go out together.
             if (wanted) delay(4_000)
             if (sync == SyncState.Unavailable) continue

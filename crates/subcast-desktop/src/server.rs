@@ -784,6 +784,14 @@ impl App {
         if job.form {
             s.server.forms.remove(&job.at);
         }
+        let rules = if job.form {
+            self.load_early_rules()
+        } else {
+            Task::none()
+        };
+        let Some(s) = &mut self.session else {
+            return Task::none();
+        };
         let shows = job.result && !value.is_null();
         if !job.done.is_empty() || !shows {
             let said = value.get("message").and_then(Value::as_str);
@@ -811,7 +819,7 @@ impl App {
         } else {
             Task::none()
         };
-        Task::batch([feeds, self.load_server()])
+        Task::batch([feeds, rules, self.load_server()])
     }
 }
 

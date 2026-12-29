@@ -84,10 +84,12 @@ pub struct Episode {
     pub audio_removed: bool,
     pub has_artwork: bool,
     pub state: EpisodeState,
+    /// The server lets people hear it before it is processed.
+    pub early: bool,
 }
 
 impl Episode {
-    pub(crate) fn new(e: &core::Episode, feed: &str, podcast: String) -> Self {
+    pub(crate) fn new(e: &core::Episode, feed: &str, podcast: String, early: bool) -> Self {
         let state = match e.job_state {
             core::JobState::Queued => EpisodeState::Queued,
             _ if e.is_busy() => EpisodeState::Processing,
@@ -108,8 +110,22 @@ impl Episode {
             audio_removed: e.audio_removed,
             has_artwork: e.artwork_thumb_url.is_some(),
             state,
+            early,
         }
     }
+}
+
+/// How far the server is with an episode that is played before its time.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct EarlyState {
+    /// Seconds that can be played.
+    pub ready: f64,
+    /// About how long it will be. None while nobody knows.
+    pub length: Option<f64>,
+    pub ads: u32,
+    /// All of it is there.
+    pub complete: bool,
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -960,6 +976,65 @@ impl From<core::Error> for SubCastError {
                 wait_secs: retry_after_secs.unwrap_or(60),
             },
             _ => Self::Other { reason },
+        }
+    }
+}
+
+/// A stretch that is an ad, or may be one, in seconds of the episode as heard.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Spot {
+    pub start: f64,
+    pub end: f64,
+    /// Empty if it is not known.
+    pub sponsor: String,
+}
+
+/// What helps to mark missed ads.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Spots {
+    /// Where ads may be, in order.
+    pub all: Vec<Spot>,
+    /// When sentences start and end.
+    pub starts: Vec<f64>,
+    pub ends: Vec<f64>,
+}
+
+impl From<core::Spot> for Spot {
+    fn from(s: core::Spot) -> Self {
+        Self {
+            start: s.start,
+            end: s.end,
+            sponsor: s.sponsor,
+        }
+    }
+}
+
+impl From<Spot> for core::Spot {
+    fn from(s: Spot) -> Self {
+        Self {
+            start: s.start,
+            end: s.end,
+            sponsor: s.sponsor,
+        }
+    }
+}
+
+impl From<core::Spots> for Spots {
+    fn from(s: core::Spots) -> Self {
+        Self {
+            all: s.all.into_iter().map(Into::into).collect(),
+            starts: s.starts,
+            ends: s.ends,
+        }
+    }
+}
+
+impl From<Spots> for core::Spots {
+    fn from(s: Spots) -> Self {
+        Self {
+            all: s.all.into_iter().map(Into::into).collect(),
+            starts: s.starts,
+            ends: s.ends,
         }
     }
 }

@@ -14,10 +14,11 @@ use iced::{
     alignment,
 };
 
-use minuspod_core::{Marks, TabStyle, chapter_marks};
+use minuspod_core::{Marks as ChapterMarks, TabStyle, chapter_marks};
 
 use crate::{
     format,
+    marking::MarkEvent,
     theme::{BOLD, CUT, FONT, LINE, Paint, RAISED, TEXT, TEXT2, look},
 };
 
@@ -38,12 +39,29 @@ const RAIL: f32 = 5.0;
 const GAP: f32 = 4.0;
 const HANDLE: f32 = 7.0;
 
+/// How near the mouse has to be to the end of a mark to take hold of it.
+const GRIP: f32 = 8.0;
+/// So many pixels away a sentence still holds the end of a mark.
+const HOLD: f32 = 6.0;
+
+/// The missed ads that are being marked. All times are from start to end.
+pub struct Marks<'a, Message> {
+    pub marks: Vec<(f64, f64)>,
+    pub chosen: Option<usize>,
+    /// What may be an ad, each with its number.
+    pub offers: Vec<(usize, f64, f64)>,
+    pub on: Box<dyn Fn(MarkEvent) -> Message + 'a>,
+}
+
 pub struct Timeline<'a, Message> {
     at: f64,
     length: f64,
     /// Where each chapter starts, and its name.
     chapters: Vec<(f64, &'a str)>,
     bookmarks: Vec<f64>,
+    /// How far a preview can be played. None if all of it is there.
+    ready: Option<f64>,
+    marks: Option<Marks<'a, Message>>,
     /// The sound as heard and as not heard.
     sound: Option<[Handle; 2]>,
     paint: Paint,
@@ -67,6 +85,8 @@ pub fn timeline<'a, Message>(
         length: length.max(1.0),
         chapters,
         bookmarks,
+        ready: None,
+        marks: None,
         sound,
         paint,
         ground,
@@ -78,10 +98,56 @@ pub fn timeline<'a, Message>(
 #[derive(Default)]
 struct State {
     dragging: bool,
+    /// The mark whose start or end is being moved.
+    held: Option<(usize, bool)>,
     hovered: bool,
 }
 
-impl<Message> Timeline<'_, Message> {
+impl<'a, Message> Timeline<'a, Message> {
+    pub fn marks(mut self, marks: Marks<'a, Message>) -> Self {
+        self.marks = Some(marks);
+        self
+    }
+
+    /// The rest is still being made.
+    pub fn ready(mut self, until: Option<f64>) -> Self {
+        self.ready = until.filter(|u| *u < self.length);
+        self
+    }
+
+    fn x_of(&self, time: f64, bounds: Rectangle) -> f32 {
+        bounds.x + (time / self.length).clamp(0.0, 1.0) as f32 * bounds.width
+    }
+
+    /// The end of a mark at this place. The chosen one goes first if two are close.
+    fn grip(&self, x: f32, bounds: Rectangle) -> Option<(usize, bool)> {
+        let m = self.marks.as_ref()?;
+        let ends = m.marks.iter().enumerate().flat_map(|(i, (from, to))| {
+            [(i, true, *from), (i, false, *to)].map(|(i, start, at)| {
+                let far = (self.x_of(at, bounds) - x).abs();
+                (i, start, far)
+            })
+        });
+        let near = ends.filter(|e| e.2 <= GRIP);
+        let first = |e: &(usize, bool, f32)| (m.chosen != Some(e.0), e.2);
+        near.min_by(|a, b| first(a).0.cmp(&first(b).0).then(a.2.total_cmp(&b.2)))
+            .map(|e| (e.0, e.1))
+    }
+
+    /// The mark or the outline at this place, and what a click on it does.
+    fn stretch(&self, x: f32, bounds: Rectangle) -> Option<MarkEvent> {
+        let m = self.marks.as_ref()?;
+        // One in a long episode is only some pixels wide.
+        let over = |from: f64, to: f64| {
+            x >= self.x_of(from, bounds) - 2.0 && x <= self.x_of(to, bounds) + 2.0
+        };
+        let mark = m.marks.iter().position(|(from, to)| over(*from, *to));
+        let offer = m.offers.iter().find(|(_, from, to)| over(*from, *to));
+        mark.filter(|i| m.chosen != Some(*i))
+            .map(MarkEvent::Choose)
+            .or(offer.map(|o| MarkEvent::Take(o.0)))
+    }
+
     fn time_at(&self, x: f32, bounds: Rectangle) -> f64 {
         let part = ((x - bounds.x) / bounds.width.max(1.0)).clamp(0.0, 1.0);
         f64::from(part) * self.length
@@ -160,10 +226,31 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 if let Some(at) = cursor.position_over(bounds) {
+                    state.held = self.grip(at.x, bounds);
+                    if state.held.is_some() {
+                        shell.capture_event();
+                        return;
+                    }
+                    if let Some(m) = &self.marks
+                        && let Some(event) = self.stretch(at.x, bounds)
+                    {
+                        shell.publish((m.on)(event));
+                        shell.capture_event();
+                        return;
+                    }
                     state.dragging = true;
                     shell.publish((self.on_drag)(self.time_at(at.x, bounds)));
                     shell.capture_event();
                 }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                if state.held.is_some() =>
+            {
+                if let (Some((i, start)), Some(m)) = (state.held.take(), &self.marks) {
+                    let reach = f64::from(HOLD / bounds.width.max(1.0)) * self.length;
+                    shell.publish((m.on)(MarkEvent::Drop(i, start, reach)));
+                }
+                shell.capture_event();
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
                 state.dragging = false;
@@ -171,6 +258,12 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft) => {
+                if let (Some((i, start)), Some(m), Some(at)) =
+                    (state.held, &self.marks, cursor.land().position())
+                {
+                    let to = self.time_at(at.x, bounds);
+                    shell.publish((m.on)(MarkEvent::Drag(i, start, to)));
+                }
                 if state.dragging
                     && let Some(at) = cursor.land().position()
                 {
@@ -195,8 +288,12 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
         _: &Rectangle,
         _: &Renderer,
     ) -> mouse::Interaction {
-        let dragging = tree.state.downcast_ref::<State>().dragging;
-        if dragging || cursor.is_over(layout.bounds()) {
+        let State { dragging, held, .. } = tree.state.downcast_ref::<State>();
+        let over = cursor.position_over(layout.bounds());
+        if held.is_some() || over.is_some_and(|at| self.grip(at.x, layout.bounds()).is_some()) {
+            return mouse::Interaction::ResizingHorizontally;
+        }
+        if *dragging || cursor.is_over(layout.bounds()) {
             mouse::Interaction::Pointer
         } else {
             mouse::Interaction::default()
@@ -214,8 +311,8 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
-        let dragging = tree.state.downcast_ref::<State>().dragging;
-        let mouse = if dragging {
+        let State { dragging, held, .. } = tree.state.downcast_ref::<State>();
+        let mouse = if *dragging || held.is_some() {
             cursor.land().position()
         } else {
             cursor.position_over(bounds)
@@ -245,9 +342,10 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
             let mut part = |handle: &Handle, clip| {
                 renderer.draw_image(Image::new(handle.clone()), whole, clip);
             };
-            part(rest, area(heard, end, WAVE));
-            part(done, area(start, heard, WAVE));
-        } else {
+            let there = self.ready.map_or(end, x);
+            part(rest, area(heard, there, WAVE));
+            part(done, area(start, heard.min(there), WAVE));
+        } else if self.ready.is_none() {
             quad(
                 renderer,
                 area(start, end, RAIL),
@@ -260,6 +358,12 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
         }
         // A layer of its own, or it would lie under the picture.
         renderer.with_layer(*viewport, |renderer| {
+            if let Some(ready) = self.ready {
+                self.draw_rest(renderer, bounds, x(ready), ready);
+            }
+            if let Some(m) = &self.marks {
+                self.draw_ads(renderer, bounds, m);
+            }
             self.draw_marks(renderer, bounds);
             for at in &self.bookmarks {
                 let at = Point::new(x(*at) - 3.0, bounds.y);
@@ -288,16 +392,102 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
 }
 
 impl<Message> Timeline<'_, Message> {
-    fn marks(&self, width: f32) -> Marks {
+    /// Dots for what is not there yet, and up to where it is.
+    fn draw_rest(&self, renderer: &mut Renderer, bounds: Rectangle, from: f32, ready: f64) {
+        const STEP: f32 = 7.0;
+        let end = bounds.x + bounds.width;
+        let middle = bounds.y + ABOVE + WAVE / 2.0;
+        let dots = ((end - from) / STEP).max(0.0) as usize;
+        for i in 1..dots {
+            // Counted from the end, so that they stand still.
+            let at = Point::new(end - i as f32 * STEP, middle - 1.0);
+            let dot = Rectangle::new(at, Size::new(2.0, 2.0));
+            quad(renderer, dot, 1.0, 0.0, self.paint.rest);
+        }
+        if ready <= 0.0 {
+            return;
+        }
+        let line = Rectangle {
+            x: from - 0.75,
+            y: bounds.y,
+            width: 1.5,
+            height: ABOVE + WAVE,
+        };
+        quad(renderer, line, 0.0, 0.0, self.paint.mark);
+        let wide = 100.0_f32.min(bounds.width);
+        let place = Rectangle {
+            x: (from - wide / 2.0).clamp(bounds.x, end - wide),
+            y: bounds.y + HEIGHT - TAB,
+            width: wide,
+            height: TAB,
+        };
+        let text = format!("ready to {}", format::duration(ready));
+        write(renderer, &text, 11.0, FONT, place, look(TEXT));
+    }
+
+    fn chapter_marks(&self, width: f32) -> ChapterMarks {
         let starts: Vec<f64> = self.chapters.iter().map(|c| c.0).collect();
         // Without a length there are no times either.
         let length = if self.length > 1.0 { self.length } else { 0.0 };
         chapter_marks(&starts, length, width, &STYLE)
     }
 
+    /// Marked ads are filled and have a handle at each end. What only may be one has a broken line.
+    fn draw_ads(&self, renderer: &mut Renderer, bounds: Rectangle, m: &Marks<'_, Message>) {
+        let color = look(CUT);
+        let place = |from: f64, to: f64| {
+            let (from, to) = (self.x_of(from, bounds), self.x_of(to, bounds));
+            Rectangle {
+                x: from,
+                y: bounds.y + 1.0,
+                width: (to - from).max(3.0),
+                height: WAVE + ABOVE,
+            }
+        };
+        let mut fill = |x, y, width, height, radius, color| {
+            let part = Rectangle {
+                x,
+                y,
+                width,
+                height,
+            };
+            quad(renderer, part, radius, 0.0, color);
+        };
+        for (_, from, to) in &m.offers {
+            let r = place(*from, *to);
+            fill(r.x, r.y, r.width, r.height, 0.0, color.scale_alpha(0.12));
+            let (mut x, mut y) = (0.0, 0.0);
+            while x < r.width {
+                let wide = 4.0_f32.min(r.width - x);
+                fill(r.x + x, r.y, wide, 1.5, 0.0, color);
+                fill(r.x + x, r.y + r.height - 1.5, wide, 1.5, 0.0, color);
+                x += 7.0;
+            }
+            while y < r.height {
+                let high = 4.0_f32.min(r.height - y);
+                fill(r.x, r.y + y, 1.5, high, 0.0, color);
+                fill(r.x + r.width - 1.5, r.y + y, 1.5, high, 0.0, color);
+                y += 7.0;
+            }
+        }
+        for (i, (from, to)) in m.marks.iter().enumerate() {
+            let r = place(*from, *to);
+            let chosen = m.chosen == Some(i);
+            let alpha = if chosen { 0.5 } else { 0.3 };
+            fill(r.x, r.y, r.width, r.height, 0.0, color.scale_alpha(alpha));
+            for (x, side) in [(r.x, -1.0), (r.x + r.width, 1.0)] {
+                fill(x - 0.75, r.y, 1.5, r.height, 0.0, color);
+                // Outside of the mark, so that both ends of a short one can be taken.
+                let left = if side < 0.0 { x - 5.0 } else { x };
+                let ink = if chosen { look(TEXT) } else { color };
+                fill(left, r.y + 8.0, 5.0, r.height - 16.0, 2.5, ink);
+            }
+        }
+    }
+
     /// The lines of the chapters, their tabs, and the times.
     fn draw_marks(&self, renderer: &mut Renderer, bounds: Rectangle) {
-        let marks = self.marks(bounds.width);
+        let marks = self.chapter_marks(bounds.width);
         let row = bounds.y + HEIGHT - TAB;
         let Paint { mark, on_mark, .. } = self.paint;
         // Without a sound to cross, a line only comes down from the bar.
@@ -344,7 +534,8 @@ impl<Message> Timeline<'_, Message> {
             };
             write(renderer, &tab.text, 10.0, BOLD, upper, on_mark);
         }
-        for time in &marks.times {
+        // Those would lie under the words about what is ready.
+        for time in marks.times.iter().filter(|_| self.ready.is_none()) {
             let place = Rectangle {
                 x: bounds.x + time.center - 30.0,
                 y: row,

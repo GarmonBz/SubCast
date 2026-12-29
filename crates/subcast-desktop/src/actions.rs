@@ -12,6 +12,7 @@ use crate::{
     discover::Look,
     format,
     lists::Place,
+    marking::MarkEvent,
     playback::Control,
 };
 
@@ -476,6 +477,10 @@ impl App {
     pub(crate) fn key(&mut self, key: &Key) -> Task<Message> {
         match key {
             Key::Named(Named::Escape) => {
+                let open = self.session.as_ref();
+                if open.is_some_and(|s| s.popup.is_none() && s.marking.is_some()) {
+                    return self.event(Event::Marking(MarkEvent::Cancel));
+                }
                 if let Some(s) = &mut self.session
                     && s.popup.take().is_none()
                     && s.page == Page::Narration

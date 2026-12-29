@@ -9,9 +9,9 @@ use iced::{Point, Size, Subscription, Task, futures::SinkExt, mouse, task, widge
 pub use minuspod_core::feed_id;
 use minuspod_core::{
     Admission, Bookmark, Checked, Client, CoverColor, DeleteReport, Details, Directory, Download,
-    Episode, EpisodeInfo, EpisodeKey, EpisodePage, EpisodeQuery, Error, FILES, Feed, Heard,
-    ImportReport, JobState, Listened, Mark, Playlist, ProcessingStatus, Redo, Show, ShowDetails,
-    Sort, Stats, Store, Token, Wave, download_path,
+    Early, EarlyRules, Episode, EpisodeInfo, EpisodeKey, EpisodePage, EpisodeQuery, Error, FILES,
+    Feed, Heard, ImportReport, JobState, Listened, Mark, Playlist, ProcessingStatus, Redo, Settled,
+    Show, ShowDetails, Sort, Stats, Store, Token, Wave, download_path,
 };
 use tokio::sync::Semaphore;
 
@@ -23,6 +23,7 @@ use crate::{
     discover::{Look, Suggestions},
     extras::{Index, More, Search, more},
     lists::Place,
+    marking::{self, MarkEvent, Marking},
     playback::{Control, Controls, Now, Sleep},
     preview::{Peek, Peeking},
     review::{Review, ReviewEvent},
@@ -236,6 +237,10 @@ pub struct Session {
     pub up_next: Vec<EpisodeKey>,
     pub known: HashMap<EpisodeKey, EpisodeInfo>,
     pub now: Option<Now>,
+    /// The preview that is in the player.
+    pub early: Option<(EpisodeKey, Arc<Early>)>,
+    /// Which episodes can be played before the server is done with them.
+    pub early_rules: EarlyRules,
     pub side: Side,
     /// The passage the listener scrolled to in the narration. None follows the sound.
     pub reading: Option<usize>,
@@ -266,6 +271,7 @@ pub struct Session {
     pub adding: HashSet<String>,
     pub sync: Sync,
     pub review: Review,
+    pub marking: Option<Marking>,
     pub server: Server,
     pub search: Search,
     pub index: Index,
@@ -295,6 +301,8 @@ impl Session {
             colors: HashMap::new(),
             shapes: Shapes::default(),
             waves_asked: HashSet::new(),
+            early: None,
+            early_rules: EarlyRules::default(),
             covers_asked: HashSet::new(),
             cover_turns: Arc::new(Semaphore::new(artwork::AT_ONCE)),
             episodes: Vec::new(),
@@ -349,6 +357,7 @@ impl Session {
             adding: HashSet::new(),
             sync: Sync::default(),
             review: Review::default(),
+            marking: None,
             server: Server::default(),
             search: Search::default(),
             index: Index::default(),
@@ -413,6 +422,25 @@ impl Session {
             (Some(fed), Some(d)) => Some(d.clone().or(fed)),
             (fed, d) => fed.or(d).cloned(),
         }
+    }
+
+    /// An episode as the server listed it last.
+    pub fn episode_of(&self, key: &EpisodeKey) -> Option<&Episode> {
+        let slug = self.list_slug();
+        let own = self.episodes.iter().find(|e| e.key(slug) == *key);
+        own.or_else(|| self.released.iter().find(|e| e.key("") == *key))
+    }
+
+    /// Whether the server has no finished audio of it, but lets people hear it early.
+    pub fn is_early(&self, key: &EpisodeKey) -> bool {
+        self.episode_of(key)
+            .is_some_and(|e| self.allows_early(key, e))
+    }
+
+    pub fn allows_early(&self, key: &EpisodeKey, e: &Episode) -> bool {
+        let feed = self.feeds.iter().find(|f| f.slug == key.slug);
+        let here = self.early.as_ref().is_some_and(|p| p.0 == *key);
+        !e.is_ready() && (here || !e.is_busy() && feed.is_some_and(|f| self.early_rules.allow(f)))
     }
 
     pub fn visible_episodes(&self) -> &[Episode] {
@@ -522,6 +550,9 @@ pub enum Event {
     Artwork(Cover, Loaded<Option<image::Handle>>),
     /// How an episode sounds.
     Wave(EpisodeKey, Loaded<Option<Wave>>),
+    EarlyRules(Loaded<EarlyRules>),
+    /// Whether an episode that was heard early is finished by now, and whether to play it.
+    Settled(EpisodeKey, bool, Loaded<Settled>),
     MoreEpisodes,
     Episodes {
         query: EpisodeQuery,
@@ -621,6 +652,7 @@ pub enum Event {
     Control(Control),
     Sync(SyncEvent),
     Review(ReviewEvent),
+    Marking(MarkEvent),
     More(More),
     Tick,
 }
@@ -730,7 +762,13 @@ impl App {
             all.push(sync.map(|_| Message::Ui(Event::Sync(SyncEvent::Due))));
         }
         if s.now.as_ref().is_some_and(Now::needs_updates) {
-            let tick = iced::time::every(Duration::from_millis(250));
+            let hears = s.marking.as_ref().is_some_and(Marking::hears);
+            let every = if hears {
+                marking::LOOK_EVERY
+            } else {
+                Duration::from_millis(250)
+            };
+            let tick = iced::time::every(every);
             all.push(tick.map(|_| Message::Ui(Event::Tick)));
         }
         if s.review.passage.is_some() {
@@ -1030,7 +1068,7 @@ impl App {
                 s.feeds = feeds;
                 (s.online, s.refused) = (true, false);
                 let first = !std::mem::replace(&mut s.feeds_known, true);
-                let covers = self.fetch_covers(covers);
+                let covers = Task::batch([self.fetch_covers(covers), self.load_early_rules()]);
                 if !first {
                     return covers;
                 }
@@ -1058,6 +1096,10 @@ impl App {
                 s.colors.insert(cover.clone(), artwork::color(&picture));
                 s.artwork.insert(cover, picture);
             }
+            Event::EarlyRules(Ok(rules)) => s.early_rules = rules,
+            // Nothing is offered then.
+            Event::EarlyRules(Err(_)) => {}
+            Event::Settled(key, play, settled) => return self.settled(key, play, settled),
             Event::Wave(key, Ok(wave)) => s.shapes.insert(key, wave),
             // The usual bar is shown meanwhile.
             Event::Wave(key, Err(_)) => {
@@ -1165,6 +1207,7 @@ impl App {
             }
             Event::Sync(event) => return self.sync_event(event),
             Event::Review(event) => return self.review(event),
+            Event::Marking(event) => return self.marking(event),
             Event::More(event) => return self.more(event),
             Event::Peek(event) => return self.peek(event),
             Event::Poll => {
@@ -1348,8 +1391,15 @@ impl App {
                 self.note_list(&key);
                 return self.play(key);
             }
-            Event::Control(control) => return self.control(control),
-            Event::Tick => return self.follow_audio(),
+            Event::Control(control) => {
+                self.stop_hearing();
+                return self.control(control);
+            }
+            Event::Tick => {
+                let follow = self.follow_audio();
+                self.follow_hearing();
+                return follow;
+            }
             Event::Queue(key, place) => self.queue(key, place),
             Event::Unqueue(key) => self.unqueue(&key),
             Event::MoveInQueue(key, by) => self.move_in_queue(&key, by),
@@ -1677,8 +1727,9 @@ impl App {
         let (turns, directory) = (s.cover_turns.clone(), s.directory.clone());
         Task::batch(new.into_iter().map(|cover| {
             let (turns, directory) = (turns.clone(), directory.clone());
+            let folder = self.dir.join(artwork::FOLDER);
             self.call(|client| async move {
-                let picture = artwork::fetch(client, directory, turns, &cover).await;
+                let picture = artwork::find(client, directory, turns, folder, &cover).await;
                 Event::Artwork(cover, picture)
             })
         }))
@@ -1823,12 +1874,27 @@ impl App {
         {
             s.loading = true;
             let asked = std::mem::replace(&mut s.releases_asked, true);
-            self.show_released();
-            if asked {
-                return Task::none();
+            if s.released.is_empty()
+                && let Some(store) = &self.store
+                && let Ok(known) = store.newest(s.client.address(), RELEASES_PER_FEED)
+            {
+                s.released = known;
             }
-            return self
-                .call(|c| async move { Event::Released(c.new_releases(RELEASES_PER_FEED).await) });
+            self.show_released();
+            let covers = self.fetch_episode_covers();
+            if asked {
+                return covers;
+            }
+            let store = self.store.clone();
+            let new = self.call(|c| async move {
+                let new = c.new_releases(RELEASES_PER_FEED).await;
+                if let (Ok(new), Some(store)) = (&new, store) {
+                    // Only makes the next start faster.
+                    let _ = store.save_catalog(c.address(), None, new);
+                }
+                Event::Released(new)
+            });
+            return Task::batch([covers, new]);
         }
         if let Some(Page::Episode(key)) = self.session.as_ref().map(|s| s.page.clone()) {
             return self.load_episode(key);

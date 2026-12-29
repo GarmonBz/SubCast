@@ -114,6 +114,9 @@ struct SyncService {
     /// The MinusPod server whose progress goes there.
     server: String,
     address: String,
+    /// MinusPod's own sync is used instead. The service is kept for going back.
+    #[serde(default)]
+    resting: bool,
 }
 
 /// Where settings, the download list and episodes are kept. SUBCAST_DATA_DIR overrides it.
@@ -161,16 +164,18 @@ pub fn save_prefs(dir: &Path, prefs: Prefs) -> Result<(), String> {
     save(dir, &Settings { prefs, ..saved })
 }
 
-/// The sync service that the user set up for this MinusPod server.
-pub fn load_sync(dir: &Path, server: &str) -> Option<String> {
+/// The sync service that the user set up for this MinusPod server, and whether MinusPod's own sync
+/// has taken its place.
+pub fn load_sync(dir: &Path, server: &str) -> Option<(String, bool)> {
     let sync = load(dir).sync.filter(|s| s.server == server);
-    sync.map(|s| s.address)
+    sync.map(|s| (s.address, s.resting))
 }
 
-pub fn save_sync(dir: &Path, server: &str, address: Option<&str>) -> Result<(), String> {
-    let sync = address.map(|address| SyncService {
+pub fn save_sync(dir: &Path, server: &str, service: Option<(&str, bool)>) -> Result<(), String> {
+    let sync = service.map(|(address, resting)| SyncService {
         server: server.to_owned(),
         address: address.to_owned(),
+        resting,
     });
     save(dir, &Settings { sync, ..load(dir) })
 }

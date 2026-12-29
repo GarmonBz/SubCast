@@ -5,9 +5,9 @@ import java.time.ZonedDateTime
 
 /** What the listener can put on the player. */
 enum class Action(val title: String) {
-    Speed("Speed and effects"), Sleep("Sleep timer"), Star("Star"), Bookmark("Bookmark"), Played("Mark as played"),
-    Share("Share"), Playlist("Add to playlist"), Download("Download"), Archive("Archive"), Podcast("Go to podcast"), Episode("About this episode"),
-    Missed("Mark a missed ad");
+    Speed("Speed and effects"), Sleep("Sleep timer"), Star("Star"), Bookmark("Bookmark"), Missed("Mark missed ads"),
+    Played("Mark as played"),
+    Share("Share"), Playlist("Add to playlist"), Download("Download"), Archive("Archive"), Podcast("Go to podcast"), Episode("About this episode");
 
     companion object {
         /** How many are always in sight. The others are behind "More". */

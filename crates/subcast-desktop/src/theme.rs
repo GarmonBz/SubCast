@@ -363,6 +363,14 @@ pub fn badge(paint: Paint) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+/// A word with a line around it, in the colour of the cover's second one.
+pub fn tag(paint: Paint) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let line = Border::default().rounded(4).width(1.0).color(paint.mark);
+        container::Style::default().border(line)
+    }
+}
+
 /// The large play button, which is a circle with this radius.
 pub fn round(radius: f32, paint: Paint) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| button::Style {

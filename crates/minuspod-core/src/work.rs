@@ -201,19 +201,14 @@ impl Client {
             #[serde(default)]
             original_duration: Option<f64>,
         }
-        #[derive(Deserialize)]
-        struct Words {
-            segments: Vec<Segment>,
-        }
         let path = ["feeds", &key.slug, "episodes", &key.episode_id];
         let about: Body = ask(self.request(Method::GET, &path)).await?;
-        let path = [&path[..], &["final-segments"]].concat();
-        let after = ask::<Words>(self.request(Method::GET, &path)).await;
+        let after = self.final_words(key).await;
         let before = self.original_words(key).await.map_err(|e| match e {
             Error::NotFound(_) => Error::NoWords,
             other => other,
         })?;
-        let after = after.map(|w| w.segments).unwrap_or_default();
+        let after = after.unwrap_or_default();
         let at = in_original(position, &after, &before);
         let begins = before.iter().find(|s| s.start <= at && at < s.end);
         let start = begins.map_or(at, |s| s.start);
@@ -237,12 +232,37 @@ impl Client {
         })
     }
 
+    /// What is said in the finished version.
+    pub(crate) async fn final_words(&self, key: &EpisodeKey) -> Result<Vec<Segment>> {
+        #[derive(Deserialize)]
+        struct Words {
+            segments: Vec<Segment>,
+        }
+        let path = [
+            "feeds",
+            &key.slug,
+            "episodes",
+            &key.episode_id,
+            "final-segments",
+        ];
+        Ok(ask::<Words>(self.request(Method::GET, &path))
+            .await?
+            .segments)
+    }
+
     /// Tells the server of an ad that it missed. The audio changes once the episode is cut again.
     pub async fn mark_ad(&self, key: &EpisodeKey, ends: (f64, f64), sponsor: &str) -> Result<()> {
-        let said = said_between(&self.original_words(key).await?, ends);
-        if said.chars().count() < LEAST_WORDS {
-            return Err(Error::TooShort);
-        }
+        let said = said_between(&self.original_words(key).await?, ends)?;
+        self.tell_ad(key, ends, sponsor, &said).await
+    }
+
+    pub(crate) async fn tell_ad(
+        &self,
+        key: &EpisodeKey,
+        ends: (f64, f64),
+        sponsor: &str,
+        said: &str,
+    ) -> Result<()> {
         let path = ["episodes", &key.slug, &key.episode_id, "corrections"];
         let body = json!({
             "type": "create",
@@ -257,7 +277,7 @@ impl Client {
 }
 
 /// Finds a time of the cut audio in the original by following what is said in both.
-fn in_original(position: f64, after: &[Segment], before: &[Segment]) -> f64 {
+pub(crate) fn in_original(position: f64, after: &[Segment], before: &[Segment]) -> f64 {
     let same = |a: &Segment, b: &Segment| a.text.trim() == b.text.trim();
     // How much was cut up to here, and the next words of the original to compare.
     let (mut gone, mut next) = (0.0, 0);
@@ -274,14 +294,18 @@ fn in_original(position: f64, after: &[Segment], before: &[Segment]) -> f64 {
     (position + gone).max(0.0)
 }
 
-/// The words that lie in this stretch for the most part.
-fn said_between(all: &[Segment], (start, end): (f64, f64)) -> String {
+/// The words that lie in this stretch for the most part, if the server can learn from them.
+pub(crate) fn said_between(all: &[Segment], (start, end): (f64, f64)) -> Result<String> {
     let inside = all.iter().filter(|s| {
         let shared = s.end.min(end) - s.start.max(start);
         shared > (s.end - s.start).min(end - start) / 2.0
     });
     let words: Vec<_> = inside.map(|s| s.text.trim()).collect();
-    words.join(" ")
+    let said = words.join(" ");
+    if said.chars().count() < LEAST_WORDS {
+        return Err(Error::TooShort);
+    }
+    Ok(said)
 }
 
 #[cfg(test)]
@@ -324,13 +348,16 @@ mod tests {
 
     #[test]
     fn only_the_words_of_the_ad_are_sent() {
+        let ad = "An ad for the finest rope there is, so do not wait.";
         let all = said(&[
             (0.0, 10.0, "before"),
-            (10.0, 20.0, " ad "),
+            (10.0, 20.0, ad),
             (20.0, 30.0, "after"),
         ]);
-        assert_eq!(said_between(&all, (9.0, 21.0)), "ad");
-        assert_eq!(said_between(&all, (12.0, 14.0)), "ad");
-        assert_eq!(said_between(&all, (4.0, 21.0)), "before ad");
+        assert_eq!(said_between(&all, (9.0, 21.0)).unwrap(), ad);
+        assert_eq!(said_between(&all, (12.0, 14.0)).unwrap(), ad);
+        let both = format!("before {ad}");
+        assert_eq!(said_between(&all, (4.0, 21.0)).unwrap(), both);
+        assert_eq!(said_between(&all, (0.0, 9.0)), Err(Error::TooShort));
     }
 }

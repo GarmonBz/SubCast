@@ -229,7 +229,8 @@ fun EpisodeMenu(e: Listed, episode: Episode? = null, picks: EpisodePicks? = null
                 Modifier.fillMaxWidth().clickable { close(); what() }.heightIn(50.dp).padding(horizontal = 16.dp),
                 Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
             ) { Icon(icon, null, tint = tint); Text(text, color = if (tint == colors.dangerText) tint else colors.text) }
-            if (!playing && (file || ready)) item(Icons.Play, "Play", colors.accentText) { play() }
+            val early = !file && episode != null && m.playsEarly(episode)
+            if (!playing && (file || ready || early)) item(Icons.Play, if (early) "Play now" else "Play", colors.accentText) { play() }
             if (!playing) {
                 item(Icons.Next, "Play next") { m.queue(e, true) }
                 item(Icons.Last, "Play last") { m.queue(e, false) }

@@ -1,7 +1,12 @@
 //! Covers. Publishers send images of up to 3000 pixels, which would take 36 MB of memory each,
 //! so they are shrunk to the size they are shown at.
 
-use std::sync::Arc;
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use iced::widget::image::Handle;
 use minuspod_core::{Client, CoverColor, Directory, EpisodeKey, Error, cover_color};
@@ -23,8 +28,92 @@ pub enum Cover {
     Large(String),
 }
 
+/// Where covers are kept, already shrunk, below the folder of the app.
+pub const FOLDER: &str = "covers";
+/// After this time a cover is asked for again, as it may have changed.
+const FRESH: Duration = Duration::from_secs(14 * 24 * 3600);
+/// After this time nobody looks at it any more.
+const OLD: Duration = Duration::from_secs(60 * 24 * 3600);
+
+/// The cover from this PC if it was fetched lately, and else from where it comes from. None when
+/// there is no usable image. An error means it is worth asking again later.
+pub async fn find(
+    client: Client,
+    directory: Option<Directory>,
+    turns: Arc<Semaphore>,
+    folder: PathBuf,
+    cover: &Cover,
+) -> Result<Option<Handle>, Error> {
+    let mut name = DefaultHasher::new();
+    (client.address(), cover).hash(&mut name);
+    let file = folder.join(format!("{:016x}.png", name.finish()));
+    let from = file.clone();
+    let kept = tokio::task::spawn_blocking(move || {
+        let fresh = age(&from).is_some_and(|age| age < FRESH);
+        Some((read(&from)?, fresh))
+    });
+    let kept = kept.await.ok().flatten();
+    if let Some((picture, true)) = kept {
+        return Ok(Some(picture));
+    }
+    match fetch(client, directory, turns, cover).await {
+        Ok(Some(picture)) => {
+            let new = picture.clone();
+            // It is only fetched again if this fails.
+            let _ = tokio::task::spawn_blocking(move || keep(&new, &file)).await;
+            Ok(Some(picture))
+        }
+        // An old cover is better than none.
+        Err(e) => kept.map(|(old, _)| Some(old)).ok_or(e),
+        none => none,
+    }
+}
+
+fn age(file: &Path) -> Option<Duration> {
+    file.metadata().ok()?.modified().ok()?.elapsed().ok()
+}
+
+fn read(file: &Path) -> Option<Handle> {
+    let bytes = std::fs::read(file).ok()?;
+    let picture = image::load_from_memory(&bytes).ok()?.into_rgba8();
+    let (width, height) = picture.dimensions();
+    Some(Handle::from_rgba(width, height, picture.into_raw()))
+}
+
+fn keep(picture: &Handle, file: &Path) -> Option<()> {
+    let Handle::Rgba {
+        width,
+        height,
+        pixels,
+        ..
+    } = picture
+    else {
+        return None;
+    };
+    let folder = file.parent()?;
+    std::fs::create_dir_all(folder).ok()?;
+    // Under another name first, so nobody reads half an image.
+    let part = file.with_extension(format!("{:?}.part", std::thread::current().id()));
+    let (kind, png) = (image::ColorType::Rgba8, image::ImageFormat::Png);
+    let saved = image::save_buffer_with_format(&part, pixels, *width, *height, kind, png);
+    let moved = saved.is_ok() && std::fs::rename(&part, file).is_ok();
+    if !moved {
+        let _ = std::fs::remove_file(&part);
+    }
+    moved.then_some(())
+}
+
+/// Lets go of covers that nobody asked for in a long time.
+pub fn tidy(folder: &Path) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if age(&entry.path()).is_some_and(|age| age > OLD) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// None when there is no usable image. An error means it is worth asking again later.
-pub async fn fetch(
+async fn fetch(
     client: Client,
     directory: Option<Directory>,
     turns: Arc<Semaphore>,
@@ -82,6 +171,40 @@ pub fn color(picture: &Handle) -> Option<CoverColor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_cover_is_kept_on_this_pc() {
+        let dir = tempfile::tempdir().unwrap();
+        let picture = Handle::from_rgba(2, 1, vec![1, 2, 3, 255, 4, 5, 6, 255]);
+        // Nobody answers there.
+        let client = Client::new("http://127.0.0.1:9", None).unwrap();
+        let cover = Cover::Feed("a".into());
+        let find = || {
+            let turns = Arc::new(Semaphore::new(1));
+            find(client.clone(), None, turns, dir.path().into(), &cover)
+        };
+        assert!(find().await.is_err());
+        let mut name = DefaultHasher::new();
+        (client.address(), &cover).hash(&mut name);
+        let file = dir.path().join(format!("{:016x}.png", name.finish()));
+        keep(&picture, &file).unwrap();
+        let Some(Handle::Rgba { pixels, .. }) = find().await.unwrap() else {
+            panic!()
+        };
+        assert_eq!(pixels[..], [1, 2, 3, 255, 4, 5, 6, 255]);
+        let days = |n: u64| std::time::SystemTime::now() - Duration::from_secs(n * 24 * 3600);
+        let age = |n| {
+            let file = std::fs::File::options().write(true).open(&file).unwrap();
+            file.set_modified(days(n)).unwrap();
+        };
+        // An old one is shown if there is no newer one to be had.
+        age(20);
+        tidy(dir.path());
+        assert!(find().await.unwrap().is_some());
+        age(70);
+        tidy(dir.path());
+        assert!(find().await.is_err());
+    }
 
     #[test]
     fn covers_are_shrunk_and_junk_is_ignored() {

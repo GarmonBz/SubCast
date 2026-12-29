@@ -3,6 +3,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Messages are written for the person using the app. Clone, so UI messages can carry them.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
+    /// About a preview, in words of its own.
+    #[error("{0}")]
+    Early(String),
     #[error("That is not a valid server address. Try something like http://192.168.1.20:8000")]
     InvalidAddress,
     #[error("The server needs a valid API token. {0}")]
@@ -25,6 +28,14 @@ pub enum Error {
     NoWords,
     #[error("Too little is said there for the server to learn from. Make the ad longer.")]
     TooShort,
+    #[error(
+        "The server has another version of this episode by now. Play it again from the list, then mark the ads."
+    )]
+    OtherVersion,
+    #[error(
+        "The server could not cut the episode again. The ads stay noted, so you can have it redo the cuts later."
+    )]
+    NotCut,
     #[error("Could not reach the server. {0}")]
     Network(String),
     #[error("The publisher of this podcast did not answer as expected. {0}")]

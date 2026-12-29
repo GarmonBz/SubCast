@@ -8,8 +8,11 @@ mod client;
 mod delete;
 mod details;
 mod directory;
+mod early;
 mod error;
 mod library;
+mod minuspod_sync;
+mod missed;
 mod model;
 mod narration;
 mod preview;
@@ -33,11 +36,13 @@ pub use client::{Client, Token};
 pub use delete::{DeleteReport, DeleteTarget, delete};
 pub use details::{Chapter, Details, Link, Person, Segment, ShowDetails};
 pub use directory::{Directory, GENRE_COLORS, GENRES};
+pub use early::{Early, EarlyReader, EarlyRules, EarlyState, Settled, settle_early};
 pub use error::{Error, Result};
 pub use library::{
     Day, FILES, Found, Heard, ListSort, MostHeard, Playlist, Rules, Spoken, Stats, refresh_catalog,
     rewind_after, wanted_downloads,
 };
+pub use missed::{LONGEST_AD, SHORTEST_AD, Spot, Spots, ad_spots, wait_until_cut};
 pub use model::*;
 pub use narration::{Passage, passages};
 pub use preview::{Preview, PreviewEpisode};

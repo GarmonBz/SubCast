@@ -1,5 +1,7 @@
 package app.subcast.ui
 
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -80,7 +82,9 @@ import app.subcast.length
 import app.subcast.listed
 import app.subcast.megabytes
 import app.subcast.text
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Composable
 fun Field(value: String, hint: String, modifier: Modifier = Modifier, change: (String) -> Unit) = OutlinedTextField(
@@ -283,12 +287,16 @@ fun Episode.pick() = Pick(listed(), state is EpisodeState.Ready)
 fun NewReleasesScreen() {
     val m = model
     val server = m.server ?: return
-    val all = load(m.changes, m.feeds != null) { server.newReleases() }
+    val all = load(m.changes, m.feeds != null) { server.newReleases().also { m.released = server to it } }
+    // What was known before is there at once. The server takes its time.
+    val before = m.released?.takeIf { it.first === server }?.second
+        ?: load(server, m.feeds != null) { withContext(Dispatchers.IO) { server.savedReleases() } }.value?.takeIf { it.isNotEmpty() }
+    val list = all.value ?: before
     // What was archived or deleted is no news any more.
-    val shown = remember(all.value, m.lists, m.leaving, m.deleting) {
+    val shown = remember(list, m.lists, m.leaving, m.deleting) {
         val archived = m.lists.archived.toSet()
         val here = m.lists.downloads.map { it.key }.toSet()
-        all.value?.filter { it.key !in archived && it.key.slug !in m.leaving && (it.key !in m.deleting || it.key in here) && (!it.audioRemoved || it.key in here) }
+        list?.filter { it.key !in archived && it.key.slug !in m.leaving && (it.key !in m.deleting || it.key in here) && (!it.audioRemoved || it.key in here) }
     }
     val picks = rememberPicks<EpisodeKey, Pick>()
     Column {
@@ -327,6 +335,9 @@ fun EpisodeRow(e: Episode, picks: EpisodePicks, inPodcast: Boolean = false) {
     val busy = download != null || job != null || e.state is EpisodeState.Queued || e.state is EpisodeState.Processing
     val ready = e.state is EpisodeState.Ready
     val art = if (e.hasArtwork) Cover.OfEpisode(e.key) else Cover.OfFeed(e.key.slug)
+    val early = !file && !ready && m.playsEarly(e)
+    // Its preview is in the player.
+    val here = early && m.early?.key == e.key
     Row(e.listed(), if (inPodcast) day(e.published) else "${day(e.published)}, ${e.podcast}", line, episode = e, picks = picks,
         cut = e.timeSaved.takeIf { it > 0 && !busy }, bad = e.state is EpisodeState.Failed, file = file,
         cover = art, done = heard?.finished == true,
@@ -335,14 +346,27 @@ fun EpisodeRow(e: Episode, picks: EpisodePicks, inPodcast: Boolean = false) {
             else if (file) Tool(Icons.Trash, "Delete from this phone") { m.delete(listOf(e.key), fromServer = false) }
             else if (e.key in m.expected) Tool(Icons.Close, "Do not download") { m.expectNoMore(e.key) }
             else Tool(Icons.Download, "Download ${e.title}", colors.ok) { m.fetch(e.listed(), ready, busy) }
+            if (here && busy) Tool(Icons.Close, "Stop processing", colors.cut) { m.cancel(e.key) }
+            else if (early && !busy) Tool(Icons.Scissors, if (e.state is EpisodeState.Failed) "Try to remove ads again" else "Remove ads on the server", colors.cut) { m.process(e) }
             if (ready) Tool(Icons.TrashServer, "Delete from the server") { m.delete(listOf(e.key), fromServer = true) }
         }) {
         when {
+            here -> PlayButton(e.listed(), art)
             e.state is EpisodeState.Queued || e.state is EpisodeState.Processing || job != null ->
                 Press(Icons.Close, "Stop processing") { m.cancel(e.key) }
             file || ready || download != null -> PlayButton(e.listed(), art)
+            early -> PlayNow(e.listed())
             else -> Press(Icons.Scissors, if (e.state is EpisodeState.Failed) "Try to remove ads again" else "Remove ads on the server", tint = colors.cut) { m.process(e) }
         }
+    }
+}
+
+/** For what the server has not processed yet. */
+@Composable
+private fun PlayNow(e: Listed) {
+    val play = player(e)
+    Box(Modifier.heightIn(48.dp).clickable(role = Role.Button) { play() }.semantics { contentDescription = "Play ${e.title} now" }, Alignment.Center) {
+        Text("Play now", Modifier.clip(RoundedCornerShape(18.dp)).background(colors.accent).padding(horizontal = 12.dp, vertical = 8.dp), color = colors.onAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 

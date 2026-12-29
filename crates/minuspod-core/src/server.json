@@ -446,6 +446,45 @@
         ]
        },
        {
+        "key": "streamJitOverride",
+        "label": "Offer Play now",
+        "about": "Before processing is done.",
+        "kind": "choice",
+        "options": [
+         [
+          null,
+          "Same as server"
+         ],
+         [
+          true,
+          "On"
+         ],
+         [
+          false,
+          "Off"
+         ]
+        ]
+       },
+       {
+        "key": "streamFollowupOverride",
+        "label": "Process it fully after a preview",
+        "kind": "choice",
+        "options": [
+         [
+          null,
+          "Same as server"
+         ],
+         [
+          true,
+          "On"
+         ],
+         [
+          false,
+          "Off"
+         ]
+        ]
+       },
+       {
         "key": "autoProcessMaxAgeHoursOverride",
         "label": "Only episodes newer than",
         "about": "In hours. Empty follows the server.",
@@ -2967,6 +3006,94 @@
         "label": "Listen for Podping",
         "about": "Podcasts that support it announce new episodes at once.",
         "kind": "switch"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "Play now",
+    "parts": [
+     {
+      "kind": "form",
+      "title": "Play before processing is done",
+      "read": "settings",
+      "write": "PUT settings/ad-detection",
+      "fields": [
+       {
+        "key": "streamJitEnabled",
+        "label": "Offer Play now",
+        "about": "The server removes the ads while you listen. An ad can slip through.",
+        "kind": "switch"
+       },
+       {
+        "key": "streamFollowupEnabled",
+        "label": "Process it fully afterwards",
+        "about": "Off keeps the preview, which cannot be downloaded.",
+        "kind": "switch"
+       }
+      ]
+     },
+     {
+      "kind": "form",
+      "title": "Speed and quality",
+      "read": "settings",
+      "write": "PUT settings/ad-detection",
+      "fields": [
+       {
+        "key": "streamFirstChunkSeconds",
+        "label": "First part",
+        "about": "In seconds. Shorter starts sooner. 0 makes it as long as the others.",
+        "kind": "whole",
+        "min": 0,
+        "max": 600
+       },
+       {
+        "key": "streamChunkSeconds",
+        "label": "Other parts",
+        "about": "In seconds. Longer ones find ads better.",
+        "kind": "whole",
+        "min": 60,
+        "max": 600
+       },
+       {
+        "key": "streamBitrate",
+        "label": "Sound quality",
+        "kind": "choice",
+        "options": [
+         [
+          "auto",
+          "Automatic"
+         ],
+         [
+          "64k",
+          "64 kbit/s"
+         ],
+         [
+          "96k",
+          "96 kbit/s"
+         ],
+         [
+          "128k",
+          "128 kbit/s"
+         ]
+        ]
+       },
+       {
+        "key": "streamSlots",
+        "label": "Previews at the same time",
+        "about": "0 turns them off.",
+        "kind": "whole",
+        "min": 0,
+        "max": 8
+       },
+       {
+        "key": "streamHoldsPerWorker",
+        "label": "Listeners at the same time",
+        "about": "For each worker of the server.",
+        "kind": "whole",
+        "min": 1,
+        "max": 64
        }
       ]
      }

@@ -16,12 +16,15 @@ struct Outbox {
 }
 
 /// Sends what changed here and takes in what changed elsewhere. `server` is the MinusPod address that
-/// the progress is filed under, and `client` leads to whoever keeps it for all devices.
+/// the progress is filed under, and `client` leads to whoever keeps it for all devices: that server
+/// itself or a SubCast sync service.
 ///
 /// Returns the episodes whose progress changed, or None if nothing did, neither Up next nor
 /// the statistics.
 pub async fn sync(client: &Client, store: &Store, server: &str) -> Result<Option<Vec<EpisodeKey>>> {
     store.begin_sync(server, client.address())?;
+    let own = client.address() == server;
+    let device = store.device()?;
     let (mut changed, mut any) = (Vec::new(), false);
     // Far more rounds than any real library needs, in case a server never says that it is done.
     for _ in 0..1000 {
@@ -29,7 +32,11 @@ pub async fn sync(client: &Client, store: &Store, server: &str) -> Result<Option
         let sent = &outbox.request;
         let heard = sent.heard.as_ref().map_or(0, |h| h.days.len());
         let full = sent.episodes.len() == LIMIT;
-        let answer = client.listening_sync(&outbox.request).await?;
+        let answer = if own {
+            client.minuspod_sync(&outbox.request, &device).await?
+        } else {
+            client.listening_sync(&outbox.request).await?
+        };
         // A server without statistics must not be asked for the same again and again.
         let full = full || heard == LIMIT && answer.heard.is_some();
         let more = answer.more;
@@ -66,6 +73,12 @@ impl Store {
             [server, FILES],
             |r| r.get(0),
         )?)
+    }
+
+    /// This device's random name.
+    fn device(&self) -> Result<String> {
+        let conn = self.conn();
+        Ok(conn.query_row("SELECT id FROM device", [], |r| r.get(0))?)
     }
 
     /// A new place to share with has none of this device's progress yet.
@@ -178,7 +191,8 @@ impl Store {
         })
     }
 
-    /// Whatever changed here while the request was on its way stays as it is and goes out next time.
+    /// Whatever changed here while the request was on its way stays as it is and goes out next time,
+    /// unless what came in is newer. The server would refuse it then, without a word.
     fn take_in(&self, server: &str, sent: &Outbox, answer: Answer) -> Result<Took> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -229,10 +243,12 @@ impl Store {
                      (server, slug, episode_id, position, duration, finished, updated_at, synced)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)
                  ON CONFLICT (server, slug, episode_id) DO UPDATE SET
-                     position = excluded.position, duration = excluded.duration,
-                     finished = excluded.finished, updated_at = excluded.updated_at
-                 WHERE synced = 1 AND (position, duration, finished)
-                     IS NOT (excluded.position, excluded.duration, excluded.finished)",
+                     position = excluded.position, finished = excluded.finished,
+                     duration = coalesce(nullif(excluded.duration, 0), duration),
+                     updated_at = excluded.updated_at, synced = 1
+                 WHERE (synced = 1 OR excluded.updated_at > updated_at)
+                     AND (synced, position, finished, duration) IS NOT (1, excluded.position,
+                         excluded.finished, coalesce(nullif(excluded.duration, 0), duration))",
                 params![
                     server,
                     e.slug,
@@ -267,7 +283,12 @@ impl Store {
         let mut up_next = false;
         if let Some(list) = answer.up_next.filter(|_| untouched || first) {
             // On the first meeting nobody's list is newer, so this device's episodes go at the end.
+            // The joined list is the newest one.
             if !untouched {
+                tx.execute(
+                    "UPDATE up_next_changed SET at = ?2 WHERE server = ?1",
+                    params![server, now_ms()],
+                )?;
                 tx.execute(
                     "UPDATE up_next SET place = place + 1000000 WHERE server = ?1",
                     [server],

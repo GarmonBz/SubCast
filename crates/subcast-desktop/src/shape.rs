@@ -32,8 +32,14 @@ pub struct Shapes {
 
 impl Shapes {
     pub fn insert(&mut self, key: EpisodeKey, wave: Option<Wave>) {
-        self.drawn.borrow_mut().clear();
+        self.drawn.borrow_mut().retain(|which, _| which.0 != key);
         self.waves.insert(key, wave.map(Arc::new));
+    }
+
+    /// Goes on as if it had never been looked at.
+    pub fn forget(&mut self, key: &EpisodeKey) {
+        self.waves.remove(key);
+        self.drawn.borrow_mut().retain(|which, _| which.0 != *key);
     }
 
     fn wave(&self, key: &EpisodeKey) -> Option<&Wave> {

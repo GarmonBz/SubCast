@@ -171,6 +171,16 @@ impl Store {
                 bodies BLOB NOT NULL,
                 PRIMARY KEY (server, slug, episode_id)
             ) STRICT;
+            -- Episodes that were played while the server was still at work on them: how far, and
+            -- which ads were cut by then.
+            CREATE TABLE IF NOT EXISTS early (
+                server TEXT NOT NULL,
+                slug TEXT NOT NULL,
+                episode_id TEXT NOT NULL,
+                position REAL NOT NULL,
+                cuts TEXT NOT NULL,
+                PRIMARY KEY (server, slug, episode_id)
+            ) STRICT;
             -- Downloads made before `known` existed.
             INSERT OR IGNORE INTO known (server, slug, episode_id, title, podcast)
                 SELECT server, slug, episode_id, title, podcast FROM downloads;",

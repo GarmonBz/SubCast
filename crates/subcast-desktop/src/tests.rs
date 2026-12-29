@@ -1132,6 +1132,16 @@ fn status_requests_stay_within_what_the_server_allows() {
 }
 
 #[test]
+fn new_releases_are_there_at_once_after_a_start() {
+    let (mut app, _dir) = app();
+    index(&app);
+    let _ = app.event(Event::Open(Page::NewReleases));
+    let s = app.session.as_ref().unwrap();
+    assert!(s.loading && s.releases_asked);
+    assert_eq!(listed(&app), ["1", "2", "3"]);
+}
+
+#[test]
 fn new_releases_show_the_last_list_while_a_new_one_is_made() {
     let (mut app, _dir) = app();
     let list = app.session.as_ref().unwrap().episodes.clone();
@@ -1197,6 +1207,65 @@ fn sync_explains_itself_and_asks_for_the_service_only_when_needed() {
     );
     let _ = app.event(Event::Sync(SyncEvent::Finished(Ok(None))));
     assert!(ui(&app).find("In sync").is_ok() && ui(&app).find("Turn on sync").is_err());
+}
+
+#[test]
+fn sync_moves_to_minuspod_and_back() {
+    use crate::sync::{State as Syncing, SyncEvent};
+    let (mut app, _dir) = app();
+    let service = Client::new("127.0.0.1:1", None).unwrap();
+    let send = |app: &mut App, e| drop(app.event(Event::Sync(e)));
+    send(&mut app, SyncEvent::Tried(service, Ok(None)));
+    let _ = app.event(Event::Open(Page::Sync));
+    let server = |app: &App| app.session.as_ref().unwrap().client.address().to_owned();
+    let saved = |app: &App| config::load_sync(&app.dir, &server(app));
+    let address = "http://127.0.0.1:1".to_owned();
+    assert_eq!(saved(&app), Some((address.clone(), false)));
+    shot_sync(&app, "sync-service");
+
+    // An older MinusPod cannot do it, and nothing changes.
+    click(&mut app, "Switch to MinusPod");
+    assert!(app.session.as_ref().unwrap().sync.busy);
+    let missing = Err(Error::NotFound(String::new()));
+    send(&mut app, SyncEvent::Switched(missing));
+    let sync = &app.session.as_ref().unwrap().sync;
+    assert!(sync.service.is_some() && sync.state == Syncing::Done && !sync.busy);
+    assert!(sync.form_error.as_ref().unwrap().contains("2.107.1"));
+
+    click(&mut app, "Switch to MinusPod");
+    send(&mut app, SyncEvent::Switched(Ok(Some(vec![]))));
+    let sync = &app.session.as_ref().unwrap().sync;
+    assert!(sync.service.is_none() && sync.state == Syncing::Done);
+    assert_eq!(saved(&app), Some((address.clone(), true)));
+    assert!(ui(&app).find("Your MinusPod server keeps it.").is_ok());
+    shot_sync(&app, "sync-minuspod");
+    // The next start goes on with MinusPod and still knows the service.
+    app.session.as_mut().unwrap().sync = Default::default();
+    let _ = app.start_sync();
+    let sync = &app.session.as_ref().unwrap().sync;
+    assert!(sync.service.is_none() && sync.old_service.is_some());
+    send(&mut app, SyncEvent::Finished(Ok(None)));
+
+    click(&mut app, "Go back");
+    let sync = &app.session.as_ref().unwrap().sync;
+    assert!(sync.service.is_some() && sync.old_service.is_none());
+    assert_eq!(saved(&app), Some((address, false)));
+    send(&mut app, SyncEvent::Finished(Ok(None)));
+    click(&mut app, "Switch to MinusPod");
+    send(&mut app, SyncEvent::Switched(Ok(None)));
+    click(&mut app, "Forget it");
+    assert_eq!(saved(&app), None);
+    let sync = &app.session.as_ref().unwrap().sync;
+    assert!(sync.old_service.is_none() && sync.state == Syncing::Done);
+}
+
+fn shot_sync(app: &App, name: &str) {
+    if let Some(dir) = std::env::var_os("SUBCAST_SHOTS") {
+        let picture = ui(app).snapshot(&theme::theme(app)).unwrap();
+        picture
+            .matches_image(PathBuf::from(dir).join(name))
+            .unwrap();
+    }
 }
 
 /// Clicks like the running app: the press is handled and the page built anew before the release.
@@ -1985,6 +2054,191 @@ fn a_missed_ad_is_marked_and_cut() {
     assert_eq!(app.session.as_ref().unwrap().page, back);
 }
 
+fn spot(start: f64, end: f64, sponsor: &str) -> minuspod_core::Spot {
+    let sponsor = sponsor.into();
+    minuspod_core::Spot {
+        start,
+        end,
+        sponsor,
+    }
+}
+
+fn marks_of(app: &App) -> Vec<minuspod_core::Spot> {
+    let m = app.session.as_ref().unwrap().marking.as_ref();
+    m.unwrap().marks.clone()
+}
+
+/// Two stretches that may be ads, and two sentences.
+fn found_spots() -> minuspod_core::Spots {
+    minuspod_core::Spots {
+        all: vec![spot(200.0, 260.0, "Acme"), spot(700.0, 740.0, "")],
+        starts: vec![95.0, 400.0],
+        ends: vec![126.0, 460.0],
+    }
+}
+
+#[test]
+fn missed_ads_are_marked_on_the_waveform_and_cut_at_once() {
+    use crate::marking::MarkEvent as M;
+    let (mut app, _dir) = playing_app();
+    let send = |app: &mut App, e| {
+        let _ = app.event(Event::Marking(e));
+    };
+    let marks = |app: &App| {
+        let m = app.session.as_ref().unwrap().marking.as_ref().unwrap();
+        let ends: Vec<_> = m.marks.iter().map(|s| (s.start, s.end)).collect();
+        (ends, m.chosen, m.offers().count())
+    };
+    send(&mut app, M::Open);
+    assert!(
+        ui(&app)
+            .find("Looking for stretches that sound like ads")
+            .is_ok()
+    );
+    // An answer about another episode comes too late.
+    send(&mut app, M::Found(key("2"), Ok(found_spots())));
+    assert_eq!(marks(&app).2, 0);
+    send(&mut app, M::Found(key("1"), Ok(found_spots())));
+    assert_eq!(marks(&app), (vec![], None, 2));
+
+    // Where the player is, from the start of the sentence.
+    click(&mut app, "Mark here");
+    assert_eq!(marks(&app), (vec![(95.0, 126.0)], Some(0), 2));
+    send(&mut app, M::Take(0));
+    assert_eq!(marks(&app).0, [(95.0, 126.0), (200.0, 260.0)]);
+    assert_eq!((marks(&app).1, marks(&app).2), (Some(1), 1));
+    // A sentence that is near holds the end. Marks do not run into each other.
+    send(&mut app, M::Drag(0, false, 150.0));
+    send(&mut app, M::Drop(0, false, 30.0));
+    assert_eq!(marks(&app).0[0], (95.0, 126.0));
+    send(&mut app, M::Drag(0, false, 500.0));
+    assert_eq!(marks(&app).0[0], (95.0, 200.0));
+    click(&mut app, "+");
+    assert_eq!(marks(&app).0[0].0, 95.5);
+
+    // Nothing is sent before every sponsor has a name.
+    click(&mut app, "Cut 2 ads");
+    assert!(
+        app.notice
+            .as_ref()
+            .unwrap()
+            .text
+            .starts_with("Name the sponsor")
+    );
+    send(&mut app, M::Sponsor("Rope".into()));
+    click(&mut app, "Cut 2 ads");
+    assert!(ui(&app).find("Telling the server").is_ok());
+    let ads = marks_of(&app);
+    let told = |r| M::Told(key("1"), ads.clone(), 1000.0, r);
+    send(&mut app, told(Err(Error::TooShort)));
+    assert_eq!(marks(&app).0.len(), 2);
+    send(&mut app, told(Ok(None)));
+    assert!(app.session.as_ref().unwrap().marking.is_none());
+    let said = "2 ads noted. The server is cutting the episode again.";
+    assert_eq!(app.notice.as_ref().unwrap().text, said);
+
+    // The one on this PC stays as it is. What plays from the server goes over to the new audio.
+    let gone = || M::Gone(key("1"), vec![spot(20.0, 50.0, "Rope")], 1000.0, Ok(970.0));
+    send(&mut app, gone());
+    assert_eq!(now(&app).position, 100.0);
+    let s = app.session.as_mut().unwrap();
+    s.downloads.clear();
+    s.now.as_mut().unwrap().local = false;
+    let playing = now(&app).playing;
+    let _ = app.control(Control::Pause);
+    assert!(playing);
+    send(&mut app, gone());
+    assert_eq!((now(&app).position, now(&app).duration), (70.0, 970.0));
+    assert!(!now(&app).playing);
+}
+
+#[test]
+fn the_edges_are_heard_and_the_player_goes_back() {
+    use crate::marking::MarkEvent as M;
+    let (mut app, _dir) = playing_app();
+    let _ = app.control(Control::Pause);
+    let paused = report(&app, 100.0, false);
+    let _ = app.heard(paused);
+    let _ = app.event(Event::Marking(M::Open));
+    let _ = app.event(Event::Marking(M::Found(key("1"), Ok(found_spots()))));
+    let _ = app.event(Event::Marking(M::Take(0)));
+    let hear = |app: &mut App, at| {
+        let state = report(app, at, true);
+        let _ = app.heard(state);
+        app.follow_hearing();
+        now(app).position
+    };
+    click(&mut app, "Hear the edges");
+    assert_eq!(now(&app).position, 196.0);
+    assert_eq!(hear(&mut app, 198.0), 198.0);
+    // Then what comes after the ad.
+    assert_eq!(hear(&mut app, 200.0), 260.0);
+    assert_eq!(hear(&mut app, 262.0), 262.0);
+    assert_eq!(hear(&mut app, 264.0), 100.0);
+    assert!(!now(&app).playing);
+    assert!(ui(&app).find("Hear the edges").is_ok());
+    // Whoever takes over the player stays where they are.
+    click(&mut app, "Hear the edges");
+    let _ = app.event(Event::Control(Control::SeekTo(500.0)));
+    assert_eq!(hear(&mut app, 501.0), 501.0);
+    // Escape leaves it.
+    let _ = app.key(&iced::keyboard::Key::Named(
+        iced::keyboard::key::Named::Escape,
+    ));
+    assert!(app.session.as_ref().unwrap().marking.is_none());
+}
+
+#[test]
+fn marks_are_dragged_with_the_mouse() {
+    use crate::marking::MarkEvent as M;
+    use iced::{Point, mouse};
+    let (mut app, _dir) = playing_app();
+    let _ = app.event(Event::Marking(M::Open));
+    let _ = app.event(Event::Marking(M::Found(key("1"), Ok(found_spots()))));
+    // The bar starts after the time and ends before the time that is left.
+    let (left, right) = (20.0 + 56.0 + 12.0, 1280.0 - 20.0 - 64.0 - 12.0);
+    let x = |time: f32| left + (right - left) * time / 1000.0;
+    let y = 820.0 - 126.0 + 25.0;
+    let drag = |app: &mut App, from: f32, to: f32| {
+        let mut ui = ui(app);
+        ui.point_at(Point::new(from, y));
+        let _ = ui.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Left,
+        ))]);
+        ui.point_at(Point::new(to, y));
+        let _ = ui.simulate([
+            iced::Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(to, y),
+            }),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ]);
+        let messages: Vec<_> = ui.into_messages().collect();
+        for m in messages {
+            let _ = app.update(m);
+        }
+    };
+    let marks = |app: &App| {
+        app.session
+            .as_ref()
+            .unwrap()
+            .marking
+            .as_ref()
+            .unwrap()
+            .marks
+            .clone()
+    };
+    // A click on an outline takes it.
+    drag(&mut app, x(720.0), x(720.0));
+    assert_eq!(marks(&app), [spot(700.0, 740.0, "")]);
+    drag(&mut app, x(740.0) + 3.0, x(800.0));
+    let end = marks(&app)[0].end;
+    assert!((end - 800.0).abs() < 2.0, "{end}");
+    // Elsewhere the bar works as always.
+    drag(&mut app, x(500.0), x(500.0));
+    assert!((now(&app).position - 500.0).abs() < 2.0);
+    assert_eq!(marks(&app).len(), 1);
+}
+
 #[test]
 fn the_server_is_told_what_to_do_next() {
     use minuspod_core::Checked;
@@ -2591,5 +2845,118 @@ fn covers_and_sound(light: bool) {
     }
     app.session.as_mut().unwrap().page = Page::InProgress;
     shot(&app, &format!("cover-in-progress{end}"));
+    // With missed ads being marked.
+    use crate::marking::MarkEvent as M;
+    app.session.as_mut().unwrap().page = podcast.clone();
+    let spots = minuspod_core::Spots {
+        all: vec![spot(1080.0, 1210.0, "Acme"), spot(2120.0, 2250.0, "")],
+        ..Default::default()
+    };
+    let _ = app.event(Event::Marking(M::Open));
+    let _ = app.event(Event::Marking(M::Found(key("1"), Ok(spots))));
+    shot(&app, &format!("mark-offers{end}"));
+    let _ = app.event(Event::Marking(M::Take(0)));
+    shot(&app, &format!("mark-one{end}"));
+    let _ = app.event(Event::Marking(M::Take(1)));
+    if !light {
+        let ui = Simulator::with_size(iced::Settings::default(), [960.0, 600.0], view::root(&app));
+        let picture = { ui }.snapshot(&theme::theme(&app)).unwrap();
+        if let Some(dir) = std::env::var_os("SUBCAST_SHOTS") {
+            let same = picture.matches_image(PathBuf::from(dir).join("mark-narrow"));
+            assert!(same.unwrap(), "mark-narrow changed");
+        }
+    }
+    let _ = app.event(Event::Marking(M::Cancel));
+    // The same while the server is still at work on it.
+    let s = app.session.as_mut().unwrap();
+    s.page = podcast;
+    let rules = json!({ "streamJitEnabled": { "value": true }, "streamSlots": { "value": 1 } });
+    s.early_rules = minuspod_core::EarlyRules::read(&rules);
+    let now = s.now.as_mut().unwrap();
+    now.chapters.clear();
+    now.position = 252.0;
+    now.early = Some(minuspod_core::EarlyState {
+        ready: 850.0,
+        length: Some(2811.0),
+        ads: 2,
+        ..Default::default()
+    });
+    if !light {
+        shot(&app, "early-list");
+        app.session.as_mut().unwrap().page = Page::Playing;
+    }
+    shot(&app, if light { "early-light" } else { "early" });
+    let s = app.session.as_mut().unwrap();
+    s.shapes.forget(&key("1"));
+    let now = s.now.as_mut().unwrap();
+    (now.position, now.early) = (0.0, Some(Default::default()));
+    if !light {
+        shot(&app, "early-start");
+    }
     theme::set_light(false);
+}
+
+/// A server on which episodes can be heard early, and one that is not processed.
+fn early_app() -> (App, tempfile::TempDir) {
+    let (mut app, dir) = app();
+    let rules = json!({ "streamJitEnabled": { "value": true }, "streamSlots": { "value": 1 } });
+    app.session.as_mut().unwrap().early_rules = minuspod_core::EarlyRules::read(&rules);
+    (app, dir)
+}
+
+#[test]
+fn an_episode_plays_before_it_is_processed_if_the_server_lets_it() {
+    let (mut app, _dir) = app();
+    assert!(ui(&app).find("Play now").is_err());
+    let _ = app.event(Event::Play(key("3")));
+    assert!(now(&app).early.is_none());
+
+    let (mut app, _dir) = early_app();
+    click(&mut app, "Play now");
+    assert_eq!(now(&app).key, key("3"));
+    assert!(now(&app).playing && ui(&app).find("The server prepares the start").is_ok());
+    // It cannot be downloaded, and a jump only leads to what is there.
+    let _ = app.event(Event::Control(Control::SeekTo(500.0)));
+    assert_eq!(now(&app).position, 0.0);
+    let s = app.session.as_mut().unwrap();
+    s.now.as_mut().unwrap().early = Some(minuspod_core::EarlyState {
+        ready: 850.0,
+        length: Some(2760.0),
+        ads: 2,
+        ..Default::default()
+    });
+    let player = s.now.as_mut().unwrap();
+    (player.duration, player.waiting) = (2760.0, false);
+    assert!(ui(&app).find("2 ads cut so far").is_ok() && ui(&app).find("about 46 min").is_ok());
+    let _ = app.event(Event::Control(Control::SeekTo(2000.0)));
+    assert_eq!(now(&app).position, 849.0);
+    let store = app.store.clone().unwrap();
+    assert!(store.was_heard_early("http://minuspod.test:8000", &key("3")));
+
+    // The server broke off. The player says so for as long as it stands still.
+    let player = app.session.as_mut().unwrap().now.as_mut().unwrap();
+    player.playing = false;
+    player.early.as_mut().unwrap().error = Some(minuspod_core::Error::Early("gone".into()));
+    let stopped = "Stopped. Press play to try again.";
+    assert!(ui(&app).find(stopped).is_ok());
+    let player = app.session.as_mut().unwrap().now.as_mut().unwrap();
+    player.early.as_mut().unwrap().error = None;
+    assert!(ui(&app).find(stopped).is_err());
+
+    // Finished meanwhile, with another cut before this place.
+    let moved = Listened {
+        position: 830.0,
+        duration: 2700.0,
+        finished: false,
+    };
+    app.session.as_mut().unwrap().episodes[2].status = EpisodeStatus::Completed;
+    let settled = Settled::Finished(Some(moved));
+    let _ = app.event(Event::Settled(key("3"), true, Ok(settled)));
+    assert!(now(&app).early.is_none() && app.session.as_ref().unwrap().early.is_none());
+    assert_eq!((now(&app).position, now(&app).duration), (830.0, 2700.0));
+
+    // One podcast can be left out.
+    let (mut app, _dir) = early_app();
+    app.session.as_mut().unwrap().feeds[0].early = Some(false);
+    assert!(ui(&app).find("Play now").is_err());
 }

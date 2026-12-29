@@ -583,6 +583,7 @@ pub(crate) fn podcast(v: &Value, places: &Value) -> Vec<Fact> {
     }
     let states = [
         ("completed", "without ads"),
+        ("streamed", "as a preview"),
         ("processing", "in progress"),
         ("pending", "in the queue"),
         ("deferred", "put off"),

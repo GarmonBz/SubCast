@@ -159,8 +159,8 @@ fun plain(html: String): String = remember(html) { AnnotatedString.fromHtml(html
 
 /** Everything else that is known. */
 @Composable
-fun Facts(d: Details, more: List<Pair<String, String>> = emptyList()) {
-    val facts = more + buildList {
+fun Facts(d: Details, more: List<Pair<String, String>> = emptyList(), title: String? = null) {
+    val facts = (more + buildList {
         if (d.season != null || d.number != null) add("Episode" to listOfNotNull(d.season?.let { "Season $it" }, d.number?.let { "number $it" }).joinToString(", "))
         for ((role, people) in d.people.groupBy { it.role }) add(role.replaceFirstChar(Char::uppercase).ifEmpty { "People" } to people.joinToString { it.name })
         add("Categories" to d.categories.joinToString())
@@ -171,7 +171,9 @@ fun Facts(d: Details, more: List<Pair<String, String>> = emptyList()) {
         add("Website" to d.link)
         add("Copyright" to d.copyright)
         for (o in d.other) add(o.title to o.url)
-    }.filter { it.second.isNotBlank() }
+    }).filter { it.second.isNotBlank() }
+    if (facts.isEmpty()) return
+    if (title != null) return Section(title) { Facts(d, more) }
     Column(Modifier.padding(top = 12.dp), Arrangement.spacedBy(6.dp)) {
         for ((name, value) in facts) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(name, Modifier.weight(1f), color = colors.text3, fontSize = 13.sp)
@@ -202,6 +204,8 @@ fun EpisodeScreen(e: Listed) {
     if (redoing) RedoSheet(now) { redoing = false }
     val starred = m.lists.starred.any { it.key == e.key }
     val ready = state is EpisodeState.Ready
+    val early = file == null && episode != null && m.playsEarly(episode)
+    val here = early && m.early?.key == e.key
     val work = rememberWork(server, e.key)
     val log = work.log()
     val original = work.words()
@@ -242,6 +246,8 @@ fun EpisodeScreen(e: Listed) {
                     Row(Modifier.fillMaxWidth().padding(4.dp, 8.dp)) {
                         Do(Icons.Last, "Play last", colors.place.upNext) { m.queue(now, false) }
                         Do(Icons.Next, "Play next", colors.place.upNext) { m.queue(now, true) }
+                        if (here && busy) Do(Icons.Close, "Stop", colors.cut, "Stop processing") { m.cancel(e.key) }
+                        else if (early && !busy) Do(Icons.Scissors, "Process", colors.cut, "Remove ads on the server") { m.process(episode) }
                         if (ready && !busy) Do(Icons.Sync, "Redo cuts", colors.cut) { redoing = true }
                         if (file != null) Do(Icons.Trash, "Off phone", colors.dangerText, "Delete from phone") { m.delete(listOf(e.key), fromServer = false) }
                         if (ready) Do(Icons.TrashServer, if (file != null) "Off server" else "Delete", colors.dangerText, "Delete from server") { m.delete(listOf(e.key), fromServer = true) }
@@ -249,7 +255,7 @@ fun EpisodeScreen(e: Listed) {
                     HorizontalDivider(color = colors.line)
                 }
                 when {
-                    file != null || ready -> Round(if (playing) Icons.Pause else Icons.Play, if (playing) "Pause" else "Play", colors.accent, colors.onAccent) { if (playing) m.player.toggle() else m.player.play(now) }
+                    file != null || ready || here || early && !busy -> Round(if (playing) Icons.Pause else Icons.Play, if (playing) "Pause" else "Play", colors.accent, colors.onAccent) { if (playing) m.player.toggle() else m.player.play(now) }
                     busy -> {
                         Round(Icons.Close, "Stop processing", colors.raised, colors.cut) { m.cancel(e.key) }
                         if (job != null) CircularProgressIndicator({ job.progress / 100 }, Modifier.size(76.dp), color = colors.cut, trackColor = colors.line)
@@ -269,10 +275,11 @@ fun EpisodeScreen(e: Listed) {
                 if (file == null && !ready) when {
                     busy -> Text(if (job != null) "${job.stage} ${job.progress.toInt()}%" else "In the server's queue", color = colors.cut)
                     e.key in m.expected -> Text("It downloads when its ads are removed.", color = colors.text2)
+                    here -> Text("You hear a preview while the server removes the ads. An ad can slip through.", color = colors.text2)
                     episode != null -> {
                         if (episode.audioRemoved) Text("The ad-free audio was deleted from the server.", color = colors.text2)
                         if (state is EpisodeState.Failed) Text("Processing failed. ${state.reason}", color = colors.dangerText)
-                        Text(if (state is EpisodeState.Failed) "Tap the scissors to try again." else "Tap the scissors to remove the ads on the server.", color = colors.text2)
+                        Text(if (early) "Play it now while the server removes the ads, or let it process the episode first." else if (state is EpisodeState.Failed) "Tap the scissors to try again." else "Tap the scissors to remove the ads on the server.", color = colors.text2)
                     }
                 }
                 if (episode != null && episode.timeSaved > 0) Row(
@@ -290,7 +297,7 @@ fun EpisodeScreen(e: Listed) {
             if (details.chapters.isNotEmpty()) item {
                 Section("Chapters") { Chapters(details.chapters, null) { m.player.play(now, it) } }
             }
-            item { Section("Details") { Facts(details, listOf("Size" to (details.fileSize?.let { megabytes(it.toLong()) }.orEmpty()), "Ads removed" to day(details.processedAt))) } }
+            item { Facts(details, listOf("Size" to (details.fileSize?.let { megabytes(it.toLong()) }.orEmpty()), "Ads removed" to day(details.processedAt)), "Details") }
             work(work, details, log)
             if (details.transcript.isNotBlank()) item {
                 Section("Transcript") {
@@ -512,27 +519,42 @@ fun SyncScreen() {
     var token by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    val service = m.settings.syncService
+    var service by remember { mutableStateOf(m.settings.syncService) }
+    var resting by remember { mutableStateOf(m.settings.syncResting) }
     Column(Modifier.imePadding().verticalScroll(rememberScrollState())) {
         Top("Sync") { Quiet("Sync now", Modifier.padding(end = 8.dp)) { m.syncNow() } }
         Column(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
             when (val s = m.sync) {
                 SyncState.Done -> {
                     Text("In sync", color = colors.ok, fontWeight = FontWeight.SemiBold)
-                    Text(if (service.isEmpty()) "Your MinusPod server keeps it." else "Through $service", color = colors.text2)
+                    Text(if (service.isEmpty() || resting) "Your MinusPod server keeps it." else "Through $service", color = colors.text2)
                 }
                 SyncState.Unavailable -> Text("Only on this phone", fontWeight = FontWeight.SemiBold)
                 is SyncState.Failed -> { Text("Not in sync", color = colors.dangerText, fontWeight = FontWeight.SemiBold); Text(s.why, color = colors.text2) }
                 SyncState.Unknown -> Text("Checking…", color = colors.text2)
             }
-            Text((if (service.isEmpty()) "Positions, played marks and Up next follow you to every device that runs SubCast. With the SubCast sync service, so do statistics, stars, bookmarks, playlists, history, folders and the playback settings of podcasts."
-                else "Positions, played marks, Up next, statistics, stars, bookmarks, playlists, history, folders and the playback settings of podcasts follow you to every device that runs SubCast.") + " With the sync service, so do archived and deleted episodes. Downloads stay on this phone. Everything keeps working offline.", color = colors.text3)
-            if (service.isNotEmpty()) Quiet("Stop using this service") { m.stopSyncService() }
+            Text("Positions, played marks, Up next, statistics, stars, bookmarks, playlists, history, folders and the playback settings of podcasts follow you to every device that runs SubCast. So do archived and deleted episodes. Downloads stay on this phone. Everything keeps working offline.", color = colors.text3)
+            if (service.isNotEmpty() && !resting) {
+                Text("Sync without this service", Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold)
+                Text("MinusPod 2.107.1 and newer can sync by itself, with the sign-in you already have. The first time, this phone sends it everything it knows. Switch all your devices: until then they do not see each other's changes. The service is kept, so that you can go back.", color = colors.text2)
+                problem?.let { Text(it, color = colors.dangerText) }
+                Main(if (busy) "Checking…" else "Switch to MinusPod", enabled = !busy) {
+                    scope.launch { busy = true; problem = m.switchToMinusPod(); resting = m.settings.syncResting; busy = false }
+                }
+                if (!busy) Quiet("Stop using this service") { m.stopSyncService(); service = "" }
+            } else if (service.isNotEmpty()) {
+                Text("Your sync service", Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold)
+                Text("$service is no longer used on this phone. Let it run until all your devices have switched.", color = colors.text2)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Quiet("Go back") { m.backToSyncService(); resting = false }
+                    Quiet("Forget it") { m.stopSyncService(); service = ""; resting = false }
+                }
+            }
             else if (m.sync != SyncState.Done) {
-                Text("Your MinusPod does not keep progress itself. Run the SubCast sync service next to it and enter its address and token.", color = colors.text2)
+                Text("Your MinusPod does not keep progress itself. Update it to version 2.107.1 or newer, or run the SubCast sync service next to it and enter its address and token.", color = colors.text2)
                 fun use() {
                     if (busy || address.isBlank()) return
-                    scope.launch { busy = true; problem = m.useSyncService(address, token); busy = false }
+                    scope.launch { busy = true; problem = m.useSyncService(address, token); service = m.settings.syncService; resting = false; busy = false }
                 }
                 AddressAndSecret(address, token, "Token", "192.168.1.20:8090", { address = it }, { token = it }, ::use)
                 problem?.let { Text(it, color = colors.dangerText) }

@@ -52,8 +52,10 @@ class CastItems(private val model: Model) : MediaItemConverter {
         val source = if (file != null) FileSource(file, type) else WebSource(uri.toString(), type) {
             if (server.isNotEmpty() && uri.toString().startsWith("$server/")) model.settings.token(server) else ""
         }
-        val address = relay.offer(uri, ".mp3", source)
-        if (address == null) model.tell("Casting needs this phone to be on the same Wi-Fi as the Chromecast.")
+        val early = uri.scheme == EARLY
+        val address = if (early) null else relay.offer(uri, ".mp3", source)
+        if (early) model.tell("A preview only plays on this phone. Cast the episode when it is processed.")
+        else if (address == null) model.tell("Casting needs this phone to be on the same Wi-Fi as the Chromecast.")
         val about = MediaMetadata(MediaMetadata.MEDIA_TYPE_MUSIC_TRACK).apply {
             putString(MediaMetadata.KEY_TITLE, e.title)
             putString(MediaMetadata.KEY_ARTIST, e.podcast)
@@ -62,7 +64,7 @@ class CastItems(private val model: Model) : MediaItemConverter {
             })?.let { addImage(WebImage(Uri.parse(it))) }
         }
         val media = MediaInfo.Builder(item.mediaId)
-            .setContentUrl(address ?: uri.toString().takeIf { file == null }.orEmpty())
+            .setContentUrl(address ?: uri.toString().takeIf { file == null && !early }.orEmpty())
             .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
             .setContentType(type)
             .setMetadata(about)

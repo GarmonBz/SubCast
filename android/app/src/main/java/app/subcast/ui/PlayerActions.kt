@@ -95,7 +95,7 @@ private val Action.short: String get() = when (this) {
     Action.Archive -> "Archive"
     Action.Podcast -> "Podcast"
     Action.Episode -> "Episode"
-    Action.Missed -> "Missed ad"
+    Action.Missed -> "Missed ads"
 }
 
 private val Action.ink: Color @Composable get() = when (this) {

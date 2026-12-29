@@ -167,7 +167,7 @@ impl App {
         Task::batch([cuts, self.count_recuts()])
     }
 
-    fn count_recuts(&self) -> Task<Message> {
+    pub(crate) fn count_recuts(&self) -> Task<Message> {
         self.call(|c| async move { Event::Review(ReviewEvent::Recuts(c.recuts().await)) })
     }
 
@@ -624,7 +624,7 @@ fn span_of(from: f64, to: f64) -> String {
 }
 
 /// With tenths, as the ends move by less than a second.
-fn exact(at: f64) -> String {
+pub fn exact(at: f64) -> String {
     let tenths = (at * 10.0).round() as u64;
     let clock = format::duration((tenths / 10) as f64);
     format!("{clock}.{}", tenths % 10)
