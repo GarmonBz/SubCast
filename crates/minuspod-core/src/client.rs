@@ -11,7 +11,7 @@ use url::Url;
 
 use crate::{
     Admission, BulkResult, Directory, Episode, EpisodeKey, EpisodePage, EpisodeQuery, Error, Feed,
-    FeedType, Found, ProcessingStatus, Redo, Result, Show, Sort, Spoken,
+    FeedType, Found, ProcessingStatus, Redo, Result, Show, Sort, Spoken, Version,
     details::{Chapter, Details, Segment, ShowDetails, chapter_image, read_feed},
     minuspod_sync,
     model::{ImportReport, LatestEpisode},
@@ -225,6 +225,7 @@ impl Client {
         details.server = work_done::episode(&api);
         details.runs = work_done::runs(&api);
         details.found = work_done::found(&api);
+        details.version = Version::from_api(&api);
         details.has_original_words = api["originalTranscriptAvailable"] == true;
         if api["chaptersAvailable"].as_bool() == Some(true) {
             #[derive(Deserialize)]

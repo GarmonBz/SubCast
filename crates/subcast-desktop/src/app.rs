@@ -628,6 +628,10 @@ pub enum Event {
     EarlyRules(Loaded<EarlyRules>),
     /// Whether an episode that was heard early is finished by now, and whether to play it.
     Settled(EpisodeKey, bool, Loaded<Settled>),
+    /// The server was asked how it cut this episode.
+    Looked(EpisodeKey),
+    /// The same for one that was just downloaded.
+    HasCopy(EpisodeKey),
     MoreEpisodes,
     Episodes {
         query: EpisodeQuery,
@@ -1224,6 +1228,8 @@ impl App {
             // Nothing is offered then.
             Event::EarlyRules(Err(_)) => {}
             Event::Settled(key, play, settled) => return self.settled(key, play, settled),
+            Event::Looked(key) => return self.looked(key),
+            Event::HasCopy(key) => return self.follow_cut(&key),
             Event::Wave(key, Ok(wave)) => s.shapes.insert(key, wave),
             // The usual bar is shown meanwhile.
             Event::Wave(key, Err(_)) => {
@@ -1251,7 +1257,8 @@ impl App {
                 s.details.insert(key.clone(), details);
                 self.save_details(&key);
                 self.refresh_now();
-                return self.fetch_chapter_pictures();
+                let new = self.note_version(&key);
+                return Task::batch([new, self.fetch_chapter_pictures()]);
             }
             // What was saved before stays on screen.
             Event::ShowDetails(_, Err(_)) => {}
@@ -1393,7 +1400,16 @@ impl App {
                 if changed {
                     let jobs = s.status.jobs.iter().chain(&s.status.queued_episodes);
                     let covers = jobs.map(|j| Cover::Episode(j.key())).collect();
+                    // It may have been cut again while it plays.
+                    let done = |k: &EpisodeKey| {
+                        let id = (k.slug.clone(), k.episode_id.clone());
+                        before.contains(&id) && !after.contains(&id)
+                    };
+                    let now = s.now.as_ref().filter(|n| !n.local && done(&n.key));
+                    let again = now.map(|n| n.key.clone());
+                    let again = again.map_or(Task::none(), |k| self.load_episode(k));
                     return Task::batch([
+                        again,
                         self.fetch_covers(covers),
                         self.refresh_episodes(),
                         self.refresh_index(),
@@ -1580,7 +1596,9 @@ impl App {
                         // The notes and chapters are part of having an episode offline.
                         let details = self.load_episode(download.key.clone());
                         let show = self.load_show(&download.key.slug);
-                        return Task::batch([self.fetch_download_covers(), details, show, local]);
+                        let cut = self.look_at_copy(download.key.clone(), download.bytes);
+                        let covers = self.fetch_download_covers();
+                        return Task::batch([covers, details, show, local, cut]);
                     }
                     Err(e) => self.problem(format!("{}: {e}", download.title)),
                 }

@@ -395,6 +395,8 @@ fn a_finished_download_takes_over_from_the_stream_when_paused() {
     };
     app.save(&key("2"), half);
     let _ = app.play(key("2"));
+    // The server was asked whether it is still the same audio.
+    let _ = app.event(Event::Looked(key("2")));
     assert!(!now(&app).local);
     let _ = app.control(Control::Pause);
     let saved = Download {
@@ -3385,6 +3387,78 @@ fn an_episode_plays_before_it_is_processed_if_the_server_lets_it() {
     let (mut app, _dir) = early_app();
     app.session.as_mut().unwrap().feeds[0].early = Some(false);
     assert!(ui(&app).find("Play now").is_err());
+}
+
+#[test]
+fn the_place_stays_at_the_same_words_when_the_server_cuts_again() {
+    let (mut app, _dir) = playing_app();
+    let version = |length: f64, cuts: &[(f64, f64)]| minuspod_core::Version {
+        length,
+        original: 2811.0,
+        cuts: cuts.to_vec(),
+        bytes: None,
+    };
+    let details = |v: &minuspod_core::Version| {
+        let episodes = super::tests::app().0.session.unwrap().episodes;
+        let episode = episodes.into_iter().find(|e| e.episode_id == "1");
+        let details = Details {
+            version: Some(v.clone()),
+            ..Default::default()
+        };
+        Ok((episode.unwrap(), details))
+    };
+    let id = now(&app).key.clone();
+    let store = app.store.clone().unwrap();
+    let server = "http://minuspod.test:8000";
+    for d in store.downloads(server).unwrap() {
+        store.delete(server, &d).unwrap();
+    }
+    app.reload_downloads();
+    let first = version(2711.0, &[(100.0, 200.0)]);
+    let player = app.session.as_mut().unwrap().now.as_mut().unwrap();
+    (player.position, player.duration, player.local) = (1000.0, 2711.0, false);
+    let playing = player.playing;
+    app.save_position();
+    let _ = app.event(Event::EpisodeDetails(id.clone(), details(&first)));
+    assert_eq!(now(&app).position, 1000.0);
+
+    // It says so while the first cut is in the player.
+    let second = version(2651.0, &[(100.0, 200.0), (300.0, 360.0)]);
+    let _ = app.event(Event::EpisodeDetails(id.clone(), details(&second)));
+    assert_eq!((now(&app).position, now(&app).duration), (940.0, 2651.0));
+    assert_eq!(now(&app).playing, playing);
+    let saved = app.session.as_ref().unwrap().listened[&id];
+    assert_eq!((saved.position, saved.duration), (940.0, 2651.0));
+
+    // Found out when it is played on after a pause.
+    store.note_version(server, &id, &first).unwrap();
+    app.session.as_mut().unwrap().now.as_mut().unwrap().playing = false;
+    let _ = app.event(Event::Looked(id.clone()));
+    assert_eq!((now(&app).position, now(&app).duration), (1000.0, 2711.0));
+    assert!(now(&app).playing);
+
+    // Another device was faster. The sound here is still the old one.
+    let there = Listened {
+        position: 950.0,
+        duration: 2651.0,
+        finished: false,
+    };
+    store.note_version(server, &id, &second).unwrap();
+    store.save_listened(server, &id, there).unwrap();
+    let s = app.session.as_mut().unwrap();
+    s.listened.insert(id.clone(), there);
+    let player = s.now.as_mut().unwrap();
+    player.playing = false;
+    player.moved(950.0, 0);
+    let _ = app.event(Event::Looked(id.clone()));
+    let at = now(&app).position;
+    assert!((940.0..=950.0).contains(&at) && now(&app).duration == 2651.0);
+
+    // A chapter on the page of the episode is one of the newest cut.
+    app.close_player();
+    let _ = app.play_from(id.clone(), 500.0);
+    let _ = app.event(Event::Looked(id));
+    assert_eq!(now(&app).position, 500.0);
 }
 
 const NIGHT: &str = "night-freight";

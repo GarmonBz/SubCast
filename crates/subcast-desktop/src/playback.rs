@@ -8,8 +8,8 @@ use std::{
 
 use iced::{Task, futures::channel::mpsc};
 use minuspod_core::{
-    Chapter, Early, EarlyState, EpisodeKey, Error, FILES, Listened, Passage, Settled, passages,
-    rewind_after, settle_early,
+    Chapter, Early, EarlyState, EpisodeKey, Error, FILES, Listened, Passage, Settled,
+    look_at_version, passages, rewind_after, settle_early,
 };
 use souvlaki::{
     MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
@@ -27,6 +27,8 @@ pub type Controls = MediaControls;
 const SAVE_EVERY: f64 = 5.0;
 /// How much of what was heard can be lost.
 const NOTE_EVERY: f64 = 15.0;
+/// After such a pause the server may have cut the episode again.
+const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Control {
@@ -82,6 +84,8 @@ pub struct Now {
     /// Seconds of listening, seconds of the episode that went by in them, and how many of those were
     /// silence that was left out. Not noted yet.
     heard: (f64, f64, f64),
+    /// When it was last known to be what the server has. None if that was never asked.
+    looked: Option<Instant>,
 }
 
 /// When the sound is to stop by itself.
@@ -208,7 +212,131 @@ impl App {
                 Event::Settled(key, play, settled)
             });
         }
+        let begun = self.session.as_ref().is_some_and(|s| {
+            let l = s.listened.get(&key);
+            l.is_some_and(|l| !l.finished && l.position > 0.0)
+                && key.slug != FILES
+                && !s.downloads.iter().any(|d| d.key == key)
+        });
+        if play && begun {
+            return self.look(key);
+        }
         self.load(key, play)
+    }
+
+    /// Asks whether the server has cut an episode again, before it is played on.
+    fn look(&self, key: EpisodeKey) -> Task<Message> {
+        let store = self.store.clone();
+        self.call(move |client| async move {
+            if let Some(store) = store {
+                look_at_version(&client, &store, &key, None).await;
+            }
+            Event::Looked(key)
+        })
+    }
+
+    /// Plays an episode now that it is known how the server cut it.
+    pub(crate) fn looked(&mut self, key: EpisodeKey) -> Task<Message> {
+        let now = self.session.as_ref().and_then(|s| s.now.as_ref());
+        if !now.is_some_and(|n| n.key == key && !n.local && n.early.is_none()) {
+            return self.load(key, true);
+        }
+        let Some(s) = &mut self.session else {
+            return Task::none();
+        };
+        let length = s
+            .listened
+            .get(&key)
+            .filter(|l| !l.finished)
+            .map(|l| l.duration);
+        if let Some(now) = &mut s.now {
+            now.looked = Some(Instant::now());
+            // Another device may have brought the new place already. The sound is still the old one.
+            if length.is_some_and(|l| (l - now.duration).abs() > 1.0) {
+                return self.load_new_cut(key, true);
+            }
+        }
+        if self.keep_place(&key) {
+            return self.load_new_cut(key, true);
+        }
+        self.control(Control::Play)
+    }
+
+    /// Remembers how the server cut an episode that has just been downloaded.
+    pub(crate) fn look_at_copy(&self, key: EpisodeKey, bytes: u64) -> Task<Message> {
+        let store = self.store.clone();
+        self.call(move |client| async move {
+            if let Some(store) = store {
+                look_at_version(&client, &store, &key, Some(bytes)).await;
+            }
+            Event::HasCopy(key)
+        })
+    }
+
+    /// Goes over to the same words if what plays here is another cut than the position is for.
+    pub(crate) fn follow_cut(&mut self, key: &EpisodeKey) -> Task<Message> {
+        let now = self.session.as_ref().and_then(|s| s.now.as_ref());
+        let now = now.filter(|n| n.key == *key && n.early.is_none());
+        let Some(playing) = now.map(|n| n.playing) else {
+            return Task::none();
+        };
+        self.save_position();
+        // What plays from the server goes on that way. The copy is for the next time.
+        let s = self.session.as_ref();
+        let copy = s.is_some_and(|s| s.downloads.iter().any(|d| d.key == *key));
+        let streams = s.is_some_and(|s| s.now.as_ref().is_some_and(|n| !n.local));
+        if !(copy && streams && playing) && self.keep_place(key) {
+            return self.load_new_cut(key.clone(), playing);
+        }
+        Task::none()
+    }
+
+    /// Notes how the server cut an episode, and goes over to that if it plays from there.
+    pub(crate) fn note_version(&mut self, key: &EpisodeKey) -> Task<Message> {
+        let (Some(s), Some(store)) = (&self.session, &self.store) else {
+            return Task::none();
+        };
+        let version = s.details.get(key).and_then(|d| d.version.as_ref());
+        let Some(version) = version else {
+            return Task::none();
+        };
+        if let Err(e) = store.note_version(s.client.address(), key, version) {
+            self.problem(e);
+            return Task::none();
+        }
+        self.follow_cut(key)
+    }
+
+    fn load_new_cut(&mut self, key: EpisodeKey, play: bool) -> Task<Message> {
+        if let Some(s) = &mut self.session {
+            s.shapes.forget(&key);
+            s.waves_asked.remove(&key);
+        }
+        self.load_as(key, play, false)
+    }
+
+    /// Moves the saved position to the same words if it belongs to another cut of the episode than
+    /// what is played here.
+    fn keep_place(&mut self, key: &EpisodeKey) -> bool {
+        let (Some(s), Some(store)) = (&mut self.session, &self.store) else {
+            return false;
+        };
+        match store.keep_place(s.client.address(), key) {
+            Ok(Some(moved)) => {
+                s.listened.insert(key.clone(), moved);
+                s.sync.wanted = true;
+                if let Some(now) = s.now.as_mut().filter(|n| n.key == *key) {
+                    // Where the old sound is does not count any more.
+                    now.saved_at = now.position;
+                }
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                self.problem(e);
+                false
+            }
+        }
     }
 
     pub(crate) fn settled(
@@ -225,6 +353,9 @@ impl App {
                 if let Some(moved) = moved {
                     s.listened.insert(key.clone(), moved);
                     s.sync.wanted = true;
+                    if let Some(now) = s.now.as_mut().filter(|n| n.key == key) {
+                        now.saved_at = now.position;
+                    }
                 }
                 s.early.take_if(|e| e.0 == key);
                 // It is another audio now.
@@ -261,6 +392,9 @@ impl App {
     fn load_as(&mut self, key: EpisodeKey, play: bool, early: bool) -> Task<Message> {
         self.note_heard();
         self.save_position();
+        if !early {
+            self.keep_place(&key);
+        }
         let info = self.remember(&key);
         let Some(s) = &mut self.session else {
             return Task::none();
@@ -346,6 +480,7 @@ impl App {
             saved_at: position,
             clock: None,
             heard: (0.0, 0.0, 0.0),
+            looked: play.then(Instant::now),
             key,
         });
         self.apply_effects();
@@ -450,6 +585,12 @@ impl App {
                 if play && !now.local && s.downloads.iter().any(|d| d.key == now.key) {
                     let key = now.key.clone();
                     return self.load(key, true);
+                }
+                let old = now.looked.is_none_or(|t| t.elapsed() > LOOK_AGAIN);
+                let asks = !now.local && now.early.is_none() && now.key.slug != FILES;
+                if play && old && asks {
+                    let key = now.key.clone();
+                    return self.look(key);
                 }
                 // Finished since, or it was a preview the last time that the app was open.
                 if play && now.early.is_some() {

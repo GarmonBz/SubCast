@@ -350,3 +350,43 @@ fn a_real_server_sends_a_preview() {
     assert!(early.state().complete);
     assert!((early.measured() - early.state().ready).abs() < 1.0);
 }
+
+/// Against a real server that finds another ad the second time, once the file SUBCAST_MORE exists:
+/// SUBCAST_LIVE (address), SUBCAST_LIVE_TOKEN, SUBCAST_EPISODE (podcast/id).
+#[tokio::test]
+#[ignore = "needs a MinusPod server"]
+async fn a_real_second_cut_moves_the_place() {
+    let var = |name: &str| std::env::var(name).unwrap();
+    let client = Client::new(&var("SUBCAST_LIVE"), Token::new(&var("SUBCAST_LIVE_TOKEN"))).unwrap();
+    let episode = var("SUBCAST_EPISODE");
+    let (slug, id) = episode.split_once('/').unwrap();
+    let key = EpisodeKey {
+        slug: slug.into(),
+        episode_id: id.into(),
+    };
+    let store = Store::in_memory().unwrap();
+    let server = client.address();
+    let _ = std::fs::remove_file(var("SUBCAST_MORE"));
+    client.process(slug, id).await.unwrap();
+    let first = minuspod_core::wait_until_cut(&client, &key, 0.0)
+        .await
+        .unwrap();
+    minuspod_core::look_at_version(&client, &store, &key, None).await;
+    assert_eq!(store.length_here(server, &key), Some(first));
+    let heard = Listened {
+        position: 500.0,
+        duration: first,
+        finished: false,
+    };
+    store.save_listened(server, &key, heard).unwrap();
+    std::fs::write(var("SUBCAST_MORE"), "").unwrap();
+    client.redo(&key, minuspod_core::Redo::Again).await.unwrap();
+    let second = minuspod_core::wait_until_cut(&client, &key, first)
+        .await
+        .unwrap();
+    minuspod_core::look_at_version(&client, &store, &key, None).await;
+    let moved = store.keep_place(server, &key).unwrap().unwrap();
+    println!("{first} -> {second}: 500 -> {}", moved.position);
+    // The new ad was before this place, and all that is gone now was gone there.
+    assert!((500.0 - moved.position - (first - second)).abs() < 0.5);
+}

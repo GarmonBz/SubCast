@@ -433,6 +433,10 @@ impl Server {
             Ok((episode, details)) => {
                 self.store
                     .save_details(self.client.address(), &key, &details)?;
+                if let Some(version) = &details.version {
+                    self.store
+                        .note_version(self.client.address(), &key, version)?;
+                }
                 Ok(EpisodeDetails {
                     episode: self.named(&[episode], &key.slug).pop(),
                     details: details.into(),
@@ -504,6 +508,19 @@ impl Server {
             lock(&self.early).remove(&key);
         }
         Ok(early)
+    }
+
+    /// Moves the saved position to the same words if the server has cut the episode again since. A
+    /// copy on the phone keeps its own cuts. Returns whether it was moved.
+    pub async fn keep_place(&self, key: EpisodeKey) -> Result<bool> {
+        let key = core::EpisodeKey::from(key);
+        let server = self.client.address();
+        let begun = |l: &core::Listened| !l.finished && l.position > 0.0;
+        let copy = self.store.downloads(server)?.iter().any(|d| d.key == key);
+        if !copy && self.store.listened(server)?.get(&key).is_some_and(begun) {
+            core::look_at_version(&self.client, &self.store, &key, None).await;
+        }
+        Ok(self.store.keep_place(server, &key)?.is_some())
     }
 
     /// Has the server begin with an episode that is not processed yet. What it sends is kept in the
@@ -822,6 +839,8 @@ impl Server {
             bytes,
         };
         self.store.add(server, &download)?;
+        // To find the place in it again after the server has cut the episode once more.
+        core::look_at_version(&self.client, &self.store, &download.key, Some(bytes)).await;
         Ok(download.into())
     }
 

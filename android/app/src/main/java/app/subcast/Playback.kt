@@ -45,6 +45,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import java.io.File
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -57,6 +58,9 @@ private const val DURATION = "duration"
 
 /** Seconds before the end of the sleep timer in which the sound gets quieter. */
 private const val FADE = 10.0
+
+/** After this many milliseconds the server may have cut the episode again. */
+private const val LOOK_AGAIN = 120_000L
 
 /** When the sound is to stop by itself. */
 sealed interface Sleep {
@@ -94,7 +98,7 @@ fun Model.item(e: Listed, extras: android.os.Bundle = android.os.Bundle()): Medi
 
 /** The episode to play and where to start, in milliseconds. */
 suspend fun Model.playable(e: Listed): Pair<MediaItem, Long> {
-    preview(e.key)
+    if (!preview(e.key)) keepPlace(e.key)
     val item = item(e)
     val heard = lists.listened[e.key]?.takeIf { !it.finished }
     val at = heard?.position ?: 0.0
@@ -317,7 +321,7 @@ class PlaybackService : MediaLibraryService() {
         scope.launch {
             while (true) {
                 delay(10_000)
-                if (player.isPlaying) { save(); count(); air() }
+                if (player.isPlaying && !newCut()) { save(); count(); air() }
             }
         }
     }
@@ -530,6 +534,40 @@ class PlaybackService : MediaLibraryService() {
         if (player.playbackState != Player.STATE_ENDED && item?.mediaId != ended && at > 0) model.savePosition(e, at / 1000.0, length)
     }
 
+    /** When it was last known to be what the server has. */
+    private var looked = 0L
+
+    /** Goes over to the same words in the new audio if the server has cut what plays here again. */
+    private suspend fun newCut(): Boolean {
+        val item = player.currentMediaItem
+        val e = item?.listed() ?: return false
+        val streams = item.requestMetadata.mediaUri?.scheme.let { it == "http" || it == "https" }
+        if (!streams || away() || SystemClock.elapsedRealtime() - looked < LOOK_AGAIN) return false
+        looked = SystemClock.elapsedRealtime()
+        val length = player.duration.takeIf { it > 0 }?.div(1000.0) ?: return false
+        val playing = player.isPlaying
+        // A jump during a pause may not be saved yet. A place that came from another device is not one in this audio.
+        val own = model.lists.listened[e.key]?.let { abs(it.duration - length) <= 1 } != false
+        if (playing || own) model.savePosition(e, player.currentPosition / 1000.0, length).join()
+        val moved = model.keepPlace(e.key)
+        if (player.currentMediaItem != item || playing && !player.playWhenReady) return false
+        val heard = model.lists.listened[e.key]?.takeIf { !it.finished } ?: return false
+        // Another device may have brought the new place already. The sound is still the old one.
+        if (!moved && (playing || abs(heard.duration - length) <= 1)) return false
+        renewing = true
+        // It may have been downloaded meanwhile.
+        player.setMediaItem(model.item(e), (heard.position * 1000).toLong())
+        renewing = false
+        player.prepare()
+        player.playWhenReady = true
+        chaptersOf = null
+        loadChapters()
+        return true
+    }
+
+    /** The old audio goes, and its place is saved already. */
+    private var renewing = false
+
     private suspend fun start(e: Listed) {
         val (item, at) = model.playable(e)
         player.setMediaItem(item, at)
@@ -562,7 +600,7 @@ class PlaybackService : MediaLibraryService() {
             when (reason) {
                 Player.DISCONTINUITY_REASON_SEEK -> if (player.playbackState == Player.STATE_READY && old.mediaItem?.mediaId == new.mediaItem?.mediaId) save()
                 // Another episode took its place.
-                Player.DISCONTINUITY_REASON_REMOVE -> old.mediaItem?.takeIf { it.mediaId != ended }?.listed()?.let { e ->
+                Player.DISCONTINUITY_REASON_REMOVE -> old.mediaItem?.takeIf { !renewing && it.mediaId != ended }?.listed()?.let { e ->
                     val length = e.duration ?: model.lists.listened[e.key]?.duration
                     if (length != null && old.positionMs > 0 && old.positionMs < length * 1000 - 1000) {
                         model.savePosition(e, old.positionMs / 1000.0, length)
@@ -576,6 +614,8 @@ class PlaybackService : MediaLibraryService() {
             jumped = true
             ended = null
             before = 0
+            // Whoever put it here has just asked.
+            looked = SystemClock.elapsedRealtime()
             if (mediaItem == null) model.closePreview()
             sound(model.effects(slug()))
             loadChapters()
@@ -622,6 +662,7 @@ class PlaybackService : MediaLibraryService() {
             val resumes = !playWhenReady && playbackState == STATE_READY && currentPosition > 0
             if (!resumes) return super.play()
             scope.launch {
+                if (newCut()) return@launch
                 val back = item?.listed()?.let { model.rewind(it.key) } ?: 0.0
                 if (back > 0 && item == currentMediaItem) seekTo((currentPosition - (back * 1000).toLong()).coerceAtLeast(0))
                 super.play()

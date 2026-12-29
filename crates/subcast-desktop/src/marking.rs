@@ -368,7 +368,12 @@ impl App {
         };
         let now = self.session.as_ref().and_then(|s| s.now.as_ref());
         // A copy on this PC stays as it is.
-        let now = now.filter(|n| n.key == key && !n.local).map(|n| n.playing);
+        let now = now.filter(|n| n.key == key && !n.local);
+        if now.is_some_and(|n| (n.duration - after).abs() <= 1.0) {
+            // It was noticed before.
+            return Task::none();
+        }
+        let now = now.map(|n| n.playing);
         if now.is_some() {
             self.save_position();
         }

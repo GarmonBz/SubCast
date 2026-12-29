@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Fact,
+    Fact, Version,
     work_done::{Found, Run},
 };
 
@@ -51,6 +51,8 @@ pub struct Details {
     pub found: Vec<Found>,
     /// Whether the words before the cuts can be asked for.
     pub has_original_words: bool,
+    /// What was cut from it, so that a position in it can be found again.
+    pub version: Option<Version>,
     /// How many ads began in each part of an episode, over many episodes of a podcast.
     pub ad_places: Vec<u32>,
     /// All tags without a field of their own, by their name in the feed.
@@ -187,6 +189,7 @@ impl Details {
         self.processed_at = self.processed_at.or_else(|| more.processed_at.clone());
         self.file_size = self.file_size.or(more.file_size);
         self.ads_removed = self.ads_removed.max(more.ads_removed);
+        self.version = self.version.or_else(|| more.version.clone());
         self
     }
 

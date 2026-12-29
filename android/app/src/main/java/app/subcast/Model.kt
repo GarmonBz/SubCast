@@ -919,6 +919,21 @@ class Model(val app: Application) {
         return new != null
     }
 
+    /** Moves the saved position to the same words if the server has cut the episode again since. Tells whether it had to. */
+    suspend fun keepPlace(key: EpisodeKey): Boolean {
+        val s = server ?: return false
+        if (key.isFile) return false
+        // Without it, the episode still plays.
+        val moved = try { withContext(Dispatchers.IO) { s.keepPlace(key) } } catch (_: SubCastException) { false }
+        if (moved && s === server) {
+            reload()
+            changes++
+            waves.renew(key)
+            syncWanted.trySend(Unit)
+        }
+        return moved
+    }
+
     fun closePreview() { early?.close(); early = null }
 
     fun savePosition(e: Listed, position: Double, duration: Double) = scope.launch {

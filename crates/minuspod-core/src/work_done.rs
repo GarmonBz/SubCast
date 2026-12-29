@@ -183,6 +183,7 @@ fn mode(v: &Value) -> String {
         "passthrough" => "Passed on unchanged".into(),
         "sponsorblock" => "Cut by SponsorBlock".into(),
         "chapters" => "Chapters only".into(),
+        "patterns" => "Only known ads cut".into(),
         other => words(other),
     }
 }
@@ -344,6 +345,7 @@ fn sponsor_block(f: &mut Facts, v: &Value) {
             "no_captions" => "no captions",
             "duration_mismatch" => "the length does not fit",
             "no_marks" => "nobody marked anything",
+            "early_patterns" => "known ads already cut",
             "lookup_failed" => "could not be asked",
             other => &words(other).to_lowercase(),
         };
@@ -689,6 +691,13 @@ mod tests {
             "$0.12 or more, 1,234,567 tokens sent and 890 received"
         );
         assert!(all.iter().all(|f| f.name != "Mode"));
+        let early = episode(&json!({ "processedMode": "patterns",
+            "sponsorBlock": { "state": "watching", "note": "early_patterns" } }));
+        assert_eq!(text(&early, "Mode"), "Only known ads cut");
+        assert_eq!(
+            text(&early, "SponsorBlock"),
+            "Watching, known ads already cut"
+        );
     }
 
     #[test]

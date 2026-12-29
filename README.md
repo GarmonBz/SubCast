@@ -51,7 +51,7 @@ A YouTube link pasted into Discover shows the video, which can be saved as an ep
   ([description](docs/listening-sync.md)).
 - `install-sync.cmd`: builds and starts that service on Windows with Docker Desktop, then shows its token.
 
-Version 0.1.12 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
+Version 0.1.13 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
 
     cargo run
     cargo test
@@ -147,6 +147,13 @@ The star beside an episode keeps it on the Starred page until the star is taken 
 Deleting asks nothing: the plain trash can deletes from this PC, the one with a server on it from the
 server. Removing a whole podcast can be undone for 8 seconds, and only then is the server told.
 
+## When the server cuts again
+
+MinusPod may go over an episode again by itself and find more ads. The apps note the length and the cuts of
+every version they come across (`versions.rs` in the core). The length saved with a position tells which
+version it belongs to, so it can be moved to the same words in the new one. They look when an episode is
+played on and while it plays from the server. A downloaded copy keeps its own cuts. Bookmarks are not moved.
+
 ## Cut review
 
 Both apps list what the server took for ads (`crates/minuspod-core/src/review.rs`): what it held back because it
@@ -189,7 +196,7 @@ if it has the size and SHA-256 that GitHub lists.
 - Android: hands the APK to Android, which asks before it installs. The first time it also wants SubCast to be
   allowed to install apps. The APK must be signed with the same key as the installed one.
 
-A release therefore needs a tag like `v0.1.12` and files named `SubCast-Setup.exe`, `SubCast.exe` and
+A release therefore needs a tag like `v0.1.13` and files named `SubCast-Setup.exe`, `SubCast.exe` and
 `SubCast.apk`. For tests, build with `SUBCAST_TEST_UPDATES=http://127.0.0.1:18097` to ask another address, and
 never publish such a build. Version 0.1.2 and older do not have this button.
 
@@ -199,7 +206,7 @@ never publish such a build. Version 0.1.2 and older do not have this button.
 
 ```
 cargo build --release -p subcast-desktop
-ISCC /DVersion=0.1.12 installer\subcast.iss
+ISCC /DVersion=0.1.13 installer\subcast.iss
 ```
 
 `/DExe=` names the program file if it is not in `target\release`. The result is in `installer\Output`.

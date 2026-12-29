@@ -192,6 +192,7 @@ impl Store {
             conn.execute("ALTER TABLE heard RENAME TO heard_before", [])?;
         }
         conn.execute_batch(crate::library::TABLES)?;
+        conn.execute_batch(crate::versions::TABLE)?;
         if nameless {
             conn.execute_batch(
                 "INSERT INTO heard (server, device, day, slug, listened, faster, skipped, ads)

@@ -169,9 +169,16 @@ impl App {
             let _ = self.control(Control::SeekTo(at));
             return self.control(Control::Play);
         }
-        let duration = match s.listened.get(&key) {
-            Some(l) => l.duration,
-            None => self.remember(&key).and_then(|i| i.duration).unwrap_or(0.0),
+        // Chapters and the transcript are those of the newest cut that is known.
+        let server = s.client.address();
+        let here = self
+            .store
+            .as_ref()
+            .and_then(|d| d.length_here(server, &key));
+        let duration = match (here, s.listened.get(&key)) {
+            (Some(length), _) => length,
+            (None, Some(l)) => l.duration,
+            (None, None) => self.remember(&key).and_then(|i| i.duration).unwrap_or(0.0),
         };
         let from = Listened {
             position: at,

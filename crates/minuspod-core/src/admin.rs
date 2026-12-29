@@ -260,6 +260,9 @@ pub struct Field {
     #[serde(default)]
     pub read: String,
     pub suggest: Option<Suggest>,
+    /// Older servers do not have it. It is left out if the answer lacks it.
+    #[serde(default)]
+    pub newer: bool,
 }
 
 /// A list on the server that a field can be filled from.
@@ -478,6 +481,11 @@ impl Field {
             &self.read
         };
         at(answer, place)
+    }
+
+    /// Whether this server has it.
+    pub fn is_known(&self, answer: &Value) -> bool {
+        !self.newer || self.value(answer).is_some()
     }
 
     /// Whether it is typed, in contrast to chosen.
@@ -746,7 +754,9 @@ impl Client {
             return Ok(Value::Null);
         }
         let text = String::from_utf8_lossy(&bytes);
-        Ok(serde_json::from_str(&text).unwrap_or_else(|_| text.into_owned().into()))
+        let mut answer = serde_json::from_str(&text).unwrap_or_else(|_| text.into_owned().into());
+        note_outdated(&mut answer);
+        Ok(answer)
     }
 
     /// Saves an answer as a file. Nothing is left behind if it breaks off.
@@ -768,6 +778,25 @@ impl Client {
             return Err(Error::Truncated { got, expected });
         }
         Ok(tokio::fs::rename(&part.0, dest).await?)
+    }
+}
+
+/// Notes which corrections of an episode no longer count: the server ignores a confirmed ad once the
+/// publisher's file has another length.
+fn note_outdated(episode: &mut Value) {
+    let Some(now) = episode["originalDuration"].as_f64().filter(|d| *d > 0.0) else {
+        return;
+    };
+    let all = episode.get_mut("corrections").and_then(Value::as_array_mut);
+    for c in all.into_iter().flatten() {
+        let bound = matches!(
+            c["correction_type"].as_str(),
+            Some("confirm" | "boundary_adjustment")
+        );
+        let then = c["audio_duration"].as_f64().filter(|d| *d > 0.0);
+        if bound && then.is_some_and(|then| (then - now).abs() > 1.0) {
+            c["note"] = "No longer counts, the audio changed".into();
+        }
     }
 }
 

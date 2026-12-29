@@ -101,6 +101,41 @@ async fn an_action_sends_its_body_and_understands_any_answer() {
     assert_eq!(client.ask(&ask).await.unwrap(), "fine");
 }
 
+#[tokio::test]
+async fn a_confirmed_ad_of_an_older_file_is_noted() {
+    let server = MockServer::start().await;
+    let row =
+        |kind: &str, length: Value| json!({ "correction_type": kind, "audio_duration": length });
+    let all = [
+        row("confirm", json!(3500.0)),
+        row("confirm", json!(3600.8)),
+        row("confirm", Value::Null),
+        row("false_positive", json!(3500.0)),
+        row("boundary_adjustment", json!(3700.0)),
+    ];
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "originalDuration": 3600.0, "corrections": all })),
+        )
+        .mount(&server)
+        .await;
+    let client = Client::new(&server.uri(), Token::new("mp_test")).unwrap();
+    let ask = Ask::new("feeds/a/episodes/1", &HashMap::new(), &Map::new());
+    let got = client.ask(&ask).await.unwrap();
+    let noted = got["corrections"].as_array().unwrap().iter();
+    let noted: Vec<_> = noted.map(|c| c["note"].is_string()).collect();
+    assert_eq!(noted, [true, false, false, false, true]);
+}
+
+#[test]
+fn a_new_setting_is_left_out_for_an_older_server() {
+    let mut all = parts().flat_map(|p| &p.fields);
+    let f = all.find(|f| f.key == "earlyPatternPass").unwrap();
+    assert!(!f.is_known(&json!({ "sbRecheckEnabled": true })));
+    assert!(f.is_known(&json!({ "earlyPatternPass": false })));
+}
+
 /// Another value that is allowed.
 fn other(f: &Field, now: &Value) -> Option<Value> {
     match f.kind {
@@ -182,6 +217,10 @@ async fn every_setting_arrives_on_a_real_server() {
                         break;
                     }
                 };
+                if !f.is_known(&before) {
+                    println!("not on this server: {name}");
+                    continue;
+                }
                 let old = f.value(&before).cloned().unwrap_or(Value::Null);
                 let Some(new) = other(f, if old.is_null() { &f.default } else { &old }) else {
                     continue;

@@ -445,6 +445,7 @@ fn form<'a>(s: &'a Session, at: At, p: &'static Part, answer: &'a Value) -> El<'
     let rows = p
         .fields
         .iter()
+        .filter(|f| f.is_known(answer))
         .map(|f| field(s, Place::Form(at), f, answer, typed));
     let changes = typed.map(|typed| changed(&p.fields, typed, answer));
     let busy = s.server.busy.contains(&(at, "Save".into()));

@@ -2412,6 +2412,10 @@
         "key": "created_at",
         "label": "Made",
         "as": "date"
+       },
+       {
+        "key": "note",
+        "label": "Note"
        }
       ],
       "empty": "You corrected nothing here.",
@@ -8553,6 +8557,13 @@
         "kind": "whole",
         "min": 5,
         "max": 1440
+       },
+       {
+        "key": "earlyPatternPass",
+        "label": "Cut known ads while waiting",
+        "about": "New videos of channels and playlists come out sooner, with only the ads that the server has learned cut. They are cut again when viewers have marked the rest.",
+        "kind": "switch",
+        "newer": true
        },
        {
         "key": "sbRecheckEnabled",
