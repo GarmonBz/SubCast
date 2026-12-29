@@ -1127,6 +1127,7 @@ impl App {
                 s.details.insert(key.clone(), details);
                 self.save_details(&key);
                 self.refresh_now();
+                return self.fetch_chapter_pictures();
             }
             // What was saved before stays on screen.
             Event::ShowDetails(_, Err(_)) => {}
@@ -1733,6 +1734,25 @@ impl App {
                 Event::Artwork(cover, picture)
             })
         }))
+    }
+
+    /// The pictures of the chapters of what is playing. Those of another episode are let go of.
+    pub(crate) fn fetch_chapter_pictures(&mut self) -> Task<Message> {
+        let Some(s) = &mut self.session else {
+            return Task::none();
+        };
+        let now = s.now.as_ref();
+        let other =
+            |c: &Cover| matches!(c, Cover::Chapter(k, _) if now.is_none_or(|n| n.key != *k));
+        s.artwork.retain(|c, _| !other(c));
+        s.colors.retain(|c, _| !other(c));
+        s.covers_asked.retain(|c| !other(c));
+        let covers = now.iter().flat_map(|n| {
+            let named = n.chapters.iter().filter(|c| !c.image.is_empty());
+            named.map(|c| Cover::Chapter(n.key.clone(), c.image.clone()))
+        });
+        let covers = covers.collect();
+        self.fetch_covers(covers)
     }
 
     /// The download list does not say which episodes have their own cover, so ask for all. The

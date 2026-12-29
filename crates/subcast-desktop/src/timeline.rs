@@ -58,6 +58,8 @@ pub struct Timeline<'a, Message> {
     length: f64,
     /// Where each chapter starts, and its name.
     chapters: Vec<(f64, &'a str)>,
+    /// The picture of each chapter that has one.
+    pictures: Vec<Option<Handle>>,
     bookmarks: Vec<f64>,
     /// How far a preview can be played. None if all of it is there.
     ready: Option<f64>,
@@ -84,6 +86,7 @@ pub fn timeline<'a, Message>(
         at,
         length: length.max(1.0),
         chapters,
+        pictures: Vec::new(),
         bookmarks,
         ready: None,
         marks: None,
@@ -106,6 +109,12 @@ struct State {
 impl<'a, Message> Timeline<'a, Message> {
     pub fn marks(mut self, marks: Marks<'a, Message>) -> Self {
         self.marks = Some(marks);
+        self
+    }
+
+    /// One for each chapter.
+    pub fn pictures(mut self, pictures: Vec<Option<Handle>>) -> Self {
+        self.pictures = pictures;
         self
     }
 
@@ -175,6 +184,17 @@ fn quad(renderer: &mut Renderer, bounds: Rectangle, radius: f32, border: f32, co
         ..Default::default()
     };
     renderer.fill_quad(quad, color);
+}
+
+/// How big a picture is shown above the mouse.
+fn fitting(picture: &Handle) -> Size {
+    const MOST: f32 = 150.0;
+    let Handle::Rgba { width, height, .. } = picture else {
+        return Size::new(MOST, MOST);
+    };
+    let (width, height) = (*width as f32, *height as f32);
+    let part = MOST / width.max(height).max(1.0);
+    Size::new(width * part, height * part)
 }
 
 /// In the middle of `place`.
@@ -546,7 +566,7 @@ impl<Message> Timeline<'_, Message> {
         }
     }
 
-    /// The chapter's name and the time, above the mouse.
+    /// The chapter's picture and name and the time, above the mouse.
     fn draw_label(
         &self,
         renderer: &mut Renderer,
@@ -567,8 +587,12 @@ impl<Message> Timeline<'_, Message> {
             shaping: text::Shaping::Advanced,
             wrapping: text::Wrapping::None,
         };
-        let chapter = self.chapters.iter().rfind(|c| c.0 <= time);
-        let name = chapter.map(|c| c.1).filter(|name| !name.is_empty());
+        let chapter = self.chapters.iter().rposition(|c| c.0 <= time);
+        let picture = chapter.and_then(|i| self.pictures.get(i)?.as_ref());
+        let picture = picture.map(|p| (p, fitting(p)));
+        let name = chapter
+            .map(|i| self.chapters[i].1)
+            .filter(|name| !name.is_empty());
         let clock = plain(format::duration(time), FONT);
         let name = name.map(|name| plain(name.to_owned(), BOLD));
         let measure = |t: &text::Text| {
@@ -579,13 +603,29 @@ impl<Message> Timeline<'_, Message> {
         };
         let clock_width = measure(&clock);
         let name_width = name.as_ref().map_or(0.0, |n| measure(n) + 10.0);
-        let size = Size::new(clock_width + name_width + 22.0, 30.0);
+        let words = clock_width + name_width + 22.0;
+        let size = match &picture {
+            Some((_, p)) => Size::new(words.max(p.width + 16.0), p.height + 38.0),
+            None => Size::new(words, 30.0),
+        };
         let right = viewport.x + viewport.width - size.width - 8.0;
         let left = (x - size.width / 2.0).min(right).max(viewport.x + 8.0);
         let card = Rectangle::new(Point::new(left, bounds.y - size.height - 4.0), size);
         renderer.with_layer(*viewport, |renderer| {
             quad(renderer, card, 6.0, 1.0, look(RAISED));
-            let at = Point::new(left + 11.0, card.center_y());
+            if let Some((handle, size)) = picture {
+                let at = Point::new(card.center_x() - size.width / 2.0, card.y + 8.0);
+                let whole = Rectangle::new(at, size);
+                let image = Image {
+                    border_radius: 5.into(),
+                    ..Image::new(handle.clone())
+                };
+                renderer.draw_image(image, whole, card);
+            }
+            let at = Point::new(
+                card.center_x() - words / 2.0 + 11.0,
+                card.y + card.height - 15.0,
+            );
             if let Some(name) = name {
                 renderer.fill_text(name, at, look(TEXT), card);
             }

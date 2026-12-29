@@ -346,6 +346,13 @@ impl Server {
         Ok(image.await?)
     }
 
+    pub async fn chapter_image(&self, key: EpisodeKey, image: String) -> Result<Option<Vec<u8>>> {
+        let key = key.into();
+        let directory = Some(&self.directory);
+        let found = self.client.chapter_image(directory, &key, &image);
+        Ok(found.await?)
+    }
+
     /// The cover of a show in Discover.
     pub async fn show_artwork(&self, url: String) -> Result<Option<Vec<u8>>> {
         Ok(self.directory.artwork(&url).await?)

@@ -349,7 +349,8 @@ impl App {
         let show = self.load_show(&key.slug);
         let episode = self.load_episode(key);
         self.refresh_now();
-        Task::batch([show, episode, self.fetch_listed_covers()])
+        let pictures = self.fetch_chapter_pictures();
+        Task::batch([show, episode, pictures, self.fetch_listed_covers()])
     }
 
     /// Takes over what became known about the episode that is playing.

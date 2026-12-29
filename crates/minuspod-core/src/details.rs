@@ -78,6 +78,30 @@ pub struct Chapter {
     pub title: String,
     #[serde(deserialize_with = "or_empty")]
     pub url: String,
+    /// Its picture: the name of a file on the server, or an address of the publisher. Empty if it has
+    /// none. Fetch it with `Client::chapter_image`.
+    #[serde(rename = "img", deserialize_with = "or_empty")]
+    pub image: String,
+}
+
+/// The server gives pictures from inside the audio an address that this device may not reach, with
+/// the key of the feed in it. Only the name of the file is kept of that.
+pub(crate) fn chapter_image(address: &str) -> String {
+    if let Some((_, name)) = address.rsplit_once("/chapter-images/") {
+        let name = name.split(['?', '#']).next().unwrap_or_default();
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '.';
+        if !name.is_empty() && name.chars().all(plain) && !name.starts_with('.') {
+            return name.to_owned();
+        }
+    }
+    let known = ["http://", "https://"]
+        .iter()
+        .any(|p| address.starts_with(p));
+    if known {
+        address.to_owned()
+    } else {
+        String::new()
+    }
 }
 
 /// A few words of the transcript and when they are said.

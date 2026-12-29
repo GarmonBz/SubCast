@@ -15,6 +15,8 @@ use tokio::sync::Semaphore;
 /// Twice the size on screen, so covers stay sharp on a scaled display.
 const FEED_SIZE: u32 = 336;
 const EPISODE_SIZE: u32 = 120;
+/// These often have writing on them.
+const CHAPTER_SIZE: u32 = 512;
 /// How many covers are fetched at a time, so that a big library does not swamp the server.
 pub const AT_ONCE: usize = 6;
 
@@ -22,6 +24,8 @@ pub const AT_ONCE: usize = 6;
 pub enum Cover {
     Feed(String),
     Episode(EpisodeKey),
+    /// The picture of a chapter, by the name that the chapter has for it.
+    Chapter(EpisodeKey, String),
     /// The address of a cover in the podcast directory, for a show that may not be on the server.
     Show(String),
     /// The same for a big place.
@@ -127,6 +131,10 @@ async fn fetch(
             client.episode_artwork(&k.slug, &k.episode_id).await?,
             EPISODE_SIZE,
         ),
+        Cover::Chapter(key, name) => {
+            let picture = client.chapter_image(directory.as_ref(), key, name);
+            (picture.await?, CHAPTER_SIZE)
+        }
         // Not through `client`, which would send the server's token along.
         Cover::Show(url) | Cover::Large(url) => match directory {
             Some(d) => {

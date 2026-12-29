@@ -6,11 +6,12 @@ use iced::{
     Length::{Fill, FillPortion},
     Point, Size,
     widget::{
-        button, center, column, container, image, mouse_area, opaque, pin, responsive, rich_text,
-        row, scrollable, slider, space, span, stack, svg, text::Wrapping, toggler,
+        button, center, column, container, image, image::Handle, mouse_area, opaque, pin,
+        responsive, rich_text, row, scrollable, slider, space, span, stack, svg, text::Wrapping,
+        toggler,
     },
 };
-use minuspod_core::{Bookmark, Details, EpisodeKey, ListSort, Mark, Passage, Redo};
+use minuspod_core::{Bookmark, Chapter, Details, EpisodeKey, ListSort, Mark, Passage, Redo};
 
 use crate::{
     actions::From,
@@ -27,7 +28,10 @@ use crate::{
     server::ServerEvent,
     theme::{self, *},
     timeline::{Marks, timeline},
-    view::{El, b, btn, empty, episode_cover, facts_of, icon, icon_btn, line, star_btn, t, title},
+    view::{
+        El, b, btn, cover, empty, episode_cover, facts_of, icon, icon_btn, line, picture, star_btn,
+        t, title,
+    },
 };
 
 /// The player bar's height. Small windows open right above it.
@@ -72,6 +76,13 @@ fn seek<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
     let chapters = now.chapters.iter();
     let chapters = chapters.map(|c| (c.start_time, c.title.as_str())).collect();
     let bookmarks = bookmarks_of(s, &now.key).map(|b| b.position).collect();
+    let pictures = now.chapters.iter();
+    let pictures = pictures.map(|c| {
+        let usual = || s.artwork.get(&Cover::Feed(now.key.slug.clone()));
+        let art = chapter_art(s, now, c).or_else(|| usual().filter(|_| pictured(s, now)));
+        art.cloned()
+    });
+    let pictures = pictures.collect();
     let paint = s.paint(&now.key);
     let bar = timeline(
         (at, now.duration),
@@ -81,7 +92,8 @@ fn seek<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
         (paint, bar_color(&paint)),
         |to| on(Control::Drag(to)),
         on(Control::Drop),
-    );
+    )
+    .pictures(pictures);
     let bar = match &s.marking {
         Some(m) => bar.marks(Marks {
             marks: m.marks.iter().map(|s| (s.start, s.end)).collect(),
@@ -123,7 +135,11 @@ pub fn bookmarks_of<'a>(s: &'a Session, key: &EpisodeKey) -> impl Iterator<Item 
 pub fn bar<'a>(app: &'a App, s: &'a Session, now: &'a Now) -> El<'a> {
     let open = Message::Ui(Event::Open(Page::Playing));
     let paint = s.paint(&now.key);
-    let art = mouse_area(episode_cover(s, &now.key, &now.podcast, 60.0))
+    let art = match picture_now(s, now) {
+        Some(art) => picture(art, 60.0),
+        None => episode_cover(s, &now.key, &now.podcast, 60.0),
+    };
+    let art = mouse_area(art)
         .interaction(iced::mouse::Interaction::Pointer)
         .on_press(open);
     let source = if now.waiting && now.playing {
@@ -438,7 +454,42 @@ pub fn playing<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
     .into()
 }
 
+/// The picture of a chapter, once it is there.
+fn chapter_art<'a>(s: &'a Session, now: &Now, c: &Chapter) -> Option<&'a Handle> {
+    let named = !c.image.is_empty();
+    let cover = named.then(|| Cover::Chapter(now.key.clone(), c.image.clone()))?;
+    s.artwork.get(&cover)
+}
+
+/// If any chapter has a picture.
+fn pictured(s: &Session, now: &Now) -> bool {
+    now.chapters
+        .iter()
+        .any(|c| chapter_art(s, now, c).is_some())
+}
+
+fn picture_now<'a>(s: &'a Session, now: &Now) -> Option<&'a Handle> {
+    chapter_art(s, now, &now.chapters[now.chapter()?])
+}
+
 fn large_cover<'a>(s: &'a Session, now: &'a Now, size: f32) -> El<'a> {
+    if let Some(art) = picture_now(s, now) {
+        // All of it, as it may have writing up to its edges.
+        let whole = image(art.clone())
+            .width(size)
+            .height(size)
+            .content_fit(iced::ContentFit::Contain)
+            .border_radius(12);
+        let own = cover(s, &now.key.slug, &now.podcast, (size * 0.22).round());
+        let own = container(own).padding(3).style(theme::panel(SURFACE, 8.0));
+        let corner = container(own)
+            .width(size)
+            .height(size)
+            .padding(10)
+            .align_x(End)
+            .align_y(End);
+        return stack![container(whole).style(theme::panel(SURFACE, 12.0)), corner].into();
+    }
     let art = s
         .artwork
         .get(&Cover::Feed(now.key.slug.clone()))
@@ -457,9 +508,11 @@ fn large_cover<'a>(s: &'a Session, now: &'a Now, size: f32) -> El<'a> {
     }
 }
 
-fn chapters<'a>(s: &Session, now: &'a Now, in_popup: bool) -> El<'a> {
+fn chapters<'a>(s: &'a Session, now: &'a Now, in_popup: bool) -> El<'a> {
     let current = now.chapter();
     let own = s.paint(&now.key).ink;
+    // Without any, the list needs no room for them.
+    let pictured = pictured(s, now);
     column(now.chapters.iter().enumerate().map(|(i, c)| {
         let here = current == Some(i);
         let end = now
@@ -468,7 +521,12 @@ fn chapters<'a>(s: &Session, now: &'a Now, in_popup: bool) -> El<'a> {
             .map_or(now.duration, |n| n.start_time);
         let ink = if here { own } else { TEXT };
         let name = t(&c.title, 14, ink).width(Fill);
+        let art: Option<El> = pictured.then(|| match chapter_art(s, now, c) {
+            Some(art) => picture(art, 40.0),
+            None => episode_cover(s, &now.key, &now.podcast, 40.0),
+        });
         let cells = row![
+            art,
             t(
                 format::duration(c.start_time),
                 13,
@@ -485,7 +543,7 @@ fn chapters<'a>(s: &Session, now: &'a Now, in_popup: bool) -> El<'a> {
             go
         };
         button(cells.spacing(8).align_y(Center))
-            .padding([8, 10])
+            .padding([if pictured { 5 } else { 8 }, 10])
             .width(Fill)
             .style(theme::btn(Kind::Quiet(here)))
             .on_press(ui(go))

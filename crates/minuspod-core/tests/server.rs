@@ -770,7 +770,9 @@ async fn episode_details_bring_chapters_and_transcript() {
         "GET",
         "/episodes/a/1/chapters.json",
         ResponseTemplate::new(200).set_body_json(json!({ "version": "1.2.0", "chapters": [
-            { "startTime": 0, "title": "Intro" }, { "startTime": 61.5, "title": null, "img": "x" }
+            { "startTime": 0, "title": "Intro" }, { "startTime": 61.5, "title": null, "img": "x" },
+            { "startTime": 90, "title": "Yard", "img": "http://far.test/episodes/a/1/chapter-images/0a.jpg?key=k" },
+            { "startTime": 99, "title": "Hump", "img": "https://pub.test/hump.png" }
         ]})),
     )
     .await;
@@ -780,7 +782,26 @@ async fn episode_details_bring_chapters_and_transcript() {
         (d.season, &*d.transcript, d.file_size),
         (Some(3), "Hello", Some(9))
     );
-    assert_eq!((d.chapters.len(), d.chapters[1].start_time), (2, 61.5));
+    assert_eq!((d.chapters.len(), d.chapters[1].start_time), (4, 61.5));
+    let images: Vec<_> = d.chapters.iter().map(|c| &*c.image).collect();
+    assert_eq!(images, ["", "", "0a.jpg", "https://pub.test/hump.png"]);
+    let path = "/api/v1/feeds/a/episodes/1/chapter-images/0a.jpg";
+    mount(
+        &server,
+        "GET",
+        path,
+        ResponseTemplate::new(200).set_body_bytes([1, 2]),
+    )
+    .await;
+    let picture = client(&server)
+        .chapter_image(None, &key("a", "1"), "0a.jpg")
+        .await;
+    assert_eq!(picture.unwrap(), Some(vec![1, 2]));
+    // A publisher is not asked with the server's token.
+    let other = client(&server)
+        .chapter_image(None, &key("a", "1"), images[3])
+        .await;
+    assert_eq!(other.unwrap(), None);
 }
 
 /// Answers like Flask's `send_file`, which supports partial requests.

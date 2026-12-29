@@ -10,9 +10,9 @@ use tokio::io::AsyncWriteExt;
 use url::Url;
 
 use crate::{
-    Admission, BulkResult, Episode, EpisodeKey, EpisodePage, EpisodeQuery, Error, Feed, FeedType,
-    Found, ProcessingStatus, Redo, Result, Show, Sort, Spoken,
-    details::{Chapter, Details, Segment, ShowDetails, read_feed},
+    Admission, BulkResult, Directory, Episode, EpisodeKey, EpisodePage, EpisodeQuery, Error, Feed,
+    FeedType, Found, ProcessingStatus, Redo, Result, Show, Sort, Spoken,
+    details::{Chapter, Details, Segment, ShowDetails, chapter_image, read_feed},
     minuspod_sync,
     model::{ImportReport, LatestEpisode},
     remote::Piece,
@@ -156,6 +156,31 @@ impl Client {
         image(req.query(&[("size", "thumb")])).await
     }
 
+    /// The picture of a chapter. Those from inside the audio are on the server. Others come from the
+    /// publisher, who must not see the server's token.
+    pub async fn chapter_image(
+        &self,
+        directory: Option<&Directory>,
+        key: &EpisodeKey,
+        name: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        if name.contains("://") {
+            return match directory {
+                Some(d) => d.artwork(name).await,
+                None => Ok(None),
+            };
+        }
+        let path = [
+            "feeds",
+            &key.slug,
+            "episodes",
+            &key.episode_id,
+            "chapter-images",
+            name,
+        ];
+        image(self.get(&path)).await
+    }
+
     pub async fn episodes(
         &self,
         query: &EpisodeQuery,
@@ -210,6 +235,9 @@ impl Client {
             // The rest is still worth having without them.
             if let Ok(body) = json::<Body>(req).await {
                 details.chapters = body.chapters;
+                for c in &mut details.chapters {
+                    c.image = chapter_image(&c.image);
+                }
             }
         }
         if !details.transcript.is_empty() {

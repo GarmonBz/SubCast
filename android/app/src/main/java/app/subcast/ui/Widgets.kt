@@ -61,7 +61,9 @@ import app.subcast.Art
 import app.subcast.Cover
 import app.subcast.Model
 import app.subcast.Screen
+import app.subcast.core.Chapter
 import app.subcast.core.Episode
+import app.subcast.core.EpisodeKey
 import app.subcast.core.EpisodeState
 import app.subcast.core.ListSort
 import app.subcast.core.Listed
@@ -108,6 +110,19 @@ fun Problem(text: String, action: String = "Try again", again: (() -> Unit)? = n
 fun cover(cover: Cover): Art.Picture? {
     val m = model
     return produceState(m.art.ready(cover), cover) { value = m.art.load(cover) }.value
+}
+
+/** The picture of a chapter, or null while there is none. */
+@Composable
+fun chapterPicture(key: EpisodeKey, chapter: Chapter?): Art.Picture? =
+    chapter?.image?.takeIf { it.isNotEmpty() }?.let { cover(Cover.OfChapter(key, it)) }
+
+/** All of a chapter's picture, as it may have writing up to its edges. The usual cover if it has none. */
+@Composable
+fun ChapterPicture(key: EpisodeKey, chapter: Chapter?, podcast: String, modifier: Modifier, corner: Dp) {
+    val own = chapterPicture(key, chapter)
+    if (own == null) Picture(Cover.OfEpisode(key), podcast, modifier, corner)
+    else Box(modifier.clip(RoundedCornerShape(corner)).background(colors.raised)) { Image(own.image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
 }
 
 @Composable

@@ -169,6 +169,8 @@ pub struct Link {
 pub struct Chapter {
     pub start: f64,
     pub title: String,
+    /// Empty if it has no picture.
+    pub image: String,
 }
 
 /// Some words that are said together.
@@ -354,6 +356,7 @@ impl From<core::Details> for Details {
                 .map(|c| Chapter {
                     start: c.start_time,
                     title: c.title,
+                    image: c.image,
                 })
                 .collect(),
             passages: core::passages(&d.segments)

@@ -27,7 +27,7 @@ Missed ads are marked on the waveform. The dashed part is one that the app sugge
   ([description](docs/listening-sync.md)).
 - `install-sync.cmd`: builds and starts that service on Windows with Docker Desktop, then shows its token.
 
-Version 0.1.7 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
+Version 0.1.8 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
 
     cargo run
     cargo test
@@ -150,7 +150,7 @@ if it has the size and SHA-256 that GitHub lists.
 - Android: hands the APK to Android, which asks before it installs. The first time it also wants SubCast to be
   allowed to install apps. The APK must be signed with the same key as the installed one.
 
-A release therefore needs a tag like `v0.1.7` and files named `SubCast-Setup.exe`, `SubCast.exe` and
+A release therefore needs a tag like `v0.1.8` and files named `SubCast-Setup.exe`, `SubCast.exe` and
 `SubCast.apk`. For tests, build with `SUBCAST_TEST_UPDATES=http://127.0.0.1:18097` to ask another address, and
 never publish such a build. Version 0.1.2 and older do not have this button.
 
@@ -160,7 +160,7 @@ never publish such a build. Version 0.1.2 and older do not have this button.
 
 ```
 cargo build --release -p subcast-desktop
-ISCC /DVersion=0.1.7 installer\subcast.iss
+ISCC /DVersion=0.1.8 installer\subcast.iss
 ```
 
 `/DExe=` names the program file if it is not in `target\release`. The result is in `installer\Output`.
@@ -193,6 +193,10 @@ Both apps do this the same way; the code is `crates/minuspod-core/src/library.rs
 - The search shows what the index knows at once. The server's own search, which also looks in the
   transcripts, and its podcast search follow when the typing pauses.
 - Statistics are added up over all devices that sync. Time spent on own files counts only on the device that has them.
+- Chapters can have pictures. The player shows the one of the current chapter with the podcast's cover in the
+  corner, and pointing at the waveform shows the others. They come from the publisher: those inside the audio
+  through the server (MinusPod 2.107.1 or newer), those the publisher links to straight from its site, which
+  then sees the device's address. Chapters that MinusPod writes itself have none.
 - The sleep timer (the moon by the player) stops after some minutes, or at the end of the chapter or of one or
   more episodes. The minutes only count while something plays, and the sound fades over the last ten
   seconds. Android also has a time of day and several chapters.

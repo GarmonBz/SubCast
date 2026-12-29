@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -95,6 +96,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -104,6 +106,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -115,6 +118,7 @@ import app.subcast.Screen
 import app.subcast.chapterAfter
 import app.subcast.chapterBefore
 import app.subcast.clock
+import app.subcast.core.Chapter
 import app.subcast.core.EpisodeKey
 import app.subcast.core.Listed
 import app.subcast.core.Passage
@@ -243,6 +247,11 @@ fun PlayerScreen() {
         }
     }
     val art = Cover.OfEpisode(now.key)
+    val pictured = chapters.any { it.image.isNotEmpty() }
+    // On the phone before a finger gets to them.
+    LaunchedEffect(now.key, chapters) {
+        for (c in chapters) if (c.image.isNotEmpty()) m.art.file(Cover.OfChapter(now.key, c.image))
+    }
     // The panel begins above the system's own bar.
     val below = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
     BottomSheetScaffold(
@@ -253,7 +262,7 @@ fun PlayerScreen() {
             }) {
                 HorizontalPager(pager, Modifier.fillMaxSize(), key = { tabs[it] }, verticalAlignment = Alignment.Top) { at -> Box(Modifier.fillMaxSize().padding(horizontal = 16.dp)) { when (tabs[at]) {
                     Tab.Notes -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { if (details == null) Waiting() else { Notes(details.description); Facts(details) } }
-                    Tab.Chapters -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { Chapters(chapters, p.position) { p.seekTo(it) } }
+                    Tab.Chapters -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { Chapters(now.key, now.podcast, chapters, p.position) { p.seekTo(it) } }
                     Tab.Transcript -> if (details != null) {
                         if (details.passages.isNotEmpty()) ReadAlong(details.passages, p.position) { p.seekTo(it) }
                         else SelectionContainer(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { Text(details.transcript, color = colors.text2, lineHeight = 24.sp) }
@@ -280,7 +289,11 @@ fun PlayerScreen() {
         }
         // With the keyboard open there is no room left for it.
         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().padding(horizontal = 24.dp), Alignment.Center) {
-            Picture(art, now.podcast, Modifier.padding(vertical = 8.dp).fillMaxHeight().aspectRatio(1f, matchHeightConstraintsFirst = false), 16.dp)
+            Box(Modifier.padding(vertical = 8.dp).fillMaxHeight().aspectRatio(1f, matchHeightConstraintsFirst = false)) {
+                ChapterPicture(now.key, current, now.podcast, Modifier.fillMaxSize(), 16.dp)
+                if (chapterPicture(now.key, current) != null)
+                    Picture(Cover.OfFeed(now.key.slug), now.podcast, Modifier.align(Alignment.BottomEnd).padding(10.dp).fillMaxSize(.22f).border(3.dp, colors.surface, RoundedCornerShape(10.dp)), 10.dp)
+            }
         }
         Column(Modifier.padding(horizontal = 24.dp).padding(top = 4.dp, bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             p.away?.let { Text("Playing on $it", color = colors.ok, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -291,10 +304,14 @@ fun PlayerScreen() {
             // Only moves the audio when the finger lets go.
             var drag by remember(now.key) { mutableStateOf<Double?>(null) }
             val at = drag ?: p.position
-            SeekBar(now.key, art, at, p.duration, early?.state?.takeIf { !it.complete }?.ready, starts, { drag = it }, marking) { marking?.stop(); p.seekTo(it) }
+            val pointed = drag?.let { d -> chapters.lastOrNull { it.start <= d } }
+            Box {
+                SeekBar(now.key, art, at, p.duration, early?.state?.takeIf { !it.complete }?.ready, starts, { drag = it }, marking) { marking?.stop(); p.seekTo(it) }
+                if (pictured && pointed != null) Bubble(now, pointed, at, (at / p.duration).toFloat(), Modifier.matchParentSize())
+            }
             Row(Modifier.fillMaxWidth()) {
                 Text(clock(at), color = colors.text2, fontSize = 13.sp)
-                val under = drag?.let { d -> chapters.lastOrNull { it.start <= d }?.title }.orEmpty()
+                val under = pointed?.title?.takeIf { !pictured }.orEmpty()
                 Text(under, Modifier.weight(1f).padding(horizontal = 8.dp), color = colors.accentText, fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(left(at), color = colors.text2, fontSize = 13.sp)
             }
@@ -325,6 +342,22 @@ fun PlayerScreen() {
     if (menu) MoreSheet(now, { menu = false; act(it) }, { menu = false; order = true }, { menu = false; all = true }) { menu = false }
     if (order) ActionsSheet { order = false }
     if (all) EpisodeMenu(now, found?.episode) { all = false }
+}
+
+/** The chapter under the finger, above the sound so that the finger does not cover it. */
+@Composable
+private fun Bubble(now: Listed, chapter: Chapter, at: Double, part: Float, modifier: Modifier) = Layout({
+    Column(Modifier.width(168.dp).clip(RoundedCornerShape(12.dp)).background(colors.raised).border(1.dp, colors.line, RoundedCornerShape(12.dp)).padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        ChapterPicture(now.key, chapter, now.podcast, Modifier.size(152.dp), 8.dp)
+        Text(chapter.title, Modifier.padding(top = 6.dp), color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(clock(at), color = colors.text2, fontSize = 13.sp)
+    }
+}, modifier) { inside, room ->
+    val card = inside.first().measure(Constraints())
+    layout(room.maxWidth, room.maxHeight) {
+        val left = (part * room.maxWidth - card.width / 2).roundToInt()
+        card.place(left.coerceIn(0, (room.maxWidth - card.width).coerceAtLeast(0)), -card.height - 6.dp.roundToPx())
+    }
 }
 
 /** How much is left. Nobody knows that yet of a preview, only about how long it will be. */

@@ -2762,6 +2762,9 @@ fn covers_and_sound_shape_the_light_pages() {
     covers_and_sound(true);
 }
 
+/// On the waveform of the player bar.
+const HOVER: [f32; 2] = [560.0, 718.0];
+
 fn covers_and_sound(light: bool) {
     let (mut app, _dir) = playing_app();
     let wave = match std::env::var_os("SUBCAST_SOUND") {
@@ -2843,6 +2846,43 @@ fn covers_and_sound(light: bool) {
         app.session.as_mut().unwrap().page = Page::Playing;
         shot(&app, &format!("cover-{name}-player{end}"));
     }
+    // Chapters with pictures. The third has none.
+    for (i, color) in [
+        [30, 90, 200],
+        [200, 40, 60],
+        [0, 0, 0],
+        [240, 190, 40],
+        [90, 40, 160],
+    ]
+    .into_iter()
+    .enumerate()
+    .filter(|(i, _)| *i != 2)
+    {
+        let name = format!("{i}.png");
+        let picture = painted(color, [235, 235, 235]);
+        let s = app.session.as_mut().unwrap();
+        s.now.as_mut().unwrap().chapters[i].image = name.clone();
+        let _ = app.event(Event::Artwork(
+            Cover::Chapter(key("1"), name),
+            Ok(Some(picture)),
+        ));
+    }
+    shot(&app, &format!("chapter-pictures{end}"));
+    let hover = |app: &App, name: &str, at: [f32; 2]| {
+        let mut ui = ui(app);
+        ui.point_at(iced::Point::from(at));
+        let picture = ui.snapshot(&theme::theme(app)).unwrap();
+        if let Some(dir) = std::env::var_os("SUBCAST_SHOTS") {
+            let same = picture.matches_image(PathBuf::from(dir).join(name));
+            assert!(same.unwrap(), "{name} changed");
+        }
+    };
+    hover(&app, &format!("chapter-hover{end}"), HOVER);
+    app.session.as_mut().unwrap().now.as_mut().unwrap().position = 400.0;
+    shot(&app, &format!("chapter-without-picture{end}"));
+    let now = app.session.as_mut().unwrap().now.as_mut().unwrap();
+    now.position = 984.0;
+    now.chapters.iter_mut().for_each(|c| c.image.clear());
     app.session.as_mut().unwrap().page = Page::InProgress;
     shot(&app, &format!("cover-in-progress{end}"));
     // With missed ads being marked.
@@ -2894,6 +2934,25 @@ fn covers_and_sound(light: bool) {
         shot(&app, "early-start");
     }
     theme::set_light(false);
+}
+
+#[test]
+fn only_the_playing_episode_keeps_pictures_of_chapters() {
+    let (mut app, _dir) = playing_app();
+    let chapters = |k: &str| Cover::Chapter(key(k), "a.jpg".into());
+    let picture = || painted([200, 40, 60], [0, 0, 0]);
+    for k in ["1", "2"] {
+        let _ = app.event(Event::Artwork(chapters(k), Ok(Some(picture()))));
+    }
+    let now = app.session.as_mut().unwrap().now.as_mut().unwrap();
+    now.chapters = vec![minuspod_core::Chapter {
+        image: "a.jpg".into(),
+        ..Default::default()
+    }];
+    let _ = app.fetch_chapter_pictures();
+    let s = app.session.as_ref().unwrap();
+    assert!(s.artwork.contains_key(&chapters("1")) && !s.artwork.contains_key(&chapters("2")));
+    assert!(s.covers_asked.contains(&chapters("1")));
 }
 
 /// A server on which episodes can be heard early, and one that is not processed.

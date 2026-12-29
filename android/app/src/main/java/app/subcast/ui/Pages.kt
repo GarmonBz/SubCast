@@ -295,7 +295,7 @@ fun EpisodeScreen(e: Listed) {
         else {
             if (details.description.isNotBlank()) item { Section("Show notes") { Notes(details.description) } }
             if (details.chapters.isNotEmpty()) item {
-                Section("Chapters") { Chapters(details.chapters, null) { m.player.play(now, it) } }
+                Section("Chapters") { Chapters(now.key, now.podcast, details.chapters, null) { m.player.play(now, it) } }
             }
             item { Facts(details, listOf("Size" to (details.fileSize?.let { megabytes(it.toLong()) }.orEmpty()), "Ads removed" to day(details.processedAt)), "Details") }
             work(work, details, log)
@@ -347,12 +347,15 @@ fun Section(title: String, content: @Composable () -> Unit) = Column(Modifier.pa
 }
 
 @Composable
-fun Chapters(all: List<app.subcast.core.Chapter>, at: Double?, open: (Double) -> Unit) = Column {
+fun Chapters(key: app.subcast.core.EpisodeKey, podcast: String, all: List<app.subcast.core.Chapter>, at: Double?, open: (Double) -> Unit) = Column {
     val current = at?.let { now -> all.indexOfLast { it.start <= now } }
+    // Without any, the list needs no room for them.
+    val pictured = all.any { it.image.isNotEmpty() }
     all.forEachIndexed { i, c ->
         val on = i == current
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (on) colors.accent.copy(alpha = .16f) else androidx.compose.ui.graphics.Color.Transparent)
             .clickable { open(c.start) }.heightIn(48.dp).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+            if (pictured) ChapterPicture(key, c, podcast, Modifier.size(44.dp), 6.dp)
             Text(clock(c.start), color = colors.accentText, fontSize = 14.sp)
             Text(c.title.ifEmpty { "Chapter ${i + 1}" }, color = if (on) colors.text else colors.text2, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
         }

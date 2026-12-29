@@ -23,6 +23,8 @@ sealed interface Cover {
     /** The server answers with the podcast's cover when the episode has none. */
     data class OfEpisode(val key: EpisodeKey) : Cover
     data class OfShow(val url: String) : Cover
+    /** By the name that the chapter has for its picture. */
+    data class OfChapter(val key: EpisodeKey, val image: String) : Cover
 }
 
 /** Covers, kept in memory and in the cache folder. */
@@ -42,10 +44,10 @@ class Art(private val model: Model) {
         ready(cover)?.let { return it }
         if (cover in missing) return null
         // What is on the phone does not wait for what has to be downloaded.
-        val kept = quick.withPermit { ready(cover) ?: withContext(Dispatchers.IO) { fresh(cover)?.let(::picture) } }
+        val kept = quick.withPermit { ready(cover) ?: withContext(Dispatchers.IO) { fresh(cover)?.let { picture(it, cover) } } }
         if (kept != null) return kept.also { memory.put(cover, it) }
         return few.withPermit {
-            ready(cover) ?: withContext(Dispatchers.IO) { bytes(cover)?.let(::picture) }
+            ready(cover) ?: withContext(Dispatchers.IO) { bytes(cover)?.let { picture(it, cover) } }
                 ?.also { memory.put(cover, it) }
         }
     }
@@ -76,6 +78,7 @@ class Art(private val model: Model) {
                 is Cover.OfFeed -> server.feedArtwork(cover.slug)
                 is Cover.OfEpisode -> server.episodeArtwork(cover.key)
                 is Cover.OfShow -> server.showArtwork(cover.url)
+                is Cover.OfChapter -> server.chapterImage(cover.key, cover.image)
             }
             if (new == null) withContext(Dispatchers.Main) { missing.add(cover) } else {
                 folder.mkdirs()
@@ -93,16 +96,21 @@ class Art(private val model: Model) {
 
     private companion object {
         const val SMALL = 64
+        const val CHAPTER = 720
     }
 
-    private fun picture(bytes: ByteArray): Picture? {
+    private fun picture(bytes: ByteArray, cover: Cover): Picture? {
         val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)
         val smaller = BitmapFactory.Options().apply {
             inSampleSize = 1
             while (minOf(size.outWidth, size.outHeight) / (inSampleSize * 2) >= 600) inSampleSize *= 2
         }
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, smaller) ?: return null
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, smaller)?.let {
+            // There can be dozens of these at once.
+            val part = CHAPTER.toFloat() / maxOf(it.width, it.height)
+            if (cover is Cover.OfChapter && part < 1) it.scale((it.width * part).toInt().coerceAtLeast(1), (it.height * part).toInt().coerceAtLeast(1)) else it
+        } ?: return null
         val small = IntArray(SMALL * SMALL)
         bitmap.copy(Bitmap.Config.ARGB_8888, false).scale(SMALL, SMALL).getPixels(small, 0, SMALL, 0, 0, SMALL, SMALL)
         return Picture(bitmap.asImageBitmap(), coverColor(small.toList()))
