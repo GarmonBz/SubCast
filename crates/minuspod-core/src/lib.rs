@@ -4,6 +4,7 @@ pub mod admin;
 #[cfg(target_os = "android")]
 pub mod android;
 mod chapter_marks;
+mod chores;
 mod client;
 mod delete;
 mod details;
@@ -25,6 +26,7 @@ mod suggest;
 mod sync;
 mod things;
 mod tint;
+mod trouble;
 mod update;
 mod wave;
 mod when;
@@ -32,6 +34,7 @@ mod work;
 mod work_done;
 
 pub use chapter_marks::{Marks, Tab, TabStyle, Time, chapter_marks};
+pub use chores::Chore;
 pub use client::{Client, Token};
 pub use delete::{DeleteReport, DeleteTarget, delete};
 pub use details::{Chapter, Details, Link, Person, Segment, ShowDetails};
@@ -55,6 +58,7 @@ pub use store::{
 pub use suggest::{Suggestion, feed_id, genre_of, suggest, today};
 pub use sync::sync;
 pub use tint::{CoverColor, CoverPaint, Rgb, cover_color, cover_paint};
+pub use trouble::{FailedEpisode, StuckFeed, Trouble};
 pub use update::{Kind as UpdateKind, Release, Updates};
 pub use wave::{Wave, wave};
 pub use when::{local_time, local_zone};

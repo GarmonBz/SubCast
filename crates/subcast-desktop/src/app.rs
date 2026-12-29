@@ -8,10 +8,10 @@ use std::{
 use iced::{Point, Size, Subscription, Task, futures::SinkExt, mouse, task, widget::image};
 pub use minuspod_core::feed_id;
 use minuspod_core::{
-    Admission, Bookmark, Checked, Client, CoverColor, DeleteReport, Details, Directory, Download,
-    Early, EarlyRules, Episode, EpisodeInfo, EpisodeKey, EpisodePage, EpisodeQuery, Error, FILES,
-    Feed, Heard, ImportReport, JobState, Listened, Mark, Playlist, ProcessingStatus, Redo, Settled,
-    Show, ShowDetails, Sort, Stats, Store, Token, Wave, download_path,
+    Admission, Bookmark, Checked, Chore, Client, CoverColor, DeleteReport, Details, Directory,
+    Download, Early, EarlyRules, Episode, EpisodeInfo, EpisodeKey, EpisodePage, EpisodeQuery,
+    Error, FILES, Feed, Heard, ImportReport, JobState, Listened, Mark, Playlist, ProcessingStatus,
+    Redo, Settled, Show, ShowDetails, Sort, Stats, Store, Token, Trouble, Wave, download_path,
 };
 use tokio::sync::Semaphore;
 
@@ -229,6 +229,14 @@ pub struct Session {
     pub loading: bool,
     pub status: ProcessingStatus,
     pub paused: bool,
+    /// What went wrong on the server. Only kept fresh while the page that lists it is open.
+    pub trouble: Trouble,
+    pub all_trouble: bool,
+    /// What the server does by itself. Empty if it does not tell.
+    pub chores: Vec<Chore>,
+    pub all_chores: bool,
+    /// Those started here, with the time of the run before.
+    pub started: HashMap<String, Option<String>>,
     pub downloads: Vec<Download>,
     pub active: HashMap<EpisodeKey, Active>,
     pub listened: HashMap<EpisodeKey, Listened>,
@@ -325,6 +333,11 @@ impl Session {
             loading: false,
             status: ProcessingStatus::default(),
             paused: false,
+            trouble: Trouble::default(),
+            all_trouble: false,
+            chores: Vec::new(),
+            all_chores: false,
+            started: HashMap::new(),
             downloads: Vec::new(),
             active: HashMap::new(),
             listened: HashMap::new(),
@@ -395,10 +408,17 @@ impl Session {
         busy.then_some(key)
     }
 
+    /// Something started by hand has not run yet, and the page that shows it is open.
+    fn awaits_chores(&self) -> bool {
+        let waits = !self.started.is_empty() || self.chores.iter().any(|c| c.waits);
+        waits && self.page == Page::Processing
+    }
+
     /// The server allows 1000 status requests an hour from one address, which other PCs at
     /// home may share.
     fn poll_every(&self) -> Duration {
         let busy = !self.status.jobs.is_empty() || self.status.queue_length > 0;
+        let busy = busy || self.awaits_chores();
         let watching = busy && self.page == Page::Processing || self.followed_work().is_some();
         Duration::from_secs(match (watching, busy) {
             (true, _) => 5,
@@ -587,6 +607,16 @@ pub enum Event {
     Paused(Loaded<Admission>),
     SetPaused(bool),
     Process(EpisodeKey),
+    Trouble(Loaded<Trouble>),
+    /// Lists all failed episodes, not only the latest.
+    AllTrouble(bool),
+    Chores(Loaded<Vec<Chore>>),
+    /// Unfolds the list of what the server does by itself.
+    AllChores(bool),
+    StartChore(String),
+    ChoreStarted(String, Loaded<()>),
+    /// Has the server try all of these again.
+    TryAgain(Vec<EpisodeKey>),
     Cancel(EpisodeKey),
     Done(Loaded<String>),
     Download(EpisodeKey),
@@ -1064,7 +1094,11 @@ impl App {
                     }
                     Page::Connection => self.form.error = None,
                     Page::Review => return self.review(ReviewEvent::Reload),
-                    Page::Processing => return self.event(Event::Poll),
+                    Page::Processing => {
+                        s.all_trouble = false;
+                        s.started.clear();
+                        return Task::batch([self.event(Event::Poll), self.refresh_episodes()]);
+                    }
                     Page::Podcasts => {
                         return self.call(|c| async move { Event::Feeds(c.feeds().await) });
                     }
@@ -1264,7 +1298,12 @@ impl App {
                         self.refresh_index(),
                     ]);
                 }
-                return self.refresh_index();
+                let chores = if s.awaits_chores() {
+                    self.load_chores()
+                } else {
+                    Task::none()
+                };
+                return Task::batch([chores, self.refresh_index()]);
             }
             Event::Status(Err(Error::RateLimited { retry_after_secs })) => {
                 // It does answer, so it is not offline.
@@ -1285,6 +1324,7 @@ impl App {
                     return Task::none();
                 };
                 // Show it at once. The answer brings the real state.
+                s.trouble.episodes.retain(|e| e.key() != key);
                 if let Some(e) = s.episode_mut(&key) {
                     e.job_state = JobState::Queued;
                 }
@@ -1293,6 +1333,57 @@ impl App {
                     Event::Done(
                         done.map(|()| "The server is fetching it and removing the ads.".into()),
                     )
+                });
+            }
+            Event::Trouble(Ok(trouble)) => {
+                let covers = trouble.episodes.iter().map(|e| Cover::Episode(e.key()));
+                let covers = covers.collect();
+                s.trouble = trouble;
+                return self.fetch_covers(covers);
+            }
+            Event::Trouble(Err(e)) => self.problem(e),
+            Event::AllTrouble(all) => s.all_trouble = all,
+            Event::Chores(Ok(chores)) => {
+                let ran = |id: &String, before: &Option<String>| {
+                    chores.iter().any(|c| c.id == *id && c.utc != *before)
+                };
+                s.started.retain(|id, before| !ran(id, before));
+                s.chores = chores;
+            }
+            // Older servers do not have the list, and the page is as useful without it.
+            Event::Chores(Err(_)) => {}
+            Event::AllChores(all) => s.all_chores = all,
+            Event::StartChore(id) => {
+                let before = s.chores.iter().find(|c| c.id == id);
+                let before = before.and_then(|c| c.utc.clone());
+                s.started.insert(id.clone(), before);
+                return self.call(|c| async move {
+                    let done = c.start_chore(&id).await;
+                    Event::ChoreStarted(id, done)
+                });
+            }
+            Event::ChoreStarted(id, Err(e)) => {
+                s.started.remove(&id);
+                self.problem(e);
+            }
+            Event::ChoreStarted(_, Ok(())) => return self.load_chores(),
+            Event::TryAgain(keys) => {
+                for key in &keys {
+                    self.set_mark(key, Mark::Archived, false);
+                }
+                let Some(s) = &mut self.session else {
+                    return Task::none();
+                };
+                s.trouble.episodes.retain(|e| !keys.contains(&e.key()));
+                return self.call(|c| async move {
+                    // Each goes to the front, so the newest is asked for last.
+                    for key in keys.iter().rev() {
+                        if let Err(e) = c.process(&key.slug, &key.episode_id).await {
+                            return Event::Done(Err(e));
+                        }
+                    }
+                    let n = keys.len();
+                    Event::Done(Ok(format!("The server is trying {n} episodes again.")))
                 });
             }
             Event::Redo(key, how) => {
@@ -1341,7 +1432,7 @@ impl App {
                     Ok(found) => found,
                     Err(e) => {
                         self.problem(e);
-                        return Task::none();
+                        return self.refresh_episodes();
                     }
                 };
                 self.notice = Some(checked_notice(found));
@@ -1898,6 +1989,10 @@ impl App {
         self.fetch_episodes(offset, PAGE_SIZE)
     }
 
+    fn load_chores(&mut self) -> Task<Message> {
+        self.call(|c| async move { Event::Chores(c.chores().await) })
+    }
+
     /// Reloads the rows already on screen, so their state is current.
     pub(crate) fn refresh_episodes(&mut self) -> Task<Message> {
         if let Some(s) = &mut self.session
@@ -1932,6 +2027,12 @@ impl App {
         }
         if let Some(Page::Playlist(_)) = self.session.as_ref().map(|s| s.page.clone()) {
             return self.show_playlist();
+        }
+        if self.session.as_ref().map(|s| &s.page) == Some(&Page::Processing) {
+            return Task::batch([
+                self.call(|c| async move { Event::Trouble(c.trouble().await) }),
+                self.load_chores(),
+            ]);
         }
         let shown = self.episode_count().clamp(PAGE_SIZE.into(), 500) as u32;
         self.fetch_episodes(0, shown)

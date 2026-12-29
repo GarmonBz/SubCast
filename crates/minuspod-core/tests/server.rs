@@ -1419,3 +1419,88 @@ async fn the_shape_of_an_episode_leaves_out_its_ads_and_is_asked_for_once() {
     let gone = wave(&client, &store, &key("a", "2"), None, None, true).await;
     assert!(!matches!(gone, Ok(Some(_))));
 }
+
+#[tokio::test]
+async fn trouble_names_failed_episodes_and_stuck_podcasts() {
+    let server = MockServer::start().await;
+    let ok = |body| ResponseTemplate::new(200).set_body_json(body);
+    let feeds = json!({ "feeds": [
+        { "slug": "a", "title": "Night Freight", "statusCounts": { "failed": 1, "permanently_failed": 2 },
+          "consecutiveRefreshFailures": 1, "lastRefreshError": null },
+        { "slug": "b", "title": "Small Claims", "statusCounts": { "failed": 0 },
+          "consecutiveRefreshFailures": 12, "lastRefreshError": "404 Not Found",
+          "lastRefreshOkAt": "2026-12-19T03:00:00Z", "nextRefreshAt": null },
+        { "slug": "r", "title": "Recent", "feedType": "recents", "statusCounts": { "failed": 3 } },
+    ]});
+    mount(&server, "GET", "/api/v1/feeds", ok(feeds)).await;
+    for (status, list) in [
+        (
+            "failed",
+            json!([{ "episodeId": "1", "title": "One", "status": "failed", "error": "Rate limited" }]),
+        ),
+        (
+            "permanently_failed",
+            json!([
+                { "episodeId": "2", "title": "Two", "status": "permanently_failed", "error": null },
+                { "episodeId": "3", "title": "Three", "status": "permanently_failed", "jobState": "queued" },
+            ]),
+        ),
+    ] {
+        Mock::given(path("/api/v1/feeds/a/episodes"))
+            .and(query_param("status", status))
+            .respond_with(ok(json!({ "episodes": list, "total": 9 })))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let queue = json!({ "items": [
+        { "podcastSlug": "a", "episodeId": "1", "status": "failed", "updatedAt": "2026-12-28T05:00:00Z" } ]});
+    mount(&server, "GET", "/api/v1/system/queue", ok(queue)).await;
+    let history = json!({ "history": [
+        { "podcastSlug": "a", "episodeId": "2", "processedAt": "2026-12-28T06:00:00Z" },
+        { "podcastSlug": "a", "episodeId": "2", "processedAt": "2026-12-20T06:00:00Z" } ]});
+    mount(&server, "GET", "/api/v1/history", ok(history)).await;
+
+    let t = client(&server).trouble().await.unwrap();
+    let ids: Vec<_> = t.episodes.iter().map(FailedEpisode::key).collect();
+    assert_eq!(ids, [key("a", "2"), key("a", "1")]);
+    assert_eq!(t.episodes[0].outlook(), Some("The server has given up"));
+    assert_eq!(t.episodes[0].reason(), "The server gives no reason");
+    assert_eq!(t.episodes[0].when, local_time("2026-12-28T06:00:00Z"));
+    assert!(t.episodes[1].again);
+    assert_eq!(t.episodes[1].reason(), "Rate limited");
+    assert_eq!((t.feeds.len(), t.feeds[0].times), (1, 12));
+    assert_eq!(t.feeds[0].why, "404 Not Found");
+    assert!(t.feeds[0].worked.is_some() && t.feeds[0].next.is_none());
+}
+
+#[tokio::test]
+async fn chores_are_listed_and_started() {
+    let server = MockServer::start().await;
+    let jobs = json!({ "jobs": [
+        { "name": "geo_lookup", "description": "x", "triggerable": false, "lastRunAt": null, "lastOk": null,
+          "lastDetail": null, "requestedAt": null },
+        { "name": "community_outbox_drain", "description": "x", "triggerable": true,
+          "lastRunAt": "2026-12-28T05:00:00Z", "lastOk": false, "lastDetail": "Timed out",
+          "requestedAt": "2026-12-28T06:00:00Z" },
+        { "name": "polish_brass", "description": "Polishes the brass.", "triggerable": false,
+          "lastRunAt": "2026-12-28T05:00:00Z", "lastOk": true },
+    ]});
+    let ok = ResponseTemplate::new(200).set_body_json(jobs);
+    mount(&server, "GET", "/api/v1/system/jobs", ok).await;
+    let started = json!({ "name": "community_outbox_drain", "requested": true });
+    let started = ResponseTemplate::new(202).set_body_json(started);
+    let at = "/api/v1/system/jobs/community_outbox_drain/run";
+    mount(&server, "POST", at, started).await;
+    let client = client(&server);
+    let all = client.chores().await.unwrap();
+    let names: Vec<_> = all.iter().map(|c| &*c.name).collect();
+    let expected = ["Send shared ad patterns", "Look up places", "Polish brass"];
+    assert_eq!(names, expected);
+    assert!(all[0].failed && all[0].waits && all[0].can_start);
+    assert_eq!(all[0].detail.as_deref(), Some("Timed out"));
+    assert!(!all[1].failed && all[1].when.is_none());
+    assert_eq!(all[2].about, "Polishes the brass.");
+    assert_eq!(all[2].when, local_time("2026-12-28T05:00:00Z"));
+    client.start_chore(&all[0].id).await.unwrap();
+}

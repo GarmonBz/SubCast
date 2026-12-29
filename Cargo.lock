@@ -2793,7 +2793,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "listening-protocol"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "serde",
  "serde_json",
@@ -2945,7 +2945,7 @@ dependencies = [
 
 [[package]]
 name = "minuspod-core"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "axum",
  "listening-protocol",
@@ -5016,7 +5016,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "subcast-desktop"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "dirs",
  "html-escape",
@@ -5039,7 +5039,7 @@ dependencies = [
 
 [[package]]
 name = "subcast-mobile"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "minuspod-core",
  "serde_json",
@@ -5052,7 +5052,7 @@ dependencies = [
 
 [[package]]
 name = "subcast-sync"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "axum",
  "getrandom 0.3.4",

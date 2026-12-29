@@ -522,6 +522,183 @@ fn the_page_of_an_episode_shows_what_the_server_does_to_it() {
     assert!(ui(&app).find("Removing ads").is_err());
 }
 
+#[test]
+fn the_processing_page_starts_with_what_went_wrong() {
+    let (mut app, _dir) = app();
+    let shot = |app: &App, name: &str| {
+        for light in [false, true] {
+            theme::set_light(light);
+            let end = if light { "-light" } else { "" };
+            let picture = ui(app).snapshot(&theme::theme(app)).unwrap();
+            if let Some(dir) = std::env::var_os("SUBCAST_SHOTS") {
+                let same = picture.matches_image(PathBuf::from(dir).join(format!("{name}{end}")));
+                assert!(same.unwrap(), "{name}{end} changed");
+            }
+        }
+        theme::set_light(false);
+    };
+    let known = app.session.as_ref().unwrap().episodes[2].clone();
+    let _ = app.event(Event::Open(Page::Processing));
+    for text in ["failed episode", "Try again", "update"] {
+        assert!(ui(&app).find(text).is_err());
+    }
+    let mut failed = Vec::new();
+    for (i, (name, why)) in [
+        ("Yard dogs", "Transcriber ran out of memory"),
+        ("Clay after rain", "Rate limited"),
+        ("Harbour lights", ""),
+        ("Switch list", "Audio not found (404)"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut episode = known.clone();
+        episode.feed_slug = Some("night-freight".into());
+        episode.episode_id = format!("f{i}");
+        episode.title = name.into();
+        episode.error = Some(why.into());
+        episode.job_state = Default::default();
+        episode.status = if i == 1 {
+            EpisodeStatus::Failed
+        } else {
+            EpisodeStatus::PermanentlyFailed
+        };
+        failed.push(minuspod_core::FailedEpisode {
+            episode,
+            podcast: "Night Freight".into(),
+            when: Some("2026-12-28 06:12".into()),
+            again: i == 1,
+            utc: None,
+        });
+    }
+    let trouble = minuspod_core::Trouble {
+        episodes: failed,
+        feeds: vec![minuspod_core::StuckFeed {
+            slug: "small-claims".into(),
+            name: "Small Claims".into(),
+            times: 12,
+            why: "404 Not Found".into(),
+            worked: Some("2026-12-19 03:00".into()),
+            next: Some("2026-12-28 14:30".into()),
+        }],
+    };
+    let _ = app.event(Event::Trouble(Ok(trouble)));
+    for text in [
+        "4 failed episodes",
+        "Try all again",
+        "The server has given up",
+        "The server tries again by itself",
+        "The server gives no reason",
+        "Show 1 more",
+        "1 podcast doesn't update",
+        "Failed 12\u{d7} in a row: 404 Not Found",
+        "Check now",
+        "The server is idle",
+    ] {
+        assert!(ui(&app).find(text).is_ok(), "{text}");
+    }
+    assert!(ui(&app).find("Switch list").is_err());
+    shot(&app, "trouble-idle");
+    let _ = app.event(Event::AllTrouble(true));
+    assert!(ui(&app).find("Switch list").is_ok() && ui(&app).find("Show fewer").is_ok());
+
+    // One runs again, and another is asked for.
+    app.session.as_mut().unwrap().status.jobs = vec![Job {
+        slug: "night-freight".into(),
+        episode_id: "f0".into(),
+        title: "Yard dogs".into(),
+        podcast_name: "Night Freight".into(),
+        stage: "pass1:detecting:6/17".into(),
+        progress: 58.0,
+        ..Default::default()
+    }];
+    let _ = app.event(Event::Process(EpisodeKey {
+        slug: "night-freight".into(),
+        episode_id: "f1".into(),
+    }));
+    assert!(ui(&app).find("2 failed episodes").is_ok());
+    assert!(ui(&app).find("Running").is_ok());
+    shot(&app, "trouble-running");
+
+    let rest = ["f2", "f3"].map(|id| EpisodeKey {
+        slug: "night-freight".into(),
+        episode_id: id.into(),
+    });
+    let _ = app.event(Event::TryAgain(rest.into()));
+    app.session.as_mut().unwrap().trouble.feeds.clear();
+    for text in ["failed episode", "Running", "Check now"] {
+        assert!(ui(&app).find(text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn background_jobs_are_folded_and_failed_ones_stand_on_top() {
+    let (mut app, _dir) = app();
+    let shot = |app: &App, name: &str| {
+        for light in [false, true] {
+            theme::set_light(light);
+            let end = if light { "-light" } else { "" };
+            let picture = ui(app).snapshot(&theme::theme(app)).unwrap();
+            if let Some(dir) = std::env::var_os("SUBCAST_SHOTS") {
+                let same = picture.matches_image(PathBuf::from(dir).join(format!("{name}{end}")));
+                assert!(same.unwrap(), "{name}{end} changed");
+            }
+        }
+        theme::set_light(false);
+    };
+    let _ = app.event(Event::Open(Page::Processing));
+    // An older server does not tell.
+    let _ = app.event(Event::Chores(Err(Error::Network("404".into()))));
+    assert!(ui(&app).find("Background jobs").is_err());
+
+    let chore = |id: &str, name: &str, can_start, day: Option<u8>, failed| minuspod_core::Chore {
+        id: id.into(),
+        name: name.into(),
+        about: "What it is for".into(),
+        can_start,
+        when: day.map(|d| format!("2026-12-{d} 14:20")),
+        utc: day.map(|d| format!("2026-12-{d}T14:20:00Z")),
+        failed,
+        detail: failed.then(|| "Timed out while connecting".into()),
+        ..Default::default()
+    };
+    let mut all = vec![
+        chore("send", "Send shared ad patterns", true, Some(27), true),
+        chore("free", "Free stuck episodes", true, Some(28), false),
+        chore("tidy", "Tidy the queue", false, Some(28), false),
+        chore("watch", "Watch SponsorBlock", false, None, false),
+    ];
+    let _ = app.event(Event::Chores(Ok(all.clone())));
+    for text in [
+        "1 background job failed",
+        "Timed out while connecting",
+        "Run now",
+        "Background jobs",
+        "1 of 4 failed  \u{b7}  last one 2026-12-28 14:20",
+    ] {
+        assert!(ui(&app).find(text).is_ok(), "{text}");
+    }
+    assert!(ui(&app).find("Tidy the queue").is_err());
+    let _ = app.event(Event::AllChores(true));
+    assert!(ui(&app).find("Tidy the queue").is_ok());
+    assert!(ui(&app).find("Has not run yet").is_ok());
+    shot(&app, "chores-open");
+
+    // It counts as started until the server tells of a newer run.
+    let _ = app.event(Event::StartChore("send".into()));
+    let _ = app.event(Event::Chores(Ok(all.clone())));
+    assert!(ui(&app).find("Started").is_ok());
+    all[0] = chore("send", "Send shared ad patterns", true, Some(29), false);
+    let _ = app.event(Event::Chores(Ok(all)));
+    for text in ["Started", "1 background job failed"] {
+        assert!(ui(&app).find(text).is_err(), "{text}");
+    }
+    let fine = "None of 4 failed  \u{b7}  last one 2026-12-29 14:20";
+    assert!(ui(&app).find(fine).is_ok());
+    let _ = app.event(Event::AllChores(false));
+    shot(&app, "chores-folded");
+}
+
 /// Set SUBCAST_SHOTS to a folder to keep the pictures.
 #[test]
 fn every_page_renders() {

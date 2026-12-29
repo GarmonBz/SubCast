@@ -9,8 +9,8 @@ use iced::{
     },
 };
 use minuspod_core::{
-    Details, Download, Episode, EpisodeKey, EpisodeStatus, Feed, Job, Link, Mark, Show, Sort,
-    StepState,
+    Chore, Details, Download, Episode, EpisodeKey, EpisodeStatus, Feed, Job, Link, Mark, Show,
+    Sort, StepState,
 };
 
 use crate::{
@@ -1937,6 +1937,212 @@ fn queue_facts(s: &Session) -> El<'_> {
         .into()
 }
 
+fn trouble_panel<'a>(rows: Vec<El<'a>>) -> El<'a> {
+    container(column(rows).spacing(20))
+        .padding(20)
+        .width(Fill)
+        .style(theme::panel(RAISED, 10.0))
+        .into()
+}
+
+/// How many failed episodes are listed at first.
+const LATEST: usize = 3;
+
+/// Failed episodes and podcasts that do not update. Nothing if all is well.
+fn trouble(s: &Session) -> Option<El<'_>> {
+    // What is running or waiting by now has its own place on the page.
+    let failed = s.trouble.episodes.iter();
+    let failed: Vec<_> = failed
+        .filter(|e| s.status.job(&e.key()).is_none() && s.status.waits(&e.key()).is_none())
+        .collect();
+    let stuck = &s.trouble.feeds;
+    let undone: Vec<_> = s.chores.iter().filter(|c| c.failed).collect();
+    if failed.is_empty() && stuck.is_empty() && undone.is_empty() {
+        return None;
+    }
+    let small = |text: String, color| t(text, 13, color).width(Fill);
+    let head = |icon: svg::Svg<'static>, text: String| {
+        row![icon, b(text, 16), space().width(Fill)]
+            .spacing(10)
+            .align_y(Center)
+    };
+    let episodes = (!failed.is_empty()).then(|| {
+        let n = failed.len();
+        let name = match n {
+            1 => "1 failed episode".into(),
+            _ => format!("{n} failed episodes"),
+        };
+        let all = failed.iter().map(|e| e.key()).collect();
+        let all = Message::Ui(Event::TryAgain(all));
+        let top = head(icon!("warning", 18, DANGER_TEXT), name)
+            .push((n > 1).then(|| btn("Try all again", Kind::Secondary, Some(all))));
+        let shown = if s.all_trouble { n } else { LATEST };
+        let mut rows: Vec<El<'_>> = Vec::new();
+        for e in failed.iter().take(shown) {
+            let key = e.key();
+            let about = match &e.when {
+                Some(when) => format!("{}  ·  {when}", e.podcast),
+                None => e.podcast.clone(),
+            };
+            let outlook = e.outlook().map(|x| {
+                let color = if e.again { place::IN_PROGRESS } else { TEXT2 };
+                small(x.into(), color)
+            });
+            let again = Message::Ui(Event::Process(key.clone()));
+            rows.push(
+                row![
+                    episode_cover(s, &key, &e.podcast, 44.0),
+                    column![
+                        title(&e.episode.title, &key, TEXT),
+                        small(about, TEXT2),
+                        small(e.reason().into(), DANGER_TEXT),
+                        outlook
+                    ]
+                    .spacing(2)
+                    .width(Fill),
+                    btn("Try again", Kind::Secondary, Some(again))
+                ]
+                .spacing(16)
+                .align_y(Center)
+                .into(),
+            );
+        }
+        if n > LATEST {
+            let label = if s.all_trouble {
+                "Show fewer".to_owned()
+            } else {
+                format!("Show {} more", n - LATEST)
+            };
+            let more = Message::Ui(Event::AllTrouble(!s.all_trouble));
+            rows.push(
+                button(t(label, 14, ACCENT))
+                    .padding([6, 12])
+                    .style(theme::btn(Kind::Quiet(false)))
+                    .on_press(more)
+                    .into(),
+            );
+        }
+        column![top, trouble_panel(rows)].spacing(10)
+    });
+
+    let feeds = (!stuck.is_empty()).then(|| {
+        let name = match stuck.len() {
+            1 => "1 podcast doesn't update".into(),
+            n => format!("{n} podcasts don't update"),
+        };
+        let rows = stuck.iter().map(|f| {
+            let worked = f.worked.as_ref().map(|x| format!("Last worked {x}"));
+            let next = f.next.as_ref().map(|x| format!("Next check {x}"));
+            let about: Vec<_> = worked.into_iter().chain(next).collect();
+            let mut why = format!("Failed {}× in a row", f.times);
+            if !f.why.is_empty() {
+                why += &format!(": {}", f.why);
+            }
+            let open = Message::Ui(Event::Open(Page::Podcast(f.slug.clone())));
+            let name = mouse_area(line(&f.name, 15, TEXT, BOLD))
+                .interaction(iced::mouse::Interaction::Pointer)
+                .on_press(open);
+            let check = Message::Ui(Event::CheckFeeds(Some(f.slug.clone())));
+            let label = if s.checking { "Checking" } else { "Check now" };
+            row![
+                cover(s, &f.slug, &f.name, 44.0),
+                column![
+                    name,
+                    (!about.is_empty()).then(|| small(about.join("  ·  "), TEXT2)),
+                    small(why, DANGER_TEXT)
+                ]
+                .spacing(2)
+                .width(Fill),
+                btn(label, Kind::Secondary, (!s.checking).then_some(check))
+            ]
+            .spacing(16)
+            .align_y(Center)
+            .into()
+        });
+        let top = head(icon!("warning", 18, place::IN_PROGRESS), name);
+        column![top, trouble_panel(rows.collect())].spacing(10)
+    });
+    let chores = (!undone.is_empty()).then(|| {
+        let name = match undone.len() {
+            1 => "1 background job failed".into(),
+            n => format!("{n} background jobs failed"),
+        };
+        let top = head(icon!("warning", 18, place::IN_PROGRESS), name);
+        let rows = undone.iter().map(|c| chore(s, c)).collect();
+        column![top, trouble_panel(rows)].spacing(10)
+    });
+    Some(column![episodes, feeds, chores].spacing(18).into())
+}
+
+/// One of the things the server does by itself.
+fn chore<'a>(s: &Session, c: &'a Chore) -> El<'a> {
+    let small = |text: &'a str, color| t(text, 13, color).width(Fill);
+    let waits = c.waits || s.started.contains_key(&c.id);
+    let mark = if c.failed {
+        icon!("warning", 18, DANGER_TEXT)
+    } else if c.when.is_some() {
+        icon!("check", 18, OK)
+    } else {
+        icon!("circle", 18, TEXT3)
+    };
+    let detail = c.detail.as_deref();
+    let detail = detail.or(c.failed.then_some("The server gives no reason"));
+    let detail = detail.map(|d| small(d, if c.failed { DANGER_TEXT } else { TEXT2 }));
+    let start = c.can_start.then(|| {
+        let label = if waits { "Started" } else { "Run now" };
+        let go = Message::Ui(Event::StartChore(c.id.clone()));
+        btn(label, Kind::Secondary, (!waits).then_some(go))
+    });
+    let when = c.when.as_deref().unwrap_or("Has not run yet");
+    row![
+        mark,
+        column![b(&c.name, 14), small(&c.about, TEXT2), detail]
+            .spacing(2)
+            .width(Fill),
+        t(when, 13, TEXT2),
+        container(start).width(100).align_right(100)
+    ]
+    .spacing(16)
+    .align_y(Center)
+    .into()
+}
+
+/// All that the server does by itself, folded unless wanted.
+fn chores(s: &Session) -> Option<El<'_>> {
+    let last = s.chores.iter().max_by_key(|c| &c.when)?;
+    let all = s.chores.len();
+    let mut about = match s.chores.iter().filter(|c| c.failed).count() {
+        0 => format!("None of {all} failed"),
+        n => format!("{n} of {all} failed"),
+    };
+    if let Some(when) = &last.when {
+        about += &format!("  ·  last one {when}");
+    }
+    let open = s.all_chores;
+    let sign = if open {
+        icon!("up", 18, TEXT2)
+    } else {
+        icon!("down", 18, TEXT2)
+    };
+    let names = column![b("Background jobs", 16), t(about, 13, TEXT2)].spacing(2);
+    let top = button(row![names.width(Fill), sign].spacing(12).align_y(Center))
+        .width(Fill)
+        .padding([14, 20])
+        .style(theme::btn(Kind::Quiet(false)))
+        .on_press(Message::Ui(Event::AllChores(!open)));
+    let list = open.then(|| {
+        let rows = s.chores.iter().map(|c| chore(s, c));
+        container(column(rows).spacing(16)).padding(iced::Padding {
+            top: 6.0,
+            right: 20.0,
+            bottom: 20.0,
+            left: 20.0,
+        })
+    });
+    let card = container(column![top, list]).width(Fill);
+    Some(card.style(theme::panel(RAISED, 10.0)).into())
+}
+
 fn processing(s: &Session) -> El<'_> {
     let (label, next) = if s.paused {
         ("Resume jobs", false)
@@ -1959,7 +2165,13 @@ fn processing(s: &Session) -> El<'_> {
         };
         return page(
             head,
-            column![empty("The server is idle", hint), queue_facts(s)].spacing(18),
+            column![
+                trouble(s),
+                empty("The server is idle", hint),
+                queue_facts(s),
+                chores(s)
+            ]
+            .spacing(18),
         );
     }
     let cancel = |j: &Job| {
@@ -2035,13 +2247,18 @@ fn processing(s: &Session) -> El<'_> {
         .into()
     });
     let title = (!s.status.queued_episodes.is_empty()).then(|| b("Up next on the server", 16));
+    let trouble = trouble(s);
+    let now = (trouble.is_some() && !s.status.jobs.is_empty()).then(|| b("Running", 16));
     page(
         head,
         column![
+            trouble,
+            now,
             column(running).spacing(10),
             title,
             column(waiting).spacing(2),
-            queue_facts(s)
+            queue_facts(s),
+            chores(s)
         ]
         .spacing(18),
     )

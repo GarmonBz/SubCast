@@ -1023,6 +1023,78 @@
      },
      {
       "kind": "form",
+      "title": "Ads it is sure of",
+      "read": "feeds/{slug}",
+      "write": "PATCH feeds/{slug}",
+      "fields": [
+       {
+        "key": "segmentOverrideActions.known_pattern",
+        "label": "Known ad patterns",
+        "kind": "choice",
+        "options": [
+         [
+          null,
+          "Same as server"
+         ],
+         [
+          "category",
+          "As its kind says"
+         ],
+         [
+          "remove",
+          "Cut"
+         ],
+         [
+          "beep",
+          "Replace with a sound"
+         ],
+         [
+          "mark",
+          "Keep, as a chapter"
+         ],
+         [
+          "keep",
+          "Keep"
+         ]
+        ]
+       },
+       {
+        "key": "segmentOverrideActions.inserted_ad",
+        "label": "Ads put in at download",
+        "about": "Those that differ in a second download.",
+        "kind": "choice",
+        "options": [
+         [
+          null,
+          "Same as server"
+         ],
+         [
+          "category",
+          "As its kind says"
+         ],
+         [
+          "remove",
+          "Cut"
+         ],
+         [
+          "beep",
+          "Replace with a sound"
+         ],
+         [
+          "mark",
+          "Keep, as a chapter"
+         ],
+         [
+          "keep",
+          "Keep"
+         ]
+        ]
+       }
+      ],
+      "about": "These win over what is set for each kind."
+     },
+     {
+      "kind": "form",
       "title": "Care",
       "read": "feeds/{slug}",
       "write": "PATCH feeds/{slug}",
@@ -1922,6 +1994,19 @@
           "Off"
          ]
         ]
+       }
+      ]
+     },
+     {
+      "kind": "form",
+      "title": "Only for the feed of single videos",
+      "read": "feeds/{slug}",
+      "write": "PATCH feeds/{slug}",
+      "fields": [
+       {
+        "key": "prefixTitlesWithChannel",
+        "label": "Channel name before each title",
+        "kind": "switch"
        }
       ]
      }
@@ -3527,6 +3612,70 @@
      },
      {
       "kind": "form",
+      "title": "Ads it is sure of",
+      "read": "settings",
+      "write": "PUT settings/ad-detection",
+      "fields": [
+       {
+        "key": "segmentOverrideActions.known_pattern",
+        "label": "Known ad patterns",
+        "kind": "choice",
+        "options": [
+         [
+          "category",
+          "As its kind says"
+         ],
+         [
+          "remove",
+          "Cut"
+         ],
+         [
+          "beep",
+          "Replace with a sound"
+         ],
+         [
+          "mark",
+          "Keep, as a chapter"
+         ],
+         [
+          "keep",
+          "Keep"
+         ]
+        ]
+       },
+       {
+        "key": "segmentOverrideActions.inserted_ad",
+        "label": "Ads put in at download",
+        "about": "Those that differ in a second download.",
+        "kind": "choice",
+        "options": [
+         [
+          "category",
+          "As its kind says"
+         ],
+         [
+          "remove",
+          "Cut"
+         ],
+         [
+          "beep",
+          "Replace with a sound"
+         ],
+         [
+          "mark",
+          "Keep, as a chapter"
+         ],
+         [
+          "keep",
+          "Keep"
+         ]
+        ]
+       }
+      ],
+      "about": "These win over what is set for each kind."
+     },
+     {
+      "kind": "form",
       "title": "What to look for",
       "read": "settings",
       "write": "PUT settings/ad-detection",
@@ -3837,6 +3986,20 @@
         "key": "audioAnalysisEnabled",
         "label": "Look at loudness and transitions",
         "kind": "switch"
+       },
+       {
+        "key": "volumeThresholdDb",
+        "label": "Change in loudness that stands out, in dB",
+        "kind": "number",
+        "min": 0.5,
+        "max": 24
+       },
+       {
+        "key": "transitionThresholdDb",
+        "label": "Sudden jump that stands out, in dB",
+        "kind": "number",
+        "min": 0.5,
+        "max": 24
        },
        {
         "key": "spliceEvidenceEnabled",
@@ -4178,6 +4341,11 @@
       "write": "PUT settings/ad-detection",
       "fields": [
        {
+        "key": "enableAdReview",
+        "label": "Look at each ad again",
+        "kind": "switch"
+       },
+       {
         "key": "reviewProvider",
         "label": "Provider",
         "kind": "choice",
@@ -4195,8 +4363,36 @@
           "Same as the pass reviewed"
          ]
         ]
+       },
+       {
+        "key": "reviewModel",
+        "label": "Model",
+        "about": "same_as_pass uses the model that found the ad.",
+        "kind": "text",
+        "suggest": {
+         "read": "settings/models",
+         "query": {
+          "slot": "primary"
+         },
+         "at": "models",
+         "value": "id"
+        }
+       },
+       {
+        "key": "reviewMaxBoundaryShift",
+        "label": "Farthest it may move a cut, in seconds",
+        "kind": "whole",
+        "min": 1,
+        "max": 600
+       },
+       {
+        "key": "reviewerCalibrationOnChange",
+        "label": "Test a new model",
+        "about": "Asks the AI 8 times, which can cost money.",
+        "kind": "switch"
        }
-      ]
+      ],
+      "about": "Looks at each ad again and confirms, corrects or rejects it."
      },
      {
       "kind": "actions",
@@ -4425,6 +4621,12 @@
         "min": 0
        },
        {
+        "key": "providerRequestsPerDayResetTimezone",
+        "label": "First: the day ends at midnight in",
+        "about": "Such as America/Chicago.",
+        "kind": "text"
+       },
+       {
         "key": "providerTokensPerMin",
         "label": "First: tokens a minute",
         "kind": "whole",
@@ -4441,6 +4643,12 @@
         "label": "Second: requests a day",
         "kind": "whole",
         "min": 0
+       },
+       {
+        "key": "secondaryProviderRequestsPerDayResetTimezone",
+        "label": "Second: the day ends at midnight in",
+        "about": "Such as America/Chicago.",
+        "kind": "text"
        },
        {
         "key": "secondaryProviderTokensPerMin",
@@ -5004,6 +5212,14 @@
         "kind": "whole",
         "blank": "null",
         "read": "stageTunables.detectionReasoningBudget"
+       },
+       {
+        "key": "adDetectionMaxFailedWindowRatio",
+        "label": "Parts that may fail",
+        "about": "With more, the episode fails.",
+        "kind": "number",
+        "min": 0,
+        "max": 1
        }
       ]
      },
@@ -5325,6 +5541,16 @@
         "kind": "long"
        },
        {
+        "key": "reviewPrompt",
+        "label": "Reviewing ads",
+        "kind": "long"
+       },
+       {
+        "key": "resurrectPrompt",
+        "label": "Looking at rejected ads again",
+        "kind": "long"
+       },
+       {
         "key": "chapterPrompt",
         "label": "Chapters",
         "kind": "long"
@@ -5340,7 +5566,7 @@
         "kind": "long"
        }
       ],
-      "about": "A mistake here can make the server miss ads or cut the show."
+      "about": "A mistake here can make the server miss ads or cut the show. Empty one to get MinusPod's own back."
      },
      {
       "kind": "actions",
@@ -6052,6 +6278,14 @@
         "kind": "number",
         "min": 0,
         "max": 1
+       },
+       {
+        "key": "audioCuePairOrientWindowSeconds",
+        "label": "Tell start from end by ads within, in seconds",
+        "about": "For shows with the same sound before and after ads. 0 turns it off.",
+        "kind": "number",
+        "min": 0,
+        "max": 120
        }
       ]
      },
@@ -8523,6 +8757,49 @@
        {
         "label": "Write all feeds again",
         "call": "POST feeds/regenerate",
+        "result": true
+       }
+      ]
+     },
+     {
+      "kind": "form",
+      "title": "Searching for podcasts",
+      "read": "settings",
+      "write": "PUT settings/ad-detection",
+      "fields": [
+       {
+        "key": "podcastSearchProvider",
+        "label": "Directory",
+        "kind": "choice",
+        "options": [
+         [
+          "itunes",
+          "iTunes"
+         ],
+         [
+          "podcastindex",
+          "Podcast Index"
+         ]
+        ]
+       },
+       {
+        "key": "podcastIndexApiKey",
+        "label": "Podcast Index: key",
+        "kind": "secret",
+        "read": "podcastIndexApiKeyConfigured"
+       },
+       {
+        "key": "podcastIndexApiSecret",
+        "label": "Podcast Index: secret",
+        "kind": "secret",
+        "read": "podcastIndexApiKeyConfigured"
+       }
+      ],
+      "about": "Podcast Index needs a key and a secret, which are free.",
+      "actions": [
+       {
+        "label": "Test Podcast Index",
+        "call": "POST settings/podcast-index/test",
         "result": true
        }
       ]
