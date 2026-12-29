@@ -52,6 +52,9 @@ pub struct Prefs {
     /// Puts the listener's own files in Up next when they are added.
     pub queue_files: bool,
     pub delete_played_files: bool,
+    pub order: Order,
+    /// Closing the window leaves SubCast beside the clock.
+    pub background: bool,
 }
 
 /// The colour of buttons, links and whatever plays.
@@ -96,7 +99,34 @@ impl Default for Prefs {
             show_archived: true,
             queue_files: false,
             delete_played_files: false,
+            order: Order::default(),
+            background: false,
         }
+    }
+}
+
+/// The order of the podcasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Order {
+    #[default]
+    Server,
+    Name,
+    Newest,
+    Played,
+}
+
+impl Order {
+    pub const ALL: [Self; 4] = [Self::Server, Self::Name, Self::Newest, Self::Played];
+}
+
+impl std::fmt::Display for Order {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Server => "As on the server",
+            Self::Name => "By name",
+            Self::Newest => "Newest episode",
+            Self::Played => "Recently played",
+        })
     }
 }
 

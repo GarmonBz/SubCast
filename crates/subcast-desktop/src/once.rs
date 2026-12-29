@@ -5,6 +5,16 @@
 #[cfg(windows)]
 static MARK: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
+/// The installer looks for the same name. Another folder is another library, as in a test.
+pub fn name() -> String {
+    let mut name = "SubCastIsOpen".to_owned();
+    // A backslash is not allowed in it.
+    if let Some(dir) = std::env::var_os("SUBCAST_DATA_DIR") {
+        name += &dir.to_string_lossy().replace('\\', "/");
+    }
+    name
+}
+
 #[cfg(windows)]
 pub fn is_open_already() -> bool {
     use std::ffi::c_void;
@@ -24,13 +34,9 @@ pub fn is_open_already() -> bool {
     const RESTORE: i32 = 9;
 
     let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
-    // The installer looks for the same name. Windows drops it when the program ends.
-    let mut name = "SubCastIsOpen".to_owned();
-    // Another folder is another library, as in a test. A backslash is not allowed in the name.
-    if let Some(dir) = std::env::var_os("SUBCAST_DATA_DIR") {
-        name += &dir.to_string_lossy().replace('\\', "/");
-    }
-    let name = wide(&name);
+    let plain = name();
+    // Windows drops it when the program ends.
+    let name = wide(&plain);
     // The class is the one that winit gives its windows. A folder window can have the same title.
     let (class, title) = (wide("Window Class"), wide("SubCast"));
     // SAFETY: the texts end with a zero and live until the calls are over. The rest are plain
@@ -41,6 +47,10 @@ pub fn is_open_already() -> bool {
         if mutex.is_null() || !there {
             MARK.store(mutex as isize, std::sync::atomic::Ordering::Relaxed);
             return false;
+        }
+        // Its window may be closed, which only the program itself can undo.
+        if crate::tray::wake(&plain) {
+            return true;
         }
         let window = FindWindowW(class.as_ptr(), title.as_ptr());
         if !window.is_null() {

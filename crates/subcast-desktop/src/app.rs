@@ -5,7 +5,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use iced::{Point, Size, Subscription, Task, futures::SinkExt, mouse, task, widget::image};
+use iced::{
+    Point, Size, Subscription, Task,
+    futures::{SinkExt, channel::mpsc},
+    mouse, task,
+    widget::image,
+};
 pub use minuspod_core::feed_id;
 use minuspod_core::{
     Admission, Bookmark, Checked, Chore, Client, CoverColor, DeleteReport, Details, Directory,
@@ -23,14 +28,18 @@ use crate::{
     config::{self, Layout, Prefs},
     discover::{Look, Suggestions},
     extras::{Index, More, Search, more},
+    folders::{Folder, FolderEvent},
     lists::Place,
     marking::{self, MarkEvent, Marking},
+    news::{News, NewsEvent},
     playback::{Control, Controls, Now, Sleep},
     preview::{Peek, Peeking},
     review::{Review, ReviewEvent},
     server::{Server, ServerEvent},
     shape::Shapes,
+    shows::{Effects, OnThisPc, Own},
     sync::{Sync, SyncEvent},
+    tray::{Tray, TrayClick},
     update::{LOOK_EVERY, Update, UpdateEvent},
     videos::{Linked, VideoEvent},
     work_view::{Work, WorkEvent},
@@ -59,6 +68,8 @@ type Loaded<T> = Result<T, Error>;
 pub enum Page {
     Podcasts,
     Podcast(String),
+    /// Podcasts kept together, or the editor of a new folder.
+    Folder(String),
     Episode(EpisodeKey),
     NewReleases,
     UpNext,
@@ -293,6 +304,21 @@ pub struct Session {
     pub draft: Option<Playlist>,
     /// A deleted playlist that can still be brought back.
     pub dropped: Option<i64>,
+    pub folders: Vec<Folder>,
+    /// The folder being edited.
+    pub folding: Option<Folder>,
+    /// A deleted folder that can still be brought back.
+    pub folded: Option<Folder>,
+    /// What is set for single podcasts.
+    pub own: HashMap<String, Own>,
+    pub on_this_pc: OnThisPc,
+    /// Whether this PC's part of it was read.
+    pub own_read: bool,
+    /// The settings are open beside the podcast.
+    pub panel: bool,
+    /// Episodes that are ready and were not heard, by podcast.
+    pub unplayed: HashMap<String, u32>,
+    pub news: News,
     pub history: Vec<Heard>,
     pub stats: Stats,
     pub hide_archived: bool,
@@ -382,6 +408,15 @@ impl Session {
             playlists: Vec::new(),
             draft: None,
             dropped: None,
+            folders: Vec::new(),
+            folding: None,
+            folded: None,
+            own: HashMap::new(),
+            on_this_pc: OnThisPc::default(),
+            own_read: false,
+            panel: false,
+            unplayed: HashMap::new(),
+            news: News::default(),
             history: Vec::new(),
             stats: Stats::default(),
             hide_archived: false,
@@ -542,6 +577,10 @@ pub struct App {
     pub(crate) removals: u64,
     /// A newer SubCast.
     pub update: Update,
+    /// Takes in what is clicked outside the window. None until the window exists.
+    pub(crate) outside: Option<mpsc::UnboundedSender<Message>>,
+    /// The icon beside the clock.
+    pub(crate) tray: Option<Tray>,
 }
 
 #[derive(Debug, Clone)]
@@ -570,6 +609,7 @@ pub enum Message {
     /// The window exists. Carries its native handle.
     Window(u64),
     Close,
+    Tray(TrayClick),
     Update(UpdateEvent),
     In(u64, Event),
     Ui(Event),
@@ -699,6 +739,15 @@ pub enum Event {
     Sync(SyncEvent),
     Review(ReviewEvent),
     Marking(MarkEvent),
+    Folder(FolderEvent),
+    /// Sets something for one podcast.
+    Own(String, Own),
+    /// Opens or closes the settings beside the open podcast.
+    Panel(bool),
+    /// Opens a podcast with its settings.
+    PodcastSettings(String),
+    Effects(Effects),
+    News(NewsEvent),
     More(More),
     Tick,
 }
@@ -748,11 +797,8 @@ impl App {
         };
         let prefs = config::load_prefs(&dir);
         let audio = Audio::start();
-        audio.set_speed(prefs.speed);
-        audio.set_trim(prefs.trim);
-        audio.set_boost(prefs.boost);
         audio.set_volume(prefs.volume);
-        Self {
+        let app = Self {
             form: ConnectForm::default(),
             session: None,
             setup: false,
@@ -769,8 +815,12 @@ impl App {
             generation: 0,
             removals: 0,
             update: Update::None,
+            outside: None,
+            tray: None,
             system_light: false,
-        }
+        };
+        app.apply_effects();
+        app
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -793,8 +843,9 @@ impl App {
         let mut all = vec![close, size, keys, look, newer];
         // Problems stay until they are closed. An offer to bring back a podcast has its own end.
         if let Some(n) = self.notice.as_ref().filter(|n| {
-            let playlist = self.session.as_ref().is_some_and(|s| s.dropped.is_some());
-            !n.problem && (!n.undo || playlist)
+            let s = self.session.as_ref();
+            let kept = s.is_some_and(|s| s.dropped.is_some() || s.folded.is_some());
+            !n.problem && (!n.undo || kept)
         }) {
             let read = iced::time::every(Duration::from_secs(7)).with(n.text.clone());
             all.push(read.map(|(text, _)| Message::NoticeRead(text)));
@@ -870,11 +921,30 @@ impl App {
                 self.form.busy = false;
                 self.form.error = Some(e.to_string());
             }
-            Message::Window(handle) => return self.attach_controls(handle),
+            Message::Window(handle) => {
+                let (tx, rx) = mpsc::unbounded();
+                self.outside = Some(tx);
+                self.follow_tray();
+                return Task::batch([
+                    self.attach_controls(handle),
+                    Task::stream(rx),
+                    self.news_due(),
+                ]);
+            }
             Message::Update(event) => return self.update_event(event),
-            Message::Close => {
+            Message::Close if self.tray.is_some() => {
+                self.keep_prefs();
+                self.save_position();
+                return iced::window::oldest()
+                    .and_then(|id| iced::window::set_mode(id, iced::window::Mode::Hidden));
+            }
+            Message::Close | Message::Tray(TrayClick::Quit) => {
                 self.keep_prefs();
                 return self.sync_and_exit();
+            }
+            Message::Tray(TrayClick::Open) => return self.show_window(),
+            Message::Tray(TrayClick::Toggle) => {
+                return self.event(Event::Control(Control::Toggle));
             }
             Message::Disconnect => {
                 self.close_player();
@@ -959,6 +1029,7 @@ impl App {
         self.generation += 1;
         self.session = Some(Session::new(client));
         self.reload_downloads();
+        self.load_own();
         self.auto_archive();
         self.reload_playlists();
         self.reload_searches();
@@ -1034,7 +1105,7 @@ impl App {
                 ) {
                     s.search.text.clear();
                 }
-                s.draft = None;
+                (s.draft, s.folding, s.panel) = (None, None, false);
                 s.hide_archived = !self.prefs.show_archived;
                 (s.show_about, s.show_transcript) = (false, false);
                 s.work = Work::default();
@@ -1107,6 +1178,7 @@ impl App {
                         return Task::batch([self.event(Event::Poll), self.refresh_episodes()]);
                     }
                     Page::Podcasts => {
+                        self.count_unplayed();
                         return self.call(|c| async move { Event::Feeds(c.feeds().await) });
                     }
                     _ => {}
@@ -1139,6 +1211,7 @@ impl App {
                     self.load_now(),
                     self.refresh_index(),
                     self.count_cuts(),
+                    self.news_due(),
                     suggestions,
                 ]);
             }
@@ -1261,6 +1334,22 @@ impl App {
             Event::Review(event) => return self.review(event),
             Event::Marking(event) => return self.marking(event),
             Event::More(event) => return self.more(event),
+            Event::Folder(event) => return self.folder_event(event),
+            Event::Own(slug, own) => return self.set_own(&slug, own),
+            Event::Panel(open) => s.panel = open,
+            Event::PodcastSettings(slug) => {
+                let page = Page::Podcast(slug);
+                let open = if s.page == page {
+                    Task::none()
+                } else {
+                    self.event(Event::Open(page))
+                };
+                if let Some(s) = &mut self.session {
+                    s.panel = true;
+                }
+                return open;
+            }
+            Event::News(event) => return self.news_event(event),
             Event::Peek(event) => return self.peek(event),
             Event::Video(event) => return self.video(event),
             Event::Poll => {
@@ -1285,7 +1374,11 @@ impl App {
                         .collect()
                 };
                 // Rows change state when a job starts, ends or is queued.
-                let changed = ids(&s.status) != ids(&status);
+                let (before, after) = (ids(&s.status), ids(&status));
+                let changed = before != after;
+                if before.difference(&after).next().is_some() {
+                    s.news.hurry();
+                }
                 s.online = true;
                 s.status = status;
                 let waiting = s.playlists.iter().any(|(p, _)| p.auto_download > 0);
@@ -1304,6 +1397,7 @@ impl App {
                         self.fetch_covers(covers),
                         self.refresh_episodes(),
                         self.refresh_index(),
+                        self.news_due(),
                     ]);
                 }
                 let chores = if s.awaits_chores() {
@@ -1311,7 +1405,7 @@ impl App {
                 } else {
                     Task::none()
                 };
-                return Task::batch([chores, self.refresh_index()]);
+                return Task::batch([chores, self.refresh_index(), self.news_due()]);
             }
             Event::Status(Err(Error::RateLimited { retry_after_secs })) => {
                 // It does answer, so it is not offline.
@@ -1553,13 +1647,17 @@ impl App {
                 };
             }
             Event::PickAll(on) => {
-                let all = s.feeds.iter().filter(|_| on);
-                s.picked = all.map(|f| f.slug.clone()).collect();
+                let all = if on { s.tickable() } else { Vec::new() };
+                s.picked = all.into_iter().collect();
             }
             Event::RemoveFeeds(slugs) => return self.remove_feeds(slugs),
             Event::TakeBack => {
                 if let Some(id) = s.dropped.take() {
                     return self.bring_back(id);
+                }
+                if let Some(folder) = s.folded.take() {
+                    self.unfold(folder);
+                    return Task::none();
                 }
                 let text = match s.server.waiting.take() {
                     Some(_) => "Nothing was done.",
@@ -1633,10 +1731,10 @@ impl App {
                 });
             }
             Event::Speed(speed) => {
-                self.prefs.speed = speed;
-                self.audio.set_speed(speed);
-                self.keep_prefs();
+                let now = self.effects();
+                return self.set_effects(Effects { speed, ..now });
             }
+            Event::Effects(new) => return self.set_effects(new),
             Event::Sleep(sleep) => {
                 self.sleep = sleep;
                 self.apply_volume();
@@ -2076,6 +2174,24 @@ impl App {
         match store.downloads(s.client.address()) {
             Ok(list) => s.downloads = list,
             Err(e) => self.problem(e),
+        }
+    }
+
+    /// Puts the icon beside the clock, or takes it away.
+    pub(crate) fn follow_tray(&mut self) {
+        let Some(outside) = self.outside.clone() else {
+            return;
+        };
+        if !self.prefs.background {
+            self.tray = None;
+        } else if self.tray.is_none() {
+            self.tray = Tray::start(&crate::once::name(), move |click| {
+                // Fails only while the app is closing.
+                let _ = outside.unbounded_send(Message::Tray(click));
+            });
+            if self.tray.is_none() {
+                self.problem("Windows has no place beside the clock for SubCast right now.");
+            }
         }
     }
 

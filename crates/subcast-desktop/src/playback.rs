@@ -168,6 +168,19 @@ impl Now {
         real
     }
 
+    /// Whether the last seconds, which are to be left out, have just begun. Who jumps into them wants to
+    /// hear them.
+    fn reaches_outro(&self, before: f64, last: u32) -> bool {
+        let last = f64::from(last);
+        let start = self.duration - last;
+        last > 0.0
+            && self.early.is_none()
+            && self.duration > last * 2.0
+            && before < start
+            && self.position >= start
+            && self.position - before < 5.0
+    }
+
     pub fn needs_updates(&self) -> bool {
         let grows = |e: &EarlyState| !e.complete && e.error.is_none();
         self.playing || !self.settled || self.early.as_ref().is_some_and(grows)
@@ -284,11 +297,19 @@ impl App {
             (None, _) => Media::Server(s.client.clone(), key.clone()),
         };
         let listened = s.listened.get(&key).copied().unwrap_or_default();
-        let position = if play {
-            (listened.position - self.rewind(&key)).max(0.0)
-        } else {
-            listened.position
-        };
+        let first = f64::from(s.own(&key.slug).first);
+        let known = listened
+            .duration
+            .max(info.as_ref().and_then(|i| i.duration).unwrap_or(0.0));
+        let position =
+            if listened.position <= 0.0 && !early && (known <= 0.0 || first * 2.0 < known) {
+                // The intro, which is not progress.
+                first
+            } else if play {
+                (listened.position - self.rewind(&key)).max(0.0)
+            } else {
+                listened.position
+            };
         self.apply_volume();
         let Some(s) = &mut self.session else {
             return Task::none();
@@ -327,6 +348,7 @@ impl App {
             heard: (0.0, 0.0, 0.0),
             key,
         });
+        self.apply_effects();
         self.show_controls(true);
         self.load_now()
     }
@@ -527,7 +549,11 @@ impl App {
     }
 
     pub(crate) fn heard(&mut self, state: State) -> Task<Message> {
-        let Some(now) = self.session.as_mut().and_then(|s| s.now.as_mut()) else {
+        let Some(s) = &mut self.session else {
+            return Task::none();
+        };
+        let last = s.now.as_ref().map_or(0, |n| s.own(&n.key.slug).last);
+        let Some(now) = &mut s.now else {
             return Task::none();
         };
         // The audio thread has not caught up with the last click yet.
@@ -541,8 +567,14 @@ impl App {
         let heard = state.playing && !state.waiting && std::mem::take(&mut now.queued);
         let heard = heard.then(|| now.key.clone());
         let real = now.listen(&state);
-        now.position = state.position;
+        let before = std::mem::replace(&mut now.position, state.position);
         now.duration = state.duration.unwrap_or(now.duration);
+        let outro = state.playing && !jumped && now.reaches_outro(before, last);
+        let ended = state.ended || outro;
+        if outro {
+            self.audio.send(Order::Pause);
+            now.playing = false;
+        }
         let due = match &mut self.sleep {
             Some(Sleep::After(left)) => {
                 *left -= real;
@@ -564,13 +596,13 @@ impl App {
             self.unqueue(&key);
         }
         let now = self.session.as_ref().and_then(|s| s.now.as_ref());
-        if now.is_some_and(|n| n.heard.0 >= NOTE_EVERY || !n.playing || state.ended) {
+        if now.is_some_and(|n| n.heard.0 >= NOTE_EVERY || !n.playing || ended) {
             self.note_heard();
         }
         let Some(now) = self.session.as_mut().and_then(|s| s.now.as_mut()) else {
             return Task::none();
         };
-        if state.ended {
+        if ended {
             // Next time it starts from the beginning.
             now.position = 0.0;
             now.order = self.audio.send(Order::Seek(0.0));
@@ -705,6 +737,7 @@ impl App {
             (s.now, s.early, s.marking) = (None, None, None);
         }
         self.sleep = None;
+        self.apply_effects();
         self.audio.send(Order::Close);
         self.show_controls(false);
     }

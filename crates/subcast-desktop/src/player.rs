@@ -17,8 +17,7 @@ use crate::{
     actions::From,
     app::{App, Event, Message, Page, Popup, Session, Side},
     artwork::Cover,
-    config::Prefs,
-    extras::{More, is_file, more},
+    extras::{More, is_file},
     format,
     lists::Place,
     marking::{self, MarkEvent},
@@ -26,6 +25,7 @@ use crate::{
     playback::{Control, Now, Sleep},
     review::ReviewEvent,
     server::ServerEvent,
+    shows::Effects,
     theme::{self, *},
     timeline::{Marks, timeline},
     view::{
@@ -264,7 +264,7 @@ fn tools<'a>(app: &'a App, s: &'a Session, now: &'a Now) -> El<'a> {
         .on_release(ui(Event::KeepPrefs))
         .width(76)
         .style(theme::small);
-    let speed = button(t(format::speed(app.prefs.speed), 13, TEXT).font(BOLD))
+    let speed = button(t(format::speed(app.effects().speed), 13, TEXT).font(BOLD))
         .padding([4, 9])
         .style(theme::outlined)
         .on_press(ui(Event::Popup(Popup::Speed)));
@@ -1107,8 +1107,13 @@ fn podcast_menu<'a>(s: &'a Session, slug: &str) -> (El<'a>, Size) {
             Event::CheckFeeds(Some(slug.to_owned())),
         ),
     ];
+    let own = item(
+        icon!("settings", 18, ACCENT),
+        "Podcast settings",
+        Event::PodcastSettings(slug.to_owned()),
+    );
     let settings = item(
-        icon!("settings", 18, TEXT2),
+        icon!("server", 18, TEXT2),
         "Server settings",
         Event::Server(ServerEvent::OfFeed(slug.to_owned())),
     );
@@ -1119,11 +1124,12 @@ fn podcast_menu<'a>(s: &'a Session, slug: &str) -> (El<'a>, Size) {
         remove,
     );
     let remove = remove.map(|i| Item { danger: true, ..i });
-    menu(None, vec![first, vec![settings], vec![remove]])
+    menu(None, vec![first, vec![own, settings], vec![remove]])
 }
 
 fn speed(app: &App) -> (El<'_>, Size) {
-    let speed = app.prefs.speed;
+    let now = app.effects();
+    let speed = now.speed;
     let chips = SPEEDS.map(|v| {
         let on = (v - speed).abs() < 0.01;
         let kind = if on { Kind::Primary } else { Kind::Secondary };
@@ -1138,35 +1144,48 @@ fn speed(app: &App) -> (El<'_>, Size) {
     let mut chips = chips.into_iter();
     let first = row(chips.by_ref().take(4).collect::<Vec<_>>()).spacing(8);
     let second = row(chips.collect::<Vec<_>>()).spacing(8);
-    let p = app.prefs;
-    let switch = |name, on, then: Prefs| {
-        let set = toggler(on).on_toggle(move |_| more(More::Set(then)));
+    let switch = |name, on, then: Effects| {
+        let set = toggler(on).on_toggle(move |_| ui(Event::Effects(then)));
         row![t(name, 14, TEXT).width(Fill), set].align_y(Center)
     };
     let fine = slider(0.5..=3.0, speed, |v| ui(Event::Speed(v)))
         .step(0.05_f32)
         .style(theme::small);
+    let apart = app.sounds_apart().and_then(|slug| {
+        let s = app.session.as_ref()?;
+        let text = format!("Only for {}", s.podcast_name(slug));
+        Some(line(text, 13, TEXT3, FONT))
+    });
+    let height = if apart.is_some() { 276.0 } else { 246.0 };
     let body = column![
         row![
             b("Playback speed", 15).width(Fill),
             t(format::speed(speed), 15, ACCENT).font(BOLD)
         ],
+        apart,
         fine,
         first,
         second,
-        switch("Trim silence", p.trim, Prefs { trim: !p.trim, ..p }),
+        switch(
+            "Trim silence",
+            now.trim,
+            Effects {
+                trim: !now.trim,
+                ..now
+            }
+        ),
         switch(
             "Volume boost",
-            p.boost,
-            Prefs {
-                boost: !p.boost,
-                ..p
+            now.boost,
+            Effects {
+                boost: !now.boost,
+                ..now
             }
         )
     ]
     .spacing(12)
     .padding(10);
-    (body.into(), Size::new(322.0, 246.0))
+    (body.into(), Size::new(322.0, height))
 }
 
 fn sleep<'a>(app: &App, s: &Session) -> (El<'a>, Size) {

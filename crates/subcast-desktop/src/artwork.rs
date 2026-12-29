@@ -39,6 +39,13 @@ const FRESH: Duration = Duration::from_secs(14 * 24 * 3600);
 /// After this time nobody looks at it any more.
 const OLD: Duration = Duration::from_secs(60 * 24 * 3600);
 
+/// Where a cover is kept once it was fetched.
+pub fn file(folder: &Path, server: &str, cover: &Cover) -> PathBuf {
+    let mut name = DefaultHasher::new();
+    (server, cover).hash(&mut name);
+    folder.join(format!("{:016x}.png", name.finish()))
+}
+
 /// The cover from this PC if it was fetched lately, and else from where it comes from. None when
 /// there is no usable image. An error means it is worth asking again later.
 pub async fn find(
@@ -48,9 +55,7 @@ pub async fn find(
     folder: PathBuf,
     cover: &Cover,
 ) -> Result<Option<Handle>, Error> {
-    let mut name = DefaultHasher::new();
-    (client.address(), cover).hash(&mut name);
-    let file = folder.join(format!("{:016x}.png", name.finish()));
+    let file = file(&folder, client.address(), cover);
     let from = file.clone();
     let kept = tokio::task::spawn_blocking(move || {
         let fresh = age(&from).is_some_and(|age| age < FRESH);
@@ -192,9 +197,7 @@ mod tests {
             find(client.clone(), None, turns, dir.path().into(), &cover)
         };
         assert!(find().await.is_err());
-        let mut name = DefaultHasher::new();
-        (client.address(), &cover).hash(&mut name);
-        let file = dir.path().join(format!("{:016x}.png", name.finish()));
+        let file = file(dir.path(), client.address(), &cover);
         keep(&picture, &file).unwrap();
         let Some(Handle::Rgba { pixels, .. }) = find().await.unwrap() else {
             panic!()

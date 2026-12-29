@@ -250,7 +250,7 @@ impl App {
         });
         s.picked.clear();
         // Only one thing can be taken back at a time.
-        s.dropped = None;
+        (s.dropped, s.folded) = (None, None);
         self.removals += 1;
         let id = self.removals;
         s.leaving = Some(Leaving { id, slugs });
@@ -457,6 +457,7 @@ impl App {
             let there = match &page {
                 Page::Podcast(slug) => !s.feeds_known || s.feeds.iter().any(|f| f.slug == *slug),
                 Page::Playing | Page::Narration => s.now.is_some(),
+                Page::Folder(id) => s.folder(id).is_some(),
                 Page::Preview => s.peeking.is_some(),
                 Page::Search => !s.search.text.is_empty(),
                 _ => true,

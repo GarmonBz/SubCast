@@ -18,14 +18,19 @@ use crate::{
     app::{Active, App, Event, IN_PODCAST, Message, Page, Popup, Session, feed_id},
     artwork::Cover,
     config::Layout,
+    config::Order,
     extras::{self, More},
-    format, html,
+    folders::{FolderEvent, Shelf},
+    folders_view, format, html,
     lists::Place,
     pages, player,
     pointer::pointer,
     theme::{self, *},
     work_view,
 };
+
+/// The size of the names of settings beside a podcast.
+pub const BOLD_LABEL: u32 = 14;
 
 pub type El<'a> = Element<'a, Message>;
 
@@ -133,7 +138,14 @@ fn window(app: &App) -> El<'_> {
         (Page::Narration, Some(now)) => player::narration(s, now),
         // Nothing plays any more.
         (Page::Podcasts | Page::Playing | Page::Narration, _) => podcasts(app, s),
-        (Page::Podcast(slug), _) => podcast(s, slug),
+        (Page::Podcast(slug), _) => {
+            let usual = app.effects_of(slug);
+            crate::panel::beside(s, slug, usual, move || podcast(s, slug))
+        }
+        (Page::Folder(_), _) => match &s.folding {
+            Some(f) => folders_view::editor(s, f),
+            None => podcasts(app, s),
+        },
         (Page::Episode(key), _) => episode(s, key),
         (Page::NewReleases, _) => new_releases(s),
         (Page::UpNext, _) => up_next(s),
@@ -354,7 +366,7 @@ fn sidebar(app: &App) -> El<'_> {
         let on = s.is_some_and(|s| {
             let within = matches!(
                 (&s.page, &page),
-                (Page::Podcast(_), Page::Podcasts)
+                (Page::Podcast(_) | Page::Folder(_), Page::Podcasts)
                     | (Page::Preview, Page::Discover)
                     | (Page::Playlist(_), Page::Playlists)
                     | (
@@ -739,6 +751,17 @@ fn podcasts<'a>(app: &'a App, s: &'a Session) -> El<'a> {
         icon_btn(icon(ink), tip, Event::Layout(to))
     };
     let import = (!s.importing).then_some(Message::Ui(Event::Import));
+    let folder = match &s.page {
+        Page::Folder(id) => s.folder(id),
+        _ => None,
+    };
+    if matches!(s.page, Page::Folder(_)) && folder.is_none() {
+        let hint = "It was deleted here or on another device. Its podcasts are still there.";
+        return page(
+            header("Folder", space()),
+            empty("This folder is gone", hint),
+        );
+    }
     let head = header(
         "Podcasts",
         row![
@@ -769,13 +792,16 @@ fn podcasts<'a>(app: &'a App, s: &'a Session) -> El<'a> {
         .spacing(6)
         .align_y(Center),
     );
+    let head = folder.map_or(head, folders_view::head);
     let head = column![crate::update::offer(app), head].spacing(16);
-    let leaving = |f: &&Feed| {
-        let slugs = s.leaving.iter().flat_map(|l| &l.slugs);
-        !slugs.into_iter().any(|slug| *slug == f.slug)
-    };
-    let feeds: Vec<&Feed> = s.feeds.iter().filter(leaving).collect();
-    if feeds.is_empty() {
+    let shelves = s.shelves(app.prefs.order);
+    if folder.is_some() && shelves.is_empty() && s.feeds_known {
+        return page(
+            head,
+            empty("This folder is empty", "Edit it to choose its podcasts."),
+        );
+    }
+    if shelves.is_empty() || s.staying().is_empty() && folder.is_none() {
         let (title, hint) = if s.refused {
             (
                 "The server needs you to sign in again",
@@ -796,7 +822,10 @@ fn podcasts<'a>(app: &'a App, s: &'a Session) -> El<'a> {
         };
         return page(head, empty(title, hint));
     }
-    let all = feeds.iter().all(|f| s.picked.contains(&f.slug));
+    let all = shelves.iter().all(|shelf| match shelf {
+        Shelf::Single(f) => s.picked.contains(&f.slug),
+        Shelf::Folder(..) => true,
+    });
     let n = s.picked.len();
     let tick = checkbox(all && n > 0)
         .label(if n > 0 {
@@ -807,15 +836,22 @@ fn podcasts<'a>(app: &'a App, s: &'a Session) -> El<'a> {
         .text_size(14)
         .on_toggle(|on| Message::Ui(Event::PickAll(on)));
     let remove = Event::RemoveFeeds(s.picked.iter().cloned().collect());
+    let order = pick_list(Order::ALL, Some(app.prefs.order), |by| {
+        Message::Ui(Event::Folder(FolderEvent::Order(by)))
+    });
     let bar = row![
         tick,
         (n > 0).then(|| btn(
             "Remove from server",
             Kind::Danger,
             Some(Message::Ui(remove))
-        ))
+        )),
+        (n > 0).then(|| folders_view::put_picked(s)),
+        space().width(Fill),
+        (n == 0 && folder.is_none()).then(folders_view::new_folder_btn),
+        order.padding([8, 10]).text_size(14).width(160),
     ]
-    .spacing(16)
+    .spacing(12)
     .height(36)
     .align_y(Center);
     let head = column![head, bar].spacing(10);
@@ -827,8 +863,11 @@ fn podcasts<'a>(app: &'a App, s: &'a Session) -> El<'a> {
                 // As many as fit, and all of them together as wide as the page.
                 let fit = ((width + GAP) / (160.0 + GAP)).floor().max(1.0);
                 let tile = ((width - GAP * (fit - 1.0)) / fit).floor();
-                let rows = feeds.chunks(fit as usize).map(|feeds| {
-                    let tiles = feeds.iter().map(|f| podcast_tile(s, f, tile));
+                let rows = shelves.chunks(fit as usize).map(|shelves| {
+                    let tiles = shelves.iter().map(|shelf| match shelf {
+                        Shelf::Single(f) => podcast_tile(s, f, tile),
+                        Shelf::Folder(f, inside) => folders_view::tile(s, f, inside, tile),
+                    });
                     row(tiles).spacing(GAP).into()
                 });
                 let all = container(column(rows).spacing(22))
@@ -839,7 +878,7 @@ fn podcasts<'a>(app: &'a App, s: &'a Session) -> El<'a> {
             column![container(head).padding([24, 36]), tiles].into()
         }
         Layout::List => {
-            let rows = feeds.iter().map(|f| podcast_line(s, f, false));
+            let rows = shelves.iter().map(|shelf| shelf_line(s, shelf, false));
             page(head, column(rows).spacing(2))
         }
         Layout::Details => {
@@ -854,9 +893,16 @@ fn podcasts<'a>(app: &'a App, s: &'a Session) -> El<'a> {
                 space().width(38),
             ];
             let names = container(names.spacing(14)).padding([0, 12]);
-            let rows = feeds.iter().map(|f| podcast_line(s, f, true));
+            let rows = shelves.iter().map(|shelf| shelf_line(s, shelf, true));
             page(head, column![names, column(rows)].spacing(8))
         }
+    }
+}
+
+fn shelf_line<'a>(s: &'a Session, shelf: &Shelf<'a>, details: bool) -> El<'a> {
+    match shelf {
+        Shelf::Single(f) => podcast_line(s, f, details),
+        Shelf::Folder(f, inside) => folders_view::list_line(s, f, inside, details),
     }
 }
 
@@ -875,7 +921,10 @@ fn podcast_tile<'a>(s: &'a Session, f: &'a Feed, size: f32) -> El<'a> {
     let state = match f.last_refresh_error {
         Some(_) => line("Could not refresh", 13, DANGER_TEXT, FONT),
         None => line(
-            format!("{} of {} ready", f.processed_count, f.episode_count),
+            match s.unplayed.get(&f.slug) {
+                Some(n @ 1..) => format!("{n} new"),
+                _ => format!("{} of {} ready", f.processed_count, f.episode_count),
+            },
             13,
             TEXT3,
             FONT,
@@ -1001,6 +1050,17 @@ fn podcast<'a>(s: &'a Session, slug: &'a str) -> El<'a> {
                 Kind::Cover(s.paint(&show)),
                 Some(extras::more(More::PlayAll))
             )),
+            button(
+                row![
+                    icon!("settings", 16, ACCENT),
+                    text("Podcast settings").size(14).font(BOLD)
+                ]
+                .spacing(8)
+                .align_y(Center)
+            )
+            .padding([8, 14])
+            .style(theme::framed)
+            .on_press(Message::Ui(Event::Panel(!s.panel))),
             (about != Details::default()).then(|| btn(
                 toggle,
                 Kind::Quiet(true),
@@ -1012,8 +1072,12 @@ fn podcast<'a>(s: &'a Session, slug: &'a str) -> El<'a> {
     .width(Fill);
     let back = icon_btn(
         icon!("back", 20, TEXT2),
-        "Back to podcasts",
-        Event::Open(Page::Podcasts),
+        "Back",
+        // A folder, if that is where it was opened.
+        Event::Open(match s.trail.last() {
+            Some(folder @ Page::Folder(_)) => folder.clone(),
+            _ => Page::Podcasts,
+        }),
     );
     let title = row![back, cover(s, slug, name, 96.0), info.spacing(4)]
         .spacing(18)
@@ -1650,6 +1714,7 @@ fn saved(s: &Session) -> El<'_> {
 
 /// Room for seven icon buttons.
 const BUTTONS_WIDTH: f32 = 7.0 * 34.0 + 6.0 * 2.0;
+const SHORT_WIDTH: f32 = 4.0 * 34.0 + 3.0 * 2.0;
 
 pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> {
     // Rows of the combined recents feed belong to another feed.
@@ -1711,7 +1776,23 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
     let played = played_btn(s, &key);
     let more = more_btn(&key);
     let [pc, server] = delete_btns(s, &key, e.is_ready());
-    let buttons = if playable {
+    // The settings beside the list take room. Everything that is left out is in the menu.
+    let short = s.panel && matches!(s.page, Page::Podcast(_));
+    let buttons = if short && playable {
+        let [_, last] = queue_btns(s, &key);
+        row![play_btn(s, &key), last, action, more]
+    } else if short && !here && active.is_none() && !e.is_busy() {
+        let (label, go) = if early {
+            ("Play now", Event::Play(key.clone()))
+        } else {
+            let label = if e.has_failed() { "Retry" } else { "Process" };
+            (label, Event::Process(key.clone()))
+        };
+        let go = btn(label, Kind::Secondary, Some(Message::Ui(go)));
+        row![space().width(Fill), go, more]
+    } else if short {
+        row![space().width(Fill), action, more]
+    } else if playable {
         let [_, last] = queue_btns(s, &key);
         row![play_btn(s, &key), last, action, played, pc, server, more]
     } else if early && here {
@@ -1750,7 +1831,9 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
         let some = !text.is_empty();
         some.then(|| t(text, 13, color).wrapping(Wrapping::None))
     };
+    let state = if short { label.clone() } else { String::new() };
     let details = row![
+        word(state, color),
         word(from.unwrap_or_default(), TEXT2),
         word(date, TEXT2),
         // The time that is left has its bar beside it.
@@ -1774,8 +1857,8 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
         art,
         names.width(Fill),
         star_btn(s, &key),
-        t(label, 13, color).width(112),
-        container(buttons).width(BUTTONS_WIDTH),
+        (!short).then(|| t(label, 13, color).width(112)),
+        container(buttons).width(if short { SHORT_WIDTH } else { BUTTONS_WIDTH }),
     ];
     let fill = if s.selected.contains(&key) {
         RAISED

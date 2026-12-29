@@ -706,7 +706,7 @@ impl App {
         let Some(s) = &mut self.session else {
             return before;
         };
-        s.dropped = None;
+        (s.dropped, s.folded) = (None, None);
         self.notice = Some(Notice {
             undo: true,
             ..Notice::done(format!("{} is about to happen.", job.name))

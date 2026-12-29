@@ -3386,3 +3386,409 @@ fn an_episode_plays_before_it_is_processed_if_the_server_lets_it() {
     app.session.as_mut().unwrap().feeds[0].early = Some(false);
     assert!(ui(&app).find("Play now").is_err());
 }
+
+const NIGHT: &str = "night-freight";
+
+fn own_of(app: &App) -> crate::shows::Own {
+    app.session.as_ref().unwrap().own(NIGHT)
+}
+
+#[test]
+fn the_settings_of_a_podcast_open_beside_it_and_are_kept() {
+    use crate::shows::{Archive, Effects, Here, Own};
+    let (mut app, _dir) = playing_app();
+    app.session.as_mut().unwrap().page = Page::Podcast(NIGHT.into());
+    assert!(ui(&app).find("Download automatically").is_err());
+    click(&mut app, "Podcast settings");
+    // The episodes stay in view.
+    assert!(ui(&app).find("A union hall in Galesburg").is_ok());
+    assert!(ui(&app).find("Download automatically").is_ok());
+    assert!(ui(&app).find("Speed").is_err());
+    let usual = app.effects();
+    let own = Own {
+        here: Here {
+            queue: true,
+            ..Here::default()
+        },
+        effects: Some(Effects {
+            speed: 1.4,
+            ..usual
+        }),
+        archive: Archive::Never,
+        first: 30,
+        last: 10,
+    };
+    let _ = app.event(Event::Own(NIGHT.into(), own));
+    assert!(ui(&app).find("Speed").is_ok() && ui(&app).find("30 s").is_ok());
+    // The player follows, and changes there count for this podcast only.
+    assert_eq!(app.effects().speed, 1.4);
+    let _ = app.event(Event::Speed(1.8));
+    assert_eq!((app.prefs.speed, app.effects().speed), (1.0, 1.8));
+    let _ = app.event(Event::Popup(Popup::Speed));
+    assert!(ui(&app).find("Only for Night Freight").is_ok());
+    let _ = app.event(Event::ClosePopup);
+    let db = app.store.clone().unwrap();
+    let server = "http://minuspod.test:8000";
+    let shared = db.settings(server, "podcast").unwrap();
+    let shared: Value = serde_json::from_str(&shared[NIGHT]).unwrap();
+    assert_eq!(shared["speed"], 1.8);
+    assert!(shared.get("queue").is_none() && shared.get("notify").is_none());
+    app.close_player();
+    assert_eq!(app.effects(), usual);
+    // The same after a restart.
+    let kept = own_of(&app);
+    let s = app.session.as_mut().unwrap();
+    (s.own_read, s.on_this_pc) = (false, Default::default());
+    s.own.clear();
+    app.load_own();
+    assert_eq!(own_of(&app), kept);
+    assert!(kept.here.queue);
+    // The phone takes back what is shared. This PC's part stays.
+    db.save_setting(server, "podcast", NIGHT, None).unwrap();
+    let _ = app.sync_event(SyncEvent::Finished(Ok(Some(vec![]))));
+    let here = kept.here;
+    assert_eq!(
+        own_of(&app),
+        Own {
+            here,
+            ..Own::default()
+        }
+    );
+    // It closes without leaving the page.
+    let _ = app.event(Event::Panel(false));
+    assert!(ui(&app).find("Download automatically").is_err());
+    let _ = app.event(Event::PodcastSettings(NIGHT.into()));
+    assert!(ui(&app).find("Download automatically").is_ok());
+}
+
+#[test]
+fn intro_and_outro_are_left_out() {
+    use crate::shows::Own;
+    let (mut app, _dir) = playing_app();
+    let own = Own {
+        first: 30,
+        last: 60,
+        ..Own::default()
+    };
+    let _ = app.event(Event::Own(NIGHT.into(), own));
+    // What was started goes on where it was.
+    assert_eq!(now(&app).position, 100.0);
+    let _ = app.event(Event::Queue(key("2"), Place::Last));
+    let to = |app: &mut App, position| {
+        let state = State {
+            duration: Some(1000.0),
+            ..report(app, position, true)
+        };
+        let _ = app.heard(state);
+    };
+    to(&mut app, 100.2);
+    // A jump into the end is meant to be heard.
+    let _ = app.event(Event::Control(Control::SeekTo(960.0)));
+    to(&mut app, 960.0);
+    to(&mut app, 960.3);
+    assert_eq!(now(&app).key, key("1"));
+    let _ = app.event(Event::Control(Control::SeekTo(939.8)));
+    to(&mut app, 939.8);
+    to(&mut app, 940.1);
+    assert!(saved(&app, "1").unwrap().finished);
+    // The next one begins after the intro, which is no progress.
+    assert_eq!(
+        (now(&app).key.clone(), now(&app).position),
+        (key("2"), 30.0)
+    );
+    assert_eq!(saved(&app, "2"), None);
+}
+
+#[test]
+fn a_podcast_can_archive_in_its_own_way() {
+    use crate::shows::{Archive, Own};
+    let (mut app, _dir) = app();
+    app.prefs.archive_after = Some(0);
+    let never = Own {
+        archive: Archive::Never,
+        ..Own::default()
+    };
+    let _ = app.event(Event::Own(NIGHT.into(), never));
+    let _ = app.event(Event::SetPlayed(key("1"), true));
+    assert!(app.session.as_ref().unwrap().archived.is_empty());
+    app.prefs.archive_after = None;
+    let at_once = Own {
+        archive: Archive::After(0),
+        ..Own::default()
+    };
+    let _ = app.event(Event::Own(NIGHT.into(), at_once));
+    assert!(app.session.as_ref().unwrap().archived.contains(&key("1")));
+}
+
+/// Six podcasts, some of them in two folders.
+fn library() -> (App, tempfile::TempDir) {
+    let (mut app, dir) = app();
+    let s = app.session.as_mut().unwrap();
+    let names = [
+        "Night Freight",
+        "Orbit Decay",
+        "Kernel Panic Club",
+        "Salt & Signal",
+        "Small Claims",
+        "Field Notes",
+    ];
+    let feeds = names.map(|name| {
+        let slug = name.to_lowercase().replace(' ', "-");
+        json!({ "slug": slug, "title": name, "author": "Docket Nine", "episodeCount": 40,
+            "processedCount": 12, "lastEpisodeDate": "2026-12-24T03:00:00Z" })
+    });
+    s.feeds = serde_json::from_value(json!(feeds)).unwrap();
+    let colors = [
+        ([18, 42, 78], [244, 164, 58]),
+        ([48, 52, 196], [226, 110, 84]),
+        ([48, 20, 84], [84, 190, 150]),
+        ([14, 94, 94], [226, 218, 190]),
+        ([224, 180, 32], [30, 26, 14]),
+        ([200, 62, 34], [236, 214, 160]),
+    ];
+    for (feed, (a, b)) in s.feeds.clone().iter().zip(colors) {
+        let cover = Cover::Feed(feed.slug.clone());
+        s.artwork.insert(cover, painted(a, b));
+        s.unplayed.insert(feed.slug.clone(), 2);
+    }
+    s.unplayed.insert("orbit-decay".into(), 0);
+    let server = s.client.address().to_owned();
+    let db = app.store.clone().unwrap();
+    let folder = |id: &str, name: &str, color: u32, podcasts: &[&str]| {
+        let json = json!({ "name": name, "colour": color, "podcasts": podcasts });
+        let json = json.to_string();
+        db.save_setting(&server, "folder", id, Some(&json)).unwrap();
+    };
+    folder(
+        "w",
+        "Work and rails",
+        3,
+        &[NIGHT, "field-notes", "small-claims"],
+    );
+    folder("d", "Daily", 1, &["kernel-panic-club"]);
+    app.load_folders();
+    app.prefs.order = config::Order::Name;
+    let _ = app.event(Event::Open(Page::Podcasts));
+    // Reading the lists counts what is new, and there is no catalog here.
+    let s = app.session.as_mut().unwrap();
+    s.unplayed = [(NIGHT, 1), ("kernel-panic-club", 4), ("salt-&-signal", 2)]
+        .map(|(slug, n)| (slug.to_owned(), n))
+        .into();
+    (app, dir)
+}
+
+#[test]
+fn podcasts_are_kept_in_folders() {
+    let (mut app, _dir) = library();
+    assert!(ui(&app).find("3 podcasts · 1 new").is_ok());
+    assert!(ui(&app).find("Night Freight").is_err());
+    // Nothing that is inside a folder is ticked unseen.
+    click(&mut app, "Select all");
+    assert!(ui(&app).find("2 selected").is_ok());
+    let _ = app.event(Event::PickAll(false));
+    click(&mut app, "Work and rails");
+    assert!(ui(&app).find("Night Freight").is_ok() && ui(&app).find("Orbit Decay").is_err());
+    click(&mut app, "Edit folder");
+    assert!(ui(&app).find("In Daily").is_ok());
+    let send = |app: &mut App, e| {
+        let _ = app.event(Event::Folder(e));
+    };
+    send(&mut app, FolderEvent::Name("  Rails ".into()));
+    click(&mut app, "Kernel Panic Club");
+    assert!(ui(&app).find("Moves here from Daily").is_ok());
+    click(&mut app, "Save");
+    let s = app.session.as_ref().unwrap();
+    assert_eq!(s.folder("w").unwrap().name, "Rails");
+    assert_eq!(s.folder("w").unwrap().slugs.len(), 4);
+    assert!(s.folder("d").unwrap().slugs.is_empty());
+    assert!(ui(&app).find("Kernel Panic Club").is_ok());
+    // A podcast that is opened here leads back here.
+    click(&mut app, "Night Freight");
+    let s = app.session.as_ref().unwrap();
+    assert_eq!(s.trail.last(), Some(&Page::Folder("w".into())));
+    let _ = app.event(Event::Back);
+    send(&mut app, FolderEvent::Delete("w".into()));
+    assert!(ui(&app).find("Night Freight").is_ok());
+    assert_eq!(app.session.as_ref().unwrap().page, Page::Podcasts);
+    click(&mut app, "Undo");
+    assert!(ui(&app).find("Rails").is_ok() && ui(&app).find("Night Freight").is_err());
+    // A new one that is not wanted after all leaves nothing behind.
+    click(&mut app, "New folder");
+    click(&mut app, "Cancel");
+    let s = app.session.as_ref().unwrap();
+    assert_eq!((s.folders.len(), &s.page), (2, &Page::Podcasts));
+    send(&mut app, FolderEvent::New(vec!["orbit-decay".into()]));
+    click(&mut app, "Save");
+    let s = app.session.as_ref().unwrap();
+    assert_eq!(s.folder_of("orbit-decay").unwrap().name, "My folder");
+    // The phone deleted it. The page says so.
+    let id = s.folder_of("orbit-decay").unwrap().id.clone();
+    let db = app.store.clone().unwrap();
+    db.save_setting("http://minuspod.test:8000", "folder", &id, None)
+        .unwrap();
+    let _ = app.sync_event(SyncEvent::Finished(Ok(Some(vec![]))));
+    assert!(ui(&app).find("This folder is gone").is_ok());
+}
+
+#[test]
+fn new_episodes_line_up_download_and_are_told_about() {
+    use crate::news::{Click, NewsEvent};
+    use crate::shows::{Here, Own};
+    let (mut app, _dir) = library();
+    let e = |slug: &str, id: &str, day: u32| {
+        json!({ "feedSlug": slug, "episodeId": id, "title": format!("Episode {id}"),
+            "status": "completed", "adsRemoved": 3,
+            "published": format!("2026-12-{day:02}T03:00:00Z") })
+    };
+    let found = |all: Vec<Value>| -> Event {
+        let all = serde_json::from_value(Value::Array(all)).unwrap();
+        Event::News(NewsEvent::Found(Ok(all)))
+    };
+    let here = Here {
+        notify: true,
+        queue: true,
+        download: 2,
+    };
+    // Nothing is asked for while no podcast wants it.
+    assert_eq!(app.look_for_news().units(), 0);
+    let own = Own {
+        here,
+        ..Own::default()
+    };
+    assert_eq!(app.event(Event::Own(NIGHT.into(), own)).units(), 1);
+    // Episode 1 is on this PC already, so only the second is fetched. None of them are news yet.
+    let old = [e(NIGHT, "1", 1), e(NIGHT, "2", 2), e("orbit-decay", "8", 3)];
+    let _ = app.event(found(old.to_vec()));
+    let active = |app: &App| -> Vec<String> {
+        let all = app.session.as_ref().unwrap().active.keys();
+        all.map(|k| k.episode_id.clone()).collect()
+    };
+    assert_eq!(active(&app), ["2"]);
+    assert!(up_next(&app).is_empty());
+    let s = app.session.as_mut().unwrap();
+    assert!(s.came_by_itself(&key("2")) && !s.came_by_itself(&key("1")));
+    // It arrives, and is the oldest that is kept once there are two newer ones.
+    s.active.clear();
+    let path = app.dir.join("2.mp3");
+    std::fs::write(&path, "audio").unwrap();
+    let saved = Download {
+        key: key("2"),
+        title: "Episode 2".into(),
+        podcast: "Night Freight".into(),
+        path: path.clone(),
+        bytes: 5,
+    };
+    let server = "http://minuspod.test:8000";
+    app.store.as_ref().unwrap().add(server, &saved).unwrap();
+    app.reload_downloads();
+    let mut new = old.to_vec();
+    new.extend([e(NIGHT, "3", 3), e(NIGHT, "4", 4), e("orbit-decay", "9", 5)]);
+    let _ = app.event(found(new.clone()));
+    assert_eq!(up_next(&app), ["3", "4"]);
+    let mut got = active(&app);
+    got.sort();
+    assert_eq!(got, ["3", "4"]);
+    let s = app.session.as_ref().unwrap();
+    let kept: Vec<_> = s.downloads.iter().map(|d| d.key.clone()).collect();
+    // What the listener downloaded stays.
+    assert_eq!(kept, [key("1")]);
+    assert!(!path.exists() && !s.archived.contains(&key("2")));
+    // They are news only once. Nobody could click before the window is there.
+    assert_eq!(app.news_due().units(), 0);
+    let _ = app.event(Event::ClearQueue);
+    let _ = app.event(found(new.clone()));
+    assert!(up_next(&app).is_empty());
+
+    let all = |ids: &[usize]| -> Vec<Episode> {
+        let all = ids.iter().map(|i| new[*i].clone()).collect();
+        serde_json::from_value(Value::Array(all)).unwrap()
+    };
+    assert!(app.toast_about(&[]).is_none());
+    let one = app.toast_about(&all(&[4])).unwrap();
+    assert_eq!(
+        (one.title.as_str(), one.about.as_str()),
+        ("Episode 4", "Night Freight · 3 ads removed")
+    );
+    let names: Vec<_> = one.buttons.iter().map(|b| b.0).collect();
+    assert_eq!(names, ["Play", "Up next"]);
+    let more = app.toast_about(&all(&[3, 4, 5])).unwrap();
+    assert_eq!(
+        (more.title.as_str(), more.about.as_str()),
+        ("3 new episodes", "Orbit Decay and Night Freight")
+    );
+    assert_eq!(more.buttons, [("Show them", Click::Releases)]);
+    let clicked = |app: &mut App, click| {
+        let _ = app.event(Event::News(NewsEvent::Clicked(click)));
+    };
+    clicked(&mut app, Click::Queue(key("4")));
+    assert_eq!(up_next(&app), ["4"]);
+    clicked(&mut app, Click::Releases);
+    assert_eq!(app.session.as_ref().unwrap().page, Page::NewReleases);
+    clicked(&mut app, Click::Open(key("4")));
+    assert_eq!(app.session.as_ref().unwrap().page, Page::Episode(key("4")));
+}
+
+fn folders_and_panel(light: bool) {
+    let (mut app, _dir) = library();
+    theme::set_light(light);
+    let end = if light { "-light" } else { "" };
+    let shot = |app: &App, name: &str, size: [f32; 2]| {
+        let picture = Simulator::with_size(iced::Settings::default(), size, view::root(app))
+            .snapshot(&theme::theme(app))
+            .unwrap();
+        if let Some(dir) = std::env::var_os("SUBCAST_SHOTS") {
+            let file = PathBuf::from(dir).join(format!("{name}{end}"));
+            assert!(picture.matches_image(file).unwrap(), "{name} changed");
+        }
+    };
+    let (usual, small) = ([1280.0, 820.0], [960.0, 600.0]);
+    shot(&app, "folders", usual);
+    shot(&app, "folders-small", small);
+    let _ = app.event(Event::Pick("orbit-decay".into(), true));
+    shot(&app, "folders-picked", small);
+    for (layout, name) in [(Layout::List, "list"), (Layout::Details, "details")] {
+        app.prefs.layout = layout;
+        shot(&app, &format!("folders-{name}"), usual);
+    }
+    app.prefs.layout = Layout::Tiles;
+    let _ = app.event(Event::Open(Page::Folder("w".into())));
+    shot(&app, "folder", usual);
+    let _ = app.event(Event::Folder(FolderEvent::Edit("w".into())));
+    shot(&app, "folder-editor", usual);
+    let _ = app.event(Event::PodcastSettings(NIGHT.into()));
+    let _ = app.event(episodes(NIGHT));
+    shot(&app, "panel", usual);
+    let effects = Effects {
+        speed: 1.4,
+        trim: true,
+        boost: false,
+    };
+    let own = Own {
+        here: crate::shows::Here {
+            notify: true,
+            queue: false,
+            download: 3,
+        },
+        effects: Some(effects),
+        first: 30,
+        ..Own::default()
+    };
+    let _ = app.event(Event::Own(NIGHT.into(), own));
+    let _ = app.event(Event::Play(key("1")));
+    app.close_player();
+    shot(&app, "panel-set", usual);
+    shot(&app, "panel-small", small);
+    let _ = app.event(Event::Open(Page::Settings));
+    shot(&app, "settings-tall", [1280.0, 1700.0]);
+    theme::set_light(false);
+}
+
+#[test]
+fn folders_and_panel_render_dark() {
+    folders_and_panel(false);
+}
+
+#[test]
+fn folders_and_panel_render_light() {
+    folders_and_panel(true);
+}

@@ -43,7 +43,7 @@ A YouTube link pasted into Discover shows the video, which can be saved as an ep
   ([description](docs/listening-sync.md)).
 - `install-sync.cmd`: builds and starts that service on Windows with Docker Desktop, then shows its token.
 
-Version 0.1.11 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
+Version 0.1.12 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
 
     cargo run
     cargo test
@@ -124,7 +124,15 @@ Episodes play from the file on this PC if there is one, and are streamed from th
 share one position. Stars, bookmarks, playlists, history, the archive and what was deleted from the server are
 synced too. The downloads stay on this PC.
 
-Folders and the settings of single podcasts exist only in the Android app.
+Each podcast has its own settings, which open beside its episodes (`shows.rs`, `panel.rs`), and podcasts can be
+put into folders (`folders.rs`). Folders, speed and effects, skipped seconds and archiving are the same on all
+devices that sync. Notifications, automatic downloads and adding to Up next are chosen on each PC and kept in
+`podcasts.json`.
+
+SubCast looks for new episodes about once an hour, and soon after the server has finished one (`news.rs`). It
+does so while it is open. With "Keep running in the background" in the settings, closing the window leaves it
+beside the clock (`tray.rs`); right-click the icon there and choose "Quit SubCast" to end it, also before you run
+an installer by hand.
 
 The star beside an episode keeps it on the Starred page until the star is taken away.
 
@@ -173,7 +181,7 @@ if it has the size and SHA-256 that GitHub lists.
 - Android: hands the APK to Android, which asks before it installs. The first time it also wants SubCast to be
   allowed to install apps. The APK must be signed with the same key as the installed one.
 
-A release therefore needs a tag like `v0.1.11` and files named `SubCast-Setup.exe`, `SubCast.exe` and
+A release therefore needs a tag like `v0.1.12` and files named `SubCast-Setup.exe`, `SubCast.exe` and
 `SubCast.apk`. For tests, build with `SUBCAST_TEST_UPDATES=http://127.0.0.1:18097` to ask another address, and
 never publish such a build. Version 0.1.2 and older do not have this button.
 
@@ -183,7 +191,7 @@ never publish such a build. Version 0.1.2 and older do not have this button.
 
 ```
 cargo build --release -p subcast-desktop
-ISCC /DVersion=0.1.11 installer\subcast.iss
+ISCC /DVersion=0.1.12 installer\subcast.iss
 ```
 
 `/DExe=` names the program file if it is not in `target\release`. The result is in `installer\Output`.

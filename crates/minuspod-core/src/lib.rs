@@ -63,6 +63,6 @@ pub use trouble::{FailedEpisode, StuckFeed, Trouble};
 pub use update::{Kind as UpdateKind, Release, Updates};
 pub use videos::{SavedVideo, VIDEOS, Video, VideoKind, youtube_link};
 pub use wave::{Wave, wave};
-pub use when::{local_time, local_zone};
+pub use when::{local_time, local_zone, seconds};
 pub use work::{Checked, Redo};
 pub use work_done::{Found as FoundAd, LogLine, Run, RunLog};

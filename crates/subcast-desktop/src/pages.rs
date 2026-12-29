@@ -847,6 +847,15 @@ pub fn settings(app: &App) -> El<'_> {
             ]
         ),
         group(
+            "New episodes on this PC",
+            vec![setting(
+                "Keep running in the background",
+                "Closing the window leaves SubCast beside the clock, so notifications and downloads \
+                 go on.",
+                switch(p.background, &|p| p.background ^= true)
+            )]
+        ),
+        group(
             "Archive",
             vec![
                 setting("Archive played episodes", archive_hint, after),

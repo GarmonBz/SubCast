@@ -357,6 +357,8 @@ impl App {
     /// Closes the app, after a short attempt to send the last position.
     pub(crate) fn sync_and_exit(&mut self) -> Task<Message> {
         self.save_position();
+        self.tray = None;
+        crate::toast::clear();
         let removal = self.remove_now().discard::<Message>();
         removal.chain(self.send_and_exit())
     }

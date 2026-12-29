@@ -5,6 +5,7 @@ use minuspod_core::{Episode, EpisodeInfo, EpisodeKey, Feed, Listened, Mark};
 
 use crate::{
     app::{App, Message, Page, Session},
+    config::Order,
     playback::Control,
 };
 
@@ -97,6 +98,21 @@ impl App {
         };
         if let Err(e) = read() {
             self.problem(e);
+        }
+        self.load_own();
+        self.load_folders();
+        self.count_unplayed();
+        if self.prefs.order == Order::Played {
+            self.reload_history();
+        }
+    }
+
+    /// Counts the episodes of each podcast that are ready and were not heard.
+    pub(crate) fn count_unplayed(&mut self) {
+        let all = self.try_store(|db, server| db.unplayed(server));
+        if let (Some(s), Some(all)) = (&mut self.session, all) {
+            let all = all.into_iter().map(|(slug, (n, _))| (slug, n));
+            s.unplayed = all.collect();
         }
     }
 

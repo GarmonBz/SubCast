@@ -18,6 +18,7 @@ use crate::{
     format,
     lists::Place,
     preview::Peek,
+    shows::Archive,
     theme,
     videos::VideoEvent,
 };
@@ -251,6 +252,7 @@ impl App {
                         };
                         s.index.read_at = Instant::now().checked_sub(age);
                         self.reload_playlists();
+                        self.count_unplayed();
                         let covers = match &self.session {
                             Some(s) if matches!(s.page, Page::Playlist(_)) => self.show_playlist(),
                             _ => Task::none(),
@@ -310,7 +312,7 @@ impl App {
                 let gone = self.remove_now();
                 self.try_store(|db, _| db.delete_playlist(id, true));
                 if let Some(s) = &mut self.session {
-                    s.dropped = Some(id);
+                    (s.dropped, s.folded) = (Some(id), None);
                 }
                 self.notice = Some(Notice {
                     undo: true,
@@ -406,9 +408,9 @@ impl App {
                 let changed = archive(&prefs) != archive(&self.prefs);
                 self.prefs = prefs;
                 self.apply_look();
-                self.audio.set_trim(prefs.trim);
-                self.audio.set_boost(prefs.boost);
+                self.apply_effects();
                 self.keep_prefs();
+                self.follow_tray();
                 if changed {
                     self.auto_archive();
                 }
@@ -470,7 +472,7 @@ impl App {
     }
 
     /// Runs something on the store and shows what goes wrong.
-    fn try_store<T>(
+    pub(crate) fn try_store<T>(
         &mut self,
         work: impl FnOnce(&minuspod_core::Store, &str) -> Result<T>,
     ) -> Option<T> {
@@ -716,11 +718,23 @@ impl App {
 
     /// Archives what was played long enough ago, if the settings say so.
     pub(crate) fn auto_archive(&mut self) {
-        let Some(hours) = self.prefs.archive_after else {
-            return;
-        };
-        let starred = self.prefs.archive_starred;
-        let gone = self.try_store(|db, server| db.archive_played(server, hours, starred));
+        let Some(s) = &self.session else { return };
+        let own = s.own.iter().map(|(slug, o)| (slug.clone(), o.archive));
+        let own: Vec<_> = own.filter(|(_, a)| *a != Archive::AsEverywhere).collect();
+        let (hours, starred) = (self.prefs.archive_after, self.prefs.archive_starred);
+        let gone = self.try_store(|db, server| {
+            let mut gone = Vec::new();
+            if let Some(hours) = hours {
+                let others = |slug: &str| own.iter().all(|(o, _)| o != slug);
+                gone = db.archive_played_in(server, hours, starred, others)?;
+            }
+            for (slug, archive) in &own {
+                if let Archive::After(hours) = *archive {
+                    gone.extend(db.archive_played_in(server, hours, starred, |s| s == slug)?);
+                }
+            }
+            Ok(gone)
+        });
         let gone = gone.unwrap_or_default();
         if gone.is_empty() {
             return;

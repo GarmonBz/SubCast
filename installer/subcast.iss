@@ -46,6 +46,10 @@ Source: "{#Exe}"; DestDir: "{app}"; DestName: "SubCast.exe"; Flags: ignoreversio
 Name: "{autoprograms}\SubCast"; Filename: "{app}\SubCast.exe"
 Name: "{autodesktop}\SubCast"; Filename: "{app}\SubCast.exe"; Tasks: desktopicon
 
+[Registry]
+; SubCast writes this for its notifications.
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\GarmonBz.SubCast"; Flags: dontcreatekey uninsdeletekey
+
 [Run]
 Filename: "{app}\SubCast.exe"; Description: "{cm:LaunchProgram,SubCast}"; Flags: nowait postinstall skipifsilent
 ; SubCast updates itself with /SILENT /relaunch=yes.

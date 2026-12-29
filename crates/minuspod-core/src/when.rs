@@ -26,7 +26,8 @@ pub(crate) fn local_time_of(at: f64) -> Option<String> {
     ask(sql, &at.to_string())
 }
 
-pub(crate) fn seconds(utc: &str) -> Option<f64> {
+/// Seconds since 1970.
+pub fn seconds(utc: &str) -> Option<f64> {
     ask("SELECT strftime('%s', ?1)", utc)?.parse().ok()
 }
 

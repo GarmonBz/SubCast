@@ -343,6 +343,15 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
     }
 }
 
+/// A secondary button that stands out by its edge.
+pub fn framed(theme: &Theme, status: button::Status) -> button::Style {
+    let base = btn(Kind::Secondary)(theme, status);
+    button::Style {
+        border: base.border.color(look(ACCENT)),
+        ..base
+    }
+}
+
 /// The box around the speed, which is a button without an icon.
 pub fn outlined(theme: &Theme, status: button::Status) -> button::Style {
     let base = btn(Kind::Quiet(false))(theme, status);
