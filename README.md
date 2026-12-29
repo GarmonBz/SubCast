@@ -6,6 +6,14 @@ A Windows and Android podcast client for a [MinusPod](https://github.com/ttlequa
 
 <img src="docs/screenshots/windows-podcast.webp" width="840" alt="SubCast on Windows: the episodes of a podcast, with the player below">
 
+Podcasts can be kept in folders:
+
+<img src="docs/screenshots/windows-folders.webp" width="840" alt="SubCast on Windows: the podcasts, some of them in folders with their own color">
+
+Each podcast has its own settings, which open beside its episodes:
+
+<img src="docs/screenshots/windows-podcast-settings.webp" width="840" alt="SubCast on Windows: the settings of a podcast, with notifications, downloads, speed and skipped seconds">
+
 Chapters can have pictures. Pointing at the waveform shows the picture of the chapter there:
 
 <img src="docs/screenshots/windows-chapter-pictures.webp" width="840" alt="SubCast on Windows: the player with a picture for each chapter and a preview above the waveform">
