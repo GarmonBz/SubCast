@@ -6,13 +6,17 @@ A Windows and Android podcast client for a [MinusPod](https://github.com/ttlequa
 
 <img src="docs/screenshots/windows-podcast.webp" width="840" alt="SubCast on Windows: the episodes of a podcast, with the player below">
 
+Chapters can have pictures. Pointing at the waveform shows the picture of the chapter there:
+
+<img src="docs/screenshots/windows-chapter-pictures.webp" width="840" alt="SubCast on Windows: the player with a picture for each chapter and a preview above the waveform">
+
 Missed ads are marked on the waveform. The dashed part is one that the app suggests:
 
 <img src="docs/screenshots/windows-missed-ads.webp" width="840" alt="SubCast on Windows: marking missed ads on the waveform in the player">
 
 ### Android
 
-<img src="docs/screenshots/android-podcast.png" width="270" alt="SubCast on Android: a podcast and its episodes"> <img src="docs/screenshots/android-player.webp" width="270" alt="SubCast on Android: the player with chapters"> <img src="docs/screenshots/android-missed-ads.webp" width="270" alt="SubCast on Android: marking missed ads on the waveform">
+<img src="docs/screenshots/android-podcast.png" width="270" alt="SubCast on Android: a podcast and its episodes"> <img src="docs/screenshots/android-player.webp" width="270" alt="SubCast on Android: the player with the pictures of the chapters"> <img src="docs/screenshots/android-missed-ads.webp" width="270" alt="SubCast on Android: marking missed ads on the waveform">
 
 ### Parts of this project
 
