@@ -34,6 +34,10 @@ A YouTube link pasted into Discover shows the video, which can be saved as an ep
 
 <img src="docs/screenshots/windows-youtube.webp" width="840" alt="SubCast on Windows: a YouTube video found by its link, with a button to save it as an episode">
 
+The server's settings are in the app too, here those for YouTube podcasts:
+
+<img src="docs/screenshots/windows-server-settings.webp" width="840" alt="SubCast on Windows: the SponsorBlock settings of the server, with the switch to cut known ads while waiting">
+
 ### Android
 
 <img src="docs/screenshots/android-podcast.png" width="270" alt="SubCast on Android: a podcast and its episodes"> <img src="docs/screenshots/android-player.webp" width="270" alt="SubCast on Android: the player with the pictures of the chapters"> <img src="docs/screenshots/android-missed-ads.webp" width="270" alt="SubCast on Android: marking missed ads on the waveform"> <img src="docs/screenshots/android-steps.webp" width="270" alt="SubCast on Android: the steps the server takes to remove the ads from an episode"> <img src="docs/screenshots/android-youtube.webp" width="270" alt="SubCast on Android: saving a video shared from the YouTube app">
