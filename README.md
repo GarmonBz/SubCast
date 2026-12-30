@@ -18,6 +18,10 @@ Chapters can have pictures. Pointing at the waveform shows the picture of the ch
 
 <img src="docs/screenshots/windows-chapter-pictures.webp" width="840" alt="SubCast on Windows: the player with a picture for each chapter and a preview above the waveform">
 
+"Choose" picks which chapters play. What is skipped is grey in the list and on the waveform:
+
+<img src="docs/screenshots/windows-choose-chapters.webp" width="840" alt="SubCast on Windows: a tick for each chapter, two of them skipped and grey on the waveform">
+
 Missed ads are marked on the waveform. The dashed part is one that the app suggests:
 
 <img src="docs/screenshots/windows-missed-ads.webp" width="840" alt="SubCast on Windows: marking missed ads on the waveform in the player">
@@ -40,7 +44,7 @@ The server's settings are in the app too, here those for YouTube podcasts:
 
 ### Android
 
-<img src="docs/screenshots/android-podcast.png" width="270" alt="SubCast on Android: a podcast and its episodes"> <img src="docs/screenshots/android-player.webp" width="270" alt="SubCast on Android: the player with the pictures of the chapters"> <img src="docs/screenshots/android-missed-ads.webp" width="270" alt="SubCast on Android: marking missed ads on the waveform"> <img src="docs/screenshots/android-steps.webp" width="270" alt="SubCast on Android: the steps the server takes to remove the ads from an episode"> <img src="docs/screenshots/android-youtube.webp" width="270" alt="SubCast on Android: saving a video shared from the YouTube app">
+<img src="docs/screenshots/android-podcast.png" width="270" alt="SubCast on Android: a podcast and its episodes"> <img src="docs/screenshots/android-player.webp" width="270" alt="SubCast on Android: the player with the pictures of the chapters"> <img src="docs/screenshots/android-choose-chapters.webp" width="270" alt="SubCast on Android: choosing which chapters play"> <img src="docs/screenshots/android-missed-ads.webp" width="270" alt="SubCast on Android: marking missed ads on the waveform"> <img src="docs/screenshots/android-steps.webp" width="270" alt="SubCast on Android: the steps the server takes to remove the ads from an episode"> <img src="docs/screenshots/android-youtube.webp" width="270" alt="SubCast on Android: saving a video shared from the YouTube app">
 
 ### Parts of this project
 
