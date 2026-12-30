@@ -31,8 +31,9 @@ type Which = (EpisodeKey, [u8; 4], u32);
 pub struct Shapes {
     pub waves: HashMap<EpisodeKey, Option<Arc<Wave>>>,
     drawn: RefCell<HashMap<Which, Handle>>,
-    /// The tones of what plays. There is no picture until they are known.
-    tones: Option<(EpisodeKey, Option<Handle>)>,
+    /// The tones of what plays: in grey for what was heard, and in colour. There are no pictures
+    /// until they are known.
+    tones: Option<(EpisodeKey, Option<[Handle; 2]>)>,
 }
 
 /// Its colours mean the same for every podcast, so nothing else decides about them.
@@ -56,11 +57,14 @@ impl Shapes {
     /// Keeps the tones of an episode if it still plays.
     pub fn hold(&mut self, key: &EpisodeKey, spectrum: Option<Spectrum>) {
         if let Some((_, picture)) = self.tones.as_mut().filter(|t| t.0 == *key) {
-            *picture = spectrum.as_ref().map(paint_tones);
+            let (w, h) = (Spectrum::WIDTH, Spectrum::HEIGHT);
+            *picture = spectrum
+                .as_ref()
+                .map(|s| [Handle::from_rgba(w, h, s.grey_pixels()), paint_tones(s)]);
         }
     }
 
-    pub fn tones(&self, key: &EpisodeKey) -> Option<&Handle> {
+    pub fn tones(&self, key: &EpisodeKey) -> Option<&[Handle; 2]> {
         self.tones.as_ref().filter(|t| t.0 == *key)?.1.as_ref()
     }
 

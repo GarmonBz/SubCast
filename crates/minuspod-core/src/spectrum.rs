@@ -85,6 +85,17 @@ impl Spectrum {
         let levels = self.levels.iter();
         levels.flat_map(|v| table[usize::from(*v)]).collect()
     }
+
+    /// The same picture without its colours, for what was heard.
+    pub fn grey_pixels(&self) -> Vec<u8> {
+        let mut pixels = self.pixels();
+        for p in pixels.as_chunks_mut::<4>().0 {
+            let [r, g, b] = [p[0], p[1], p[2]].map(f32::from);
+            let grey = (0.213 * r + 0.715 * g + 0.072 * b).round() as u8;
+            *p = [grey, grey, grey, p[3]];
+        }
+        pixels
+    }
 }
 
 /// The fast Fourier transform. `re` and `im` are as long as `turns` was made for.
@@ -570,9 +581,13 @@ mod tests {
     fn the_colours_go_from_black_to_bright() {
         let mut levels = vec![0; COLUMNS * ROWS];
         levels[1] = 255;
-        let pixels = Spectrum { levels }.pixels();
+        let made = Spectrum { levels };
+        let pixels = made.pixels();
         assert_eq!(pixels.len(), COLUMNS * ROWS * 4);
         assert_eq!(pixels[..8], [0, 0, 0, 255, 255, 246, 176, 255]);
+        let grey = made.grey_pixels();
+        assert_eq!(grey.len(), pixels.len());
+        assert_eq!(grey[..8], [0, 0, 0, 255, 243, 243, 243, 255]);
     }
 
     #[test]

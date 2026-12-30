@@ -460,8 +460,18 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
                 from = to;
             }
             for (from, to) in &gaps {
-                let faint = Image::new(rest.clone()).opacity(0.45_f32);
-                renderer.draw_image(faint, whole, area(*from, *to, wave));
+                let mut faint = |handle: &Handle, clip| {
+                    let picture = Image::new(handle.clone()).opacity(0.45_f32);
+                    renderer.draw_image(picture, whole, clip);
+                };
+                // A waveform is grey there anyway, and a spectrum only where it was heard.
+                let turn = if self.toned {
+                    heard.clamp(*from, *to)
+                } else {
+                    *from
+                };
+                faint(done, area(*from, turn, wave));
+                faint(rest, area(turn, *to, wave));
             }
         } else if self.ready.is_none() {
             quad(

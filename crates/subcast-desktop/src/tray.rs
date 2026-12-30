@@ -8,7 +8,7 @@ pub enum TrayClick {
 }
 
 #[cfg(windows)]
-pub use real::{Tray, wake};
+pub use real::{Tray, show_on_taskbar, wake};
 
 #[cfg(windows)]
 mod real {
@@ -148,17 +148,36 @@ mod real {
             *to = c;
         }
         icon.szTip = tip;
-        // SAFETY: the first icon of the program has the number 1. All data lives until the end.
+        // SAFETY: plain calls. All data lives until the end.
         unsafe {
-            let program = GetModuleHandleW(None).ok().map(Into::into);
-            let (w, h) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-            let number = PCWSTR(1 as _);
-            let own = LoadImageW(program, number, IMAGE_ICON, w, h, LR_DEFAULTCOLOR);
-            icon.hIcon = match own {
-                Ok(own) => HICON(own.0),
-                Err(_) => LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+            icon.hIcon = match own_icon(SM_CXSMICON, SM_CYSMICON) {
+                Some(own) => own,
+                None => LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
             };
             Shell_NotifyIconW(NIM_ADD, &icon).as_bool()
+        }
+    }
+
+    fn own_icon(width: SYSTEM_METRICS_INDEX, height: SYSTEM_METRICS_INDEX) -> Option<HICON> {
+        // SAFETY: plain calls. The first icon of the program has the number 1.
+        unsafe {
+            let program = GetModuleHandleW(None).ok().map(Into::into);
+            let (w, h) = (GetSystemMetrics(width), GetSystemMetrics(height));
+            let own = LoadImageW(program, PCWSTR(1 as _), IMAGE_ICON, w, h, LR_DEFAULTCOLOR);
+            own.ok().map(|own| HICON(own.0))
+        }
+    }
+
+    /// Gives the window the large icon, which iced leaves out. Without it the taskbar shows what
+    /// Windows remembers of the program file, and that can be nothing right after an update.
+    pub fn show_on_taskbar(window: u64) {
+        let Some(icon) = own_icon(SM_CXICON, SM_CYICON) else {
+            return;
+        };
+        let (big, icon) = (WPARAM(ICON_BIG as usize), LPARAM(icon.0 as isize));
+        // SAFETY: plain values. The icon stays for as long as the program runs.
+        unsafe {
+            let _ = PostMessageW(Some(HWND(window as _)), WM_SETICON, big, icon);
         }
     }
 
@@ -259,6 +278,9 @@ mod real {
         }
     }
 }
+
+#[cfg(not(windows))]
+pub fn show_on_taskbar(_: u64) {}
 
 #[cfg(not(windows))]
 pub struct Tray;

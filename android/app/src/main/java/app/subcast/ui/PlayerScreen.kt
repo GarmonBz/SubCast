@@ -599,7 +599,7 @@ private fun SeekBar(key: EpisodeKey, cover: Cover, at: Double, duration: Double,
             var x = size.width - step
             while (x > edge + step / 2) { drawCircle(paint.rest, 1.2.dp.toPx(), Offset(x, middle)); x -= step }
             if (ready!! > 0) drawRect(paint.mark, Offset((edge - .75.dp.toPx()).coerceAtLeast(0f), above), Size(1.5.dp.toPx(), high))
-        } else if (tones != null) tones(tones, above, high)
+        } else if (tones != null) tones(tones, here, above, high)
         else if (picture != null) sound(picture, here, above, paint) else {
             val thick = 5.dp.toPx()
             fun bar(end: Float, color: Color) = drawRoundRect(color, Offset(0f, middle - thick / 2), Size(end, thick), CornerRadius(thick / 2))
@@ -759,7 +759,8 @@ private fun CloseUp(k: Marking, view: Span, cover: Cover, at: Double, duration: 
             val high = CLOSE.toPx()
             fun x(t: Double) = ((t - view.from) / (view.to - view.from)).toFloat() * size.width
             val here = x(at)
-            if (tones != null) tones(tones, 0f, high)
+            // The ends of an ad are easier to find in colour, heard or not.
+            if (tones != null) tones(tones, 0f, 0f, high)
             else if (picture != null) sound(picture, here.coerceIn(0f, size.width), 0f, paint)
             else drawRect(paint.rest, Offset(0f, high / 2 - 1.dp.toPx()), Size(size.width, 2.dp.toPx()))
             clipRect { ads(k, 0f, high, cut, knob, dashes, true, true, tones != null, ::x) }

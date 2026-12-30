@@ -35,6 +35,8 @@ SolidCompression=yes
 AppMutex=SubCastIsOpen
 CloseApplications=yes
 RestartApplications=no
+; Has Windows look at the icon again when the program file is a new one.
+ChangesAssociations=yes
 
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked

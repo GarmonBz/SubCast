@@ -102,9 +102,7 @@ fn seek<'a>(s: &'a Session, now: &'a Now, spectrum: bool) -> El<'a> {
     });
     let pictures = pictures.collect();
     let paint = s.paint(&now.key);
-    // It looks the same before and after the place that plays.
-    let both = |tones: Option<&Handle>| tones.filter(|_| spectrum).map(|t| [t.clone(), t.clone()]);
-    let tones = both(s.shapes.tones(&now.key));
+    let tones = s.shapes.tones(&now.key).filter(|_| spectrum).cloned();
     let toned = tones.is_some();
     let bar = timeline(
         (at, now.duration),
@@ -142,7 +140,9 @@ fn seek<'a>(s: &'a Session, now: &'a Now, spectrum: bool) -> El<'a> {
     let Some((m, close)) = s.marking.as_ref().zip(close_up(s)) else {
         return whole.into();
     };
-    let tones = both(close.tones.as_ref());
+    // The ends of an ad are easier to find in colour, heard or not.
+    let tones = close.tones.as_ref().filter(|_| spectrum);
+    let tones = tones.map(|t| [t.clone(), t.clone()]);
     let toned = tones.is_some();
     let near = timeline(
         (at, now.duration),

@@ -14,6 +14,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -84,10 +85,16 @@ fun tones(key: EpisodeKey): ImageBitmap? {
     return made.takeIf { file != null }
 }
 
-/** Drawn the same before and after the place that plays. */
-fun DrawScope.tones(picture: ImageBitmap, top: Float, high: Float) = drawImage(
-    picture, dstOffset = IntOffset(0, top.roundToInt()), dstSize = IntSize(size.width.roundToInt(), high.roundToInt()), filterQuality = FilterQuality.Medium,
-)
+private val GREY = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+
+/** The part before `x` is grey, as it was heard. */
+fun DrawScope.tones(picture: ImageBitmap, x: Float, top: Float, high: Float) {
+    fun draw(filter: ColorFilter?) = drawImage(
+        picture, dstOffset = IntOffset(0, top.roundToInt()), dstSize = IntSize(size.width.roundToInt(), high.roundToInt()), colorFilter = filter, filterQuality = FilterQuality.Medium,
+    )
+    if (x > 0) clipRect(right = x) { draw(GREY) }
+    clipRect(left = x) { draw(null) }
+}
 
 /** The part before `x` as heard, and the others not. */
 fun DrawScope.sound(picture: ImageBitmap, x: Float, top: Float, paint: CoverColors) {

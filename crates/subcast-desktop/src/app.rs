@@ -974,6 +974,7 @@ impl App {
                 self.form.error = Some(e.to_string());
             }
             Message::Window(handle) => {
+                crate::tray::show_on_taskbar(handle);
                 let (tx, rx) = mpsc::unbounded();
                 self.outside = Some(tx);
                 self.follow_tray();
