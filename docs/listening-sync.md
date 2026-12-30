@@ -63,5 +63,7 @@ changed on it and gets what changed elsewhere.
   does not look into it. The newest change of each `kind` and `id` wins, and `things.cursor` works like
   `since`. A `changedAt` of up to 2 marks something from before the device shared anything: it counts only
   where there is nothing yet. `things` is optional like `heard`.
+- The thing `playing` with the id `now` is the episode that was started last on any device: `slug`, `episodeId`,
+  `title`, `podcast` and `duration`. The others put it in their player, paused, if nothing plays there.
 - Errors have a JSON body with `error`: 400 for bad values, 401 for a bad token, 404 if the server does
   not have this feature, 429 with `Retry-After` when limited.

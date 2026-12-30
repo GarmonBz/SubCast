@@ -275,6 +275,7 @@ impl App {
         self.reload_playlists();
         self.auto_archive();
         self.follow_other_device(&changed);
+        let taken = self.take_over();
         if self.session.as_ref().is_some_and(|s| s.page == Page::Stats) {
             self.reload_stats();
         }
@@ -292,7 +293,7 @@ impl App {
         };
         let listed = s.unfinished.iter().chain(&s.up_next);
         let covers = listed.map(|k| Cover::Episode(k.clone())).collect();
-        Task::batch([shown, elsewhere, self.fetch_covers(covers)])
+        Task::batch([shown, elsewhere, taken, self.fetch_covers(covers)])
     }
 
     /// Shows what other devices deleted from the server, and the podcasts they added or removed.
