@@ -164,7 +164,12 @@ impl App {
             (slug.clone(), own)
         });
         s.own = all.collect();
+        let skipped = self.try_store(|db, server| db.all_skipped_chapters(server));
+        if let (Some(s), Some(skipped)) = (&mut self.session, skipped) {
+            s.skipped = skipped;
+        }
         self.apply_effects();
+        self.refresh_plays();
     }
 
     pub(crate) fn keep_on_this_pc(&mut self) {

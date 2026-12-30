@@ -96,6 +96,15 @@ fun ShowSettingsScreen(slug: String) = Column {
             }
             Stepper("Skip at the start", "For an intro", "${s.skipFirst} s", if (s.skipFirst > 0) ({ set { copy(skipFirst = skipFirst - 5) } }) else null, if (s.skipFirst < 600) ({ set { copy(skipFirst = skipFirst + 5) } }) else null)
             Stepper("Skip at the end", "For an outro", "${s.skipLast} s", if (s.skipLast > 0) ({ set { copy(skipLast = skipLast - 5) } }) else null, if (s.skipLast < 600) ({ set { copy(skipLast = skipLast + 5) } }) else null)
+            val skipped = m.lists.skippedChapters[slug].orEmpty()
+            if (skipped.isNotEmpty()) Column {
+                Text("Chapters always skipped", fontWeight = FontWeight.Medium)
+                Text("By their name", color = colors.text2, fontSize = 13.sp)
+                for (name in skipped) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, Modifier.weight(1f), color = colors.text2)
+                    Press(Icons.Close, "Play “$name” again", tint = colors.text2) { m.playChaptersNamed(slug, name) }
+                }
+            }
         }
         Card("Archive") {
             Group("Archive played episodes") {

@@ -2188,6 +2188,86 @@ fn the_sleep_timer_pauses_and_the_next_play_goes_on() {
 }
 
 #[test]
+fn chapters_that_were_taken_out_do_not_play() {
+    use crate::choosing::ChapterEvent;
+    let choose = |app: &mut App, event| {
+        let _ = app.event(Event::Chapter(event));
+    };
+    let (mut app, _dir) = narrated_app();
+    assert!(ui(&app).find("Done").is_err());
+    let _ = app.event(Event::Open(Page::Playing));
+    click(&mut app, "Choose");
+    // Its name works as the tick does, and nothing is played from there.
+    let _ = app.control(Control::SeekTo(50.0));
+    play_to(&mut app, 50.0);
+    choose(&mut app, ChapterEvent::Play(1, false));
+    assert_eq!(now(&app).plays, [true, false, true]);
+    assert!(ui(&app).find("2 of 3 play, 8:10").is_ok());
+    assert!(ui(&app).find("Skipped").is_ok());
+    click(&mut app, "Done");
+
+    // Playing goes over it, and so do the buttons.
+    assert_eq!(now(&app).chapter_start(true), Some(600.0));
+    let _ = app.control(Control::Play);
+    play_to(&mut app, 50.0);
+    play_to(&mut app, 90.2);
+    assert_eq!(now(&app).position, 600.0);
+    let order = app.audio.last_order();
+    play_to(&mut app, 600.1);
+    assert_eq!((app.audio.last_order(), now(&app).position), (order, 600.1));
+    assert_eq!(now(&app).chapter_start(false), Some(0.0));
+    let _ = app.control(Control::SeekTo(80.0));
+    play_to(&mut app, 80.0);
+    let _ = app.control(Control::Skip(30.0));
+    play_to(&mut app, 110.0);
+    assert_eq!(now(&app).position, 600.0);
+
+    // Who goes there hears it, up to its end.
+    let _ = app.control(Control::SeekTo(100.0));
+    play_to(&mut app, 100.0);
+    play_to(&mut app, 100.5);
+    assert_eq!(now(&app).position, 100.5);
+
+    // The sleep timer still ends the chapter before.
+    let _ = app.control(Control::SeekTo(80.0));
+    play_to(&mut app, 80.0);
+    let _ = app.event(Event::Sleep(Some(crate::playback::Sleep::Chapter(0))));
+    play_to(&mut app, 90.2);
+    assert!(!now(&app).playing && now(&app).position < 91.0);
+    let _ = app.control(Control::Play);
+
+    // The last one that plays stays, and taking out what is heard goes on at once.
+    choose(&mut app, ChapterEvent::Play(0, false));
+    choose(&mut app, ChapterEvent::Play(2, false));
+    assert_eq!(now(&app).plays, [false, false, true]);
+    assert!(ui(&app).find("One chapter has to play.").is_ok());
+
+    // By name, for the whole podcast, with a way back in its settings.
+    choose(&mut app, ChapterEvent::Play(0, true));
+    choose(&mut app, ChapterEvent::Play(1, true));
+    choose(&mut app, ChapterEvent::Choosing(true));
+    let _ = app.event(Event::Popup(Popup::Chapter(2)));
+    click(&mut app, "Always skip in this podcast");
+    assert_eq!(now(&app).plays, [true, true, false]);
+    assert!(ui(&app).find("Always skipped").is_ok());
+    let _ = app.event(Event::Popup(Popup::Chapter(2)));
+    assert!(ui(&app).find("Stop skipping it in this podcast").is_ok());
+    let _ = app.event(Event::ClosePopup);
+    let forget = || ChapterEvent::Forget(NIGHT.into(), "Couplers and air".into());
+    choose(&mut app, forget());
+    assert_eq!(now(&app).plays, [true; 3]);
+    click(&mut app, "Undo");
+    assert_eq!(now(&app).plays, [true, true, false]);
+
+    // Without anything after it, the episode ends there.
+    let _ = app.control(Control::SeekTo(595.0));
+    let _ = app.control(Control::Play);
+    play_to(&mut app, 595.0);
+    play_to(&mut app, 600.0);
+    assert!(saved(&app, "1").unwrap().finished);
+}
+
+#[test]
 fn it_can_stop_after_the_chapter_or_the_episode() {
     use crate::playback::Sleep;
     let (mut app, _dir) = narrated_app();
@@ -3247,6 +3327,24 @@ fn covers_and_sound(light: bool) {
         app.session.as_mut().unwrap().page = Page::Playing;
         shot(&app, &format!("cover-{name}-player{end}"));
     }
+    // Some chapters do not play.
+    let s = app.session.as_mut().unwrap();
+    s.choosing = Some(key("1"));
+    let skipped = s.skipped.entry("night-freight".into()).or_default();
+    skipped.push("Part 7".into());
+    s.now.as_mut().unwrap().plays = (0..9).map(|i| ![1, 3, 6].contains(&i)).collect();
+    shot(&app, &format!("choosing{end}"));
+    app.session.as_mut().unwrap().choosing = None;
+    shot(&app, &format!("chosen{end}"));
+    app.session
+        .as_mut()
+        .unwrap()
+        .now
+        .as_mut()
+        .unwrap()
+        .plays
+        .clear();
+
     // Chapters with pictures. The third has none.
     for (i, color) in [
         [30, 90, 200],

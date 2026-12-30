@@ -6,6 +6,7 @@ mod artwork;
 mod audio;
 mod boost;
 mod check;
+mod choosing;
 mod config;
 mod discover;
 mod extras;

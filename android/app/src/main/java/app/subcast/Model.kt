@@ -129,7 +129,7 @@ class Model(val app: Application) {
         private set
     var feedsProblem by mutableStateOf<String?>(null)
         private set
-    var lists by mutableStateOf(Lists(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyMap(), emptyMap(), emptyMap(), emptyMap()))
+    var lists by mutableStateOf(Lists(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyMap(), emptyMap(), emptyMap(), emptyMap(), emptyMap(), emptyMap()))
         private set
     var playlists by mutableStateOf<List<CountedPlaylist>>(emptyList())
         private set
@@ -873,6 +873,33 @@ class Model(val app: Application) {
             val playing = player.now?.key
             change { s -> s.restoreQueue(all.filter { it != playing }) }
         }
+    }
+
+    /** Which of these chapters play. */
+    suspend fun chaptersPlaying(key: EpisodeKey, titles: List<String>): List<Boolean> = try {
+        val s = server
+        if (s == null || titles.isEmpty()) emptyList() else withContext(database) { s.chaptersPlaying(key, titles) }
+    } catch (_: SubCastException) { emptyList() }
+
+    private fun choose(what: (Server) -> Boolean) = scope.launch {
+        var done = true
+        changeNow { done = what(it) }
+        if (!done) tell("One chapter has to play.")
+    }
+
+    fun chooseChapter(key: EpisodeKey, titles: List<String>, chapter: Int, play: Boolean) {
+        choose { it.chooseChapter(key, titles, chapter.toUInt(), play) }
+    }
+
+    /** Leaves out the chapters called like this one in the whole podcast, or stops doing so. */
+    fun skipChapterAlways(key: EpisodeKey, titles: List<String>, chapter: Int, skip: Boolean) {
+        choose { it.skipChapterAlways(key, titles, chapter.toUInt(), skip) }
+    }
+
+    /** A podcast no longer leaves out the chapters with this name. */
+    fun playChaptersNamed(slug: String, name: String) {
+        change { it.skipChaptersNamed(slug, name, false) }
+        offerUndo("“$name” plays again.") { change { it.skipChaptersNamed(slug, name, true) } }
     }
 
     fun queueAll(all: List<Listed>) {

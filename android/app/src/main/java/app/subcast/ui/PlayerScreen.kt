@@ -117,6 +117,7 @@ import app.subcast.Preview
 import app.subcast.Screen
 import app.subcast.chapterAfter
 import app.subcast.chapterBefore
+import app.subcast.playing
 import app.subcast.clock
 import app.subcast.core.Chapter
 import app.subcast.core.EpisodeKey
@@ -196,8 +197,9 @@ fun PlayerScreen() {
     val details = found?.details
     val early = p.early
     // Those times are for the finished version.
-    val chapters = if (early != null) emptyList() else details?.chapters.orEmpty()
+    val chapters = if (early != null) emptyList() else remember(details) { details?.chapters.orEmpty().sortedBy { it.start } }
     val starts = remember(chapters) { chapters.map { it.start } }
+    val plays = chapterPlays(now.key, chapters)
     val current = chapters.lastOrNull { it.start <= p.position }
     var chosen by rememberSaveable { mutableStateOf(Tab.Chapters) }
     val tabs = Tab.entries.filter {
@@ -262,7 +264,9 @@ fun PlayerScreen() {
             }) {
                 HorizontalPager(pager, Modifier.fillMaxSize(), key = { tabs[it] }, verticalAlignment = Alignment.Top) { at -> Box(Modifier.fillMaxSize().padding(horizontal = 16.dp)) { when (tabs[at]) {
                     Tab.Notes -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { if (details == null) Waiting() else { Notes(details.description); Facts(details) } }
-                    Tab.Chapters -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { Chapters(now.key, now.podcast, chapters, p.position) { p.seekTo(it) } }
+                    Tab.Chapters -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        ChooseChapters(now.key, now.podcast, chapters, plays, p.position, p.duration) { p.seekTo(it) }
+                    }
                     Tab.Transcript -> if (details != null) {
                         if (details.passages.isNotEmpty()) ReadAlong(details.passages, p.position) { p.seekTo(it) }
                         else SelectionContainer(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { Text(details.transcript, color = colors.text2, lineHeight = 24.sp) }
@@ -306,7 +310,7 @@ fun PlayerScreen() {
             val at = drag ?: p.position
             val pointed = drag?.let { d -> chapters.lastOrNull { it.start <= d } }
             Box {
-                SeekBar(now.key, art, at, p.duration, early?.state?.takeIf { !it.complete }?.ready, starts, { drag = it }, marking) { marking?.stop(); p.seekTo(it) }
+                SeekBar(now.key, art, at, p.duration, early?.state?.takeIf { !it.complete }?.ready, starts, plays, { drag = it }, marking) { marking?.stop(); p.seekTo(it) }
                 if (pictured && pointed != null) Bubble(now, pointed, at, (at / p.duration).toFloat(), Modifier.matchParentSize())
             }
             Row(Modifier.fillMaxWidth()) {
@@ -316,7 +320,7 @@ fun PlayerScreen() {
                 Text(left(at), color = colors.text2, fontSize = 13.sp)
             }
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
-                if (chapters.isNotEmpty()) Press(Icons.ChapterBack, "Previous chapter") { p.seekTo(chapterBefore(starts, p.position)) }
+                if (chapters.isNotEmpty()) Press(Icons.ChapterBack, "Previous chapter") { p.seekTo(chapterBefore(starts, plays, p.position)) }
                 Skip(Icons.Back10, "${m.prefs.skipBack}", "Back ${m.prefs.skipBack} seconds") { p.skip(-1) }
                 Box(Modifier.size(72.dp).clip(CircleShape).background(colors.accent).clickable { p.toggle() }.semantics { contentDescription = if (p.playing) "Pause" else "Play" }, Alignment.Center) {
                     if (p.loading && p.playing) CircularProgressIndicator(Modifier.size(32.dp), colors.onAccent)
@@ -324,7 +328,7 @@ fun PlayerScreen() {
                 }
                 Skip(Icons.Forward30, "${m.prefs.skipForward}", "Forward ${m.prefs.skipForward} seconds") { p.skip(1) }
                 if (chapters.isNotEmpty()) {
-                    val next = chapterAfter(starts, p.position)
+                    val next = chapterAfter(starts.playing(plays), p.position)
                     Press(Icons.ChapterNext, "Next chapter", enabled = next != null) { next?.let(p::seekTo) }
                 }
             }
@@ -518,12 +522,13 @@ private val TIMES = 18.dp
 
 /** How the episode sounds, with a line and a numbered tab where a chapter begins, and the times. A plain bar while the sound is not known. */
 @Composable
-private fun SeekBar(key: EpisodeKey, cover: Cover, at: Double, duration: Double, ready: Double?, starts: List<Double>, drag: (Double?) -> Unit, marking: Marking? = null, seek: (Double) -> Unit) {
+private fun SeekBar(key: EpisodeKey, cover: Cover, at: Double, duration: Double, ready: Double?, starts: List<Double>, plays: List<Boolean>, drag: (Double?) -> Unit, marking: Marking? = null, seek: (Double) -> Unit) {
     val (paint, knob, faint) = Triple(paint(cover), colors.text, colors.text2)
     val writer = rememberTextMeasurer()
     val now by rememberUpdatedState(at)
     val sound = wave(key, urgent = true)
     val cut = colors.cut
+    val grey = colors.line
     val dashes = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 8f)) }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
     val picture = picture(sound, maxWidth, WAVE)
@@ -588,6 +593,19 @@ private fun SeekBar(key: EpisodeKey, cover: Cover, at: Double, duration: Double,
             bar(size.width, paint.rest)
             bar(here, paint.fill)
         }
+        // What does not play is grey, heard or not.
+        if (duration > 0) starts.forEachIndexed { i, from ->
+            if (plays.getOrElse(i) { true }) return@forEachIndexed
+            fun x(t: Double) = (t / duration).coerceIn(0.0, 1.0).toFloat() * size.width
+            val (left, right) = x(from) to x(starts.getOrElse(i + 1) { duration })
+            clipRect(left, above, right, above + high) {
+                if (picture != null) {
+                    drawRect(Color.Black, blendMode = BlendMode.Clear)
+                    sound(picture, 0f, above, paint)
+                }
+                drawRect(Color.Black.copy(alpha = .55f), blendMode = BlendMode.DstOut)
+            }
+        }
         if (marking != null && duration > 0) {
             fun x(t: Double) = (t / duration).coerceIn(0.0, 1.0).toFloat() * size.width
             for (s in marking.offers) {
@@ -619,6 +637,7 @@ private fun SeekBar(key: EpisodeKey, cover: Cover, at: Double, duration: Double,
         }
         if (edge != null && ready!! > 0) write("ready to ${clock(ready)}", 12.dp, knob, false, edge, row + TAB.toPx() / 2)
         for (tab in marks.tabs) {
+            val silent = (tab.first.toInt()..tab.last.toInt()).all { plays.getOrNull(it - 1) == false }
             val (left, right) = tab.left.dp.toPx() to (tab.left + tab.width).dp.toPx()
             val (end, notch, r) = Triple(row + TAB.toPx(), 3.dp.toPx(), 2.dp.toPx())
             drawPath(Path().apply {
@@ -630,8 +649,8 @@ private fun SeekBar(key: EpisodeKey, cover: Cover, at: Double, duration: Double,
                 lineTo((left + right) / 2, end - notch)
                 lineTo(left, end)
                 close()
-            }, paint.mark)
-            write(tab.text, 12.dp, paint.onMark, true, (left + right) / 2, row + (TAB.toPx() - notch) / 2)
+            }, if (silent) grey else paint.mark)
+            write(tab.text, 12.dp, if (silent) faint else paint.onMark, true, (left + right) / 2, row + (TAB.toPx() - notch) / 2)
         }
         for (time in marks.times) write(time.text, 11.dp, faint, false, time.center.dp.toPx(), size.height - TIMES.toPx() / 2 + 1.dp.toPx())
         if (duration > 0) {

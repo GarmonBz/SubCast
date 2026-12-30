@@ -109,6 +109,8 @@ pub fn cover_paint(color: Option<CoverColor>, accent: u32, light: bool) -> Cover
 #[derive(uniffi::Record)]
 pub struct ChapterTab {
     pub text: String,
+    pub first: u32,
+    pub last: u32,
     pub left: f32,
     pub width: f32,
 }
@@ -139,6 +141,8 @@ pub fn chapter_marks(starts: Vec<f64>, length: f64, width: f32) -> ChapterMarks 
     let core::Marks { lines, tabs, times } = core::chapter_marks(&starts, length, width, &style);
     let tabs = tabs.into_iter().map(|t| ChapterTab {
         text: t.text,
+        first: t.first as u32,
+        last: t.last as u32,
         left: t.left,
         width: t.width,
     });
@@ -151,6 +155,24 @@ pub fn chapter_marks(starts: Vec<f64>, length: f64, width: f32) -> ChapterMarks 
         tabs: tabs.collect(),
         times: times.collect(),
     }
+}
+
+/// Where to go on if the chapter at this place does not play. Infinite if nothing after it does.
+#[uniffi::export]
+pub fn chapter_jump(starts: Vec<f64>, plays: Vec<bool>, at: f64) -> Option<f64> {
+    core::chapter_jump(&starts, &plays, at)
+}
+
+/// Whether two chapters count as called the same.
+#[uniffi::export]
+pub fn same_chapter(one: String, other: String) -> bool {
+    core::same_chapter(&one, &other)
+}
+
+/// How many seconds of the episode play.
+#[uniffi::export]
+pub fn chapters_length(starts: Vec<f64>, plays: Vec<bool>, length: f64) -> f64 {
+    core::chapters_length(&starts, &plays, length)
 }
 
 /// How an episode sounds from beginning to end.
@@ -456,6 +478,48 @@ impl Server {
         Ok(self
             .store
             .save_setting(server, &kind, &id, value.as_deref())?)
+    }
+
+    /// Which chapters of an episode play.
+    pub fn chapters_playing(&self, key: EpisodeKey, titles: Vec<String>) -> Result<Vec<bool>> {
+        let server = self.client.address();
+        Ok(self.store.chapters_playing(server, &key.into(), &titles)?)
+    }
+
+    /// Has a chapter of one episode play, or not. False if it is the last one that does, which stays.
+    pub fn choose_chapter(
+        &self,
+        key: EpisodeKey,
+        titles: Vec<String>,
+        chapter: u32,
+        play: bool,
+    ) -> Result<bool> {
+        let server = self.client.address();
+        let chapter = chapter as usize;
+        Ok(self
+            .store
+            .choose_chapter(server, &key.into(), &titles, chapter, play)?)
+    }
+
+    /// Leaves out the chapters called like this one in all episodes of the podcast, or stops doing so.
+    /// False if nothing of this episode would be left, and then nothing changes.
+    pub fn skip_chapter_always(
+        &self,
+        key: EpisodeKey,
+        titles: Vec<String>,
+        chapter: u32,
+        skip: bool,
+    ) -> Result<bool> {
+        let server = self.client.address();
+        let chapter = chapter as usize;
+        Ok(self
+            .store
+            .skip_chapter_always(server, &key.into(), &titles, chapter, skip)?)
+    }
+
+    pub fn skip_chapters_named(&self, slug: String, name: String, skip: bool) -> Result<()> {
+        let server = self.client.address();
+        Ok(self.store.skip_chapters_named(server, &slug, &name, skip)?)
     }
 
     /// What the server took for ads, the newest episodes first. `page` counts from 1.
@@ -923,6 +987,8 @@ impl Server {
                 .collect(),
             folders: self.store.settings(server, "folder")?,
             podcasts: self.store.settings(server, "podcast")?,
+            chosen_chapters: self.store.settings(server, "chapters")?,
+            skipped_chapters: self.store.all_skipped_chapters(server)?,
         })
     }
 

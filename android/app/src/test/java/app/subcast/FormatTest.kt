@@ -58,6 +58,11 @@ class FormatTest {
         assertEquals(60.0, chapterBefore(starts, 70.0), 0.0)
         assertEquals(90.0, chapterAfter(starts, 70.0)!!, 0.0)
         assertEquals(null, chapterAfter(starts, 95.0))
+        val plays = listOf(false, true, false)
+        assertEquals(60.0, chapterBefore(starts, plays, 95.0), 0.0)
+        assertEquals(60.0, chapterBefore(starts, plays, 61.0), 0.0)
+        assertEquals(0.0, chapterBefore(starts, emptyList(), 61.0), 0.0)
+        assertEquals(null, chapterAfter(starts.playing(plays), 61.0))
     }
 
     @Test fun moves() {

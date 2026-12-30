@@ -50,6 +50,25 @@ fn up_next_and_played_marks() {
     assert_eq!(ids(&s.lists().unwrap().up_next), ["1", "2", "3", "4"]);
     s.unqueue(key("4")).unwrap();
 
+    // The chapters that play are chosen by name.
+    let titles = || vec!["Hello".to_owned(), "Listener mail".into()];
+    let plays = |id: &str| s.chapters_playing(key(id), titles()).unwrap();
+    assert!(s.skip_chapter_always(key("1"), titles(), 1, true).unwrap());
+    assert!(!s.choose_chapter(key("1"), titles(), 0, false).unwrap());
+    let before = s.lists().unwrap().chosen_chapters;
+    assert!(s.choose_chapter(key("2"), titles(), 1, true).unwrap());
+    assert_ne!(s.lists().unwrap().chosen_chapters, before);
+    assert_eq!((plays("1"), plays("2")), (vec![true, false], vec![true; 2]));
+    let slug = key("1").slug;
+    assert_eq!(
+        s.lists().unwrap().skipped_chapters[&slug],
+        ["Listener mail"]
+    );
+    s.skip_chapters_named(slug, "listener mail".into(), false)
+        .unwrap();
+    assert!(s.lists().unwrap().skipped_chapters.is_empty());
+    assert_eq!(plays("1"), [true; 2]);
+
     assert!(s.save_position(listed("2"), 100.0, 590.0).unwrap());
     assert!(!s.save_position(listed("2"), 100.5, 590.0).unwrap());
     let lists = s.lists().unwrap();

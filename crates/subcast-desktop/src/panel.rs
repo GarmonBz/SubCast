@@ -11,6 +11,7 @@ use iced::{
 
 use crate::{
     app::{Event, Message, Session},
+    choosing::ChapterEvent,
     folders::FolderEvent,
     folders_view::{Goal, folder_icon, goals},
     format,
@@ -198,6 +199,30 @@ fn panel<'a>(s: &'a Session, slug: &'a str, usual: Effects) -> El<'a> {
     };
     let first = skip(own.first, |own, first| Own { first, ..own });
     let last = skip(own.last, |own, last| Own { last, ..own });
+    let skipped = s
+        .skipped
+        .get(slug)
+        .filter(|all| !all.is_empty())
+        .map(|all| {
+            let rows = all.iter().map(|name| {
+                let forget = ChapterEvent::Forget(slug.to_owned(), name.clone());
+                row![
+                    t(name, 14, TEXT2).width(Fill),
+                    icon_btn(
+                        icon!("close", 16, TEXT2),
+                        "Play these chapters again",
+                        Event::Chapter(forget)
+                    )
+                ]
+                .align_y(Center)
+                .into()
+            });
+            column![
+                label("Chapters always skipped", "By their name"),
+                column(rows)
+            ]
+            .spacing(4)
+        });
     let archive = ARCHIVE.into_iter().find(|a| a.0 == own.archive);
     let archive = choice(ARCHIVE, archive, 150.0, move |a| {
         ui(Own {
@@ -224,6 +249,7 @@ fn panel<'a>(s: &'a Session, slug: &'a str, usual: Effects) -> El<'a> {
         sound,
         setting("Skip at the start", "For an intro", first),
         setting("Skip at the end", "For an outro", last),
+        skipped,
         rule(),
         setting("Archive played episodes", "", archive),
     ]

@@ -6,7 +6,7 @@ use iced::{
     Length::{Fill, FillPortion},
     Point, Size,
     widget::{
-        button, center, column, container, image, image::Handle, mouse_area, opaque, pin,
+        button, center, checkbox, column, container, image, image::Handle, mouse_area, opaque, pin,
         responsive, rich_text, row, scrollable, slider, space, span, stack, svg, text::Wrapping,
         toggler,
     },
@@ -17,6 +17,7 @@ use crate::{
     actions::From,
     app::{App, Event, Message, Page, Popup, Session, Side},
     artwork::Cover,
+    choosing::ChapterEvent,
     extras::{More, is_file},
     format,
     lists::Place,
@@ -93,7 +94,8 @@ fn seek<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
         |to| on(Control::Drag(to)),
         on(Control::Drop),
     )
-    .pictures(pictures);
+    .pictures(pictures)
+    .skipped((0..now.chapters.len()).filter(|i| !now.plays(*i)).collect());
     let bar = match &s.marking {
         Some(m) => bar.marks(Marks {
             marks: m.marks.iter().map(|s| (s.start, s.end)).collect(),
@@ -399,7 +401,9 @@ pub fn playing<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
         Side::Chapters if now.chapters.is_empty() => {
             empty("No chapters", "The server has none for this episode.")
         }
-        Side::Chapters => chapters(s, now, false),
+        Side::Chapters => column![chapters_head(s, now), chapters(s, now, false)]
+            .spacing(6)
+            .into(),
         Side::Queue => queue(s),
         Side::Bookmarks if marks == 0 => empty(
             "No bookmarks yet",
@@ -508,7 +512,51 @@ fn large_cover<'a>(s: &'a Session, now: &'a Now, size: f32) -> El<'a> {
     }
 }
 
+/// How much plays, and the button for choosing.
+fn chapters_head<'a>(s: &Session, now: &Now) -> El<'a> {
+    let choosing = s.choosing.as_ref() == Some(&now.key);
+    let (all, out) = (now.chapters.len(), now.left_out());
+    let minutes = format::duration(now.play_length());
+    let text = match (choosing, out) {
+        (false, 0) => String::new(),
+        _ => format!("{} of {all} play, {minutes}", all - out),
+    };
+    let set = |on| ui(Event::Chapter(ChapterEvent::Choosing(on)));
+    let press = if choosing {
+        btn("Done", Kind::Primary, Some(set(false)))
+    } else {
+        btn("Choose", Kind::Secondary, Some(set(true)))
+    };
+    row![space().width(10), t(text, 13, TEXT2).width(Fill), press]
+        .align_y(Center)
+        .into()
+}
+
+/// What can be done with a chapter while choosing.
+fn chapter_menu<'a>(s: &'a Session, now: &'a Now, chapter: usize) -> (El<'a>, Size) {
+    let title = now.chapters.get(chapter).map(|c| c.title.as_str());
+    let always = title.is_some_and(|title| skipped_always(s, now, title));
+    let label = if always {
+        "Stop skipping it in this podcast"
+    } else {
+        "Always skip in this podcast"
+    };
+    let event = Event::Chapter(ChapterEvent::Always(chapter, !always));
+    let icon = if always {
+        icon!("play", 18, OK)
+    } else {
+        icon!("chapter-next", 18, place::UP_NEXT)
+    };
+    menu(title, vec![vec![item(icon, label, event)]])
+}
+
+fn skipped_always(s: &Session, now: &Now, title: &str) -> bool {
+    let names = s.skipped.get(&now.key.slug);
+    names.is_some_and(|all| all.iter().any(|n| minuspod_core::same_chapter(n, title)))
+}
+
 fn chapters<'a>(s: &'a Session, now: &'a Now, in_popup: bool) -> El<'a> {
+    let choosing = !in_popup && s.choosing.as_ref() == Some(&now.key);
     let current = now.chapter();
     let own = s.paint(&now.key).ink;
     // Without any, the list needs no room for them.
@@ -519,13 +567,28 @@ fn chapters<'a>(s: &'a Session, now: &'a Now, in_popup: bool) -> El<'a> {
             .chapters
             .get(i + 1)
             .map_or(now.duration, |n| n.start_time);
-        let ink = if here { own } else { TEXT };
+        let plays = now.plays(i);
+        let ink = match (here, plays) {
+            (true, _) => own,
+            (false, true) => TEXT,
+            (false, false) => TEXT3,
+        };
+        let tick = choosing.then(|| {
+            let set = move |on| ui(Event::Chapter(ChapterEvent::Play(i, on)));
+            checkbox(plays).on_toggle(set)
+        });
+        let note = match (plays, skipped_always(s, now, &c.title)) {
+            (true, _) => None,
+            (false, false) => Some(t("Skipped", 13, TEXT3)),
+            (false, true) => Some(t("Always skipped", 13, TEXT3)),
+        };
         let name = t(&c.title, 14, ink).width(Fill);
         let art: Option<El> = pictured.then(|| match chapter_art(s, now, c) {
             Some(art) => picture(art, 40.0),
             None => episode_cover(s, &now.key, &now.podcast, 40.0),
         });
         let cells = row![
+            tick,
             art,
             t(
                 format::duration(c.start_time),
@@ -534,20 +597,29 @@ fn chapters<'a>(s: &'a Session, now: &'a Now, in_popup: bool) -> El<'a> {
             )
             .width(58),
             name.font(if here { BOLD } else { FONT }),
+            note,
             t(format::duration(end - c.start_time), 13, TEXT3)
         ];
         let go = Event::PlayFrom(now.key.clone(), c.start_time);
-        let go = if in_popup {
-            Event::Choose(Box::new(go))
-        } else {
-            go
+        let go = match (in_popup, choosing) {
+            (true, _) => Event::Choose(Box::new(go)),
+            (_, true) => Event::Chapter(ChapterEvent::Play(i, !plays)),
+            _ => go,
         };
-        button(cells.spacing(8).align_y(Center))
+        let more = choosing.then(|| {
+            icon_btn(
+                icon!("more", 18, TEXT2),
+                "More for this chapter",
+                Event::Popup(Popup::Chapter(i)),
+            )
+        });
+        let more = more.filter(|_| !c.title.trim().is_empty());
+        let press = button(cells.spacing(8).align_y(Center))
             .padding([if pictured { 5 } else { 8 }, 10])
             .width(Fill)
             .style(theme::btn(Kind::Quiet(here)))
-            .on_press(ui(go))
-            .into()
+            .on_press(ui(go));
+        row![press, more].align_y(Center).into()
     }))
     .into()
 }
@@ -1271,7 +1343,11 @@ pub fn popup<'a>(app: &'a App, s: &'a Session) -> Option<El<'a>> {
     let layer = responsive(move |window| {
         let above = !matches!(
             popup,
-            Popup::Episode(_) | Popup::Podcast(_) | Popup::AddTo(_) | Popup::Redo(_)
+            Popup::Episode(_)
+                | Popup::Podcast(_)
+                | Popup::AddTo(_)
+                | Popup::Redo(_)
+                | Popup::Chapter(_)
         );
         let room = (window.height - BAR - 40.0).max(120.0);
         let list = |body: El<'a>, width: f32, height: f32| {
@@ -1291,6 +1367,10 @@ pub fn popup<'a>(app: &'a App, s: &'a Session) -> Option<El<'a>> {
             Popup::Player | Popup::Chapters if s.now.is_none() => return space().into(),
             Popup::Player => match &s.now {
                 Some(now) => episode_menu(app, s, &now.key, true),
+                None => return space().into(),
+            },
+            Popup::Chapter(i) => match &s.now {
+                Some(now) => chapter_menu(s, now, *i),
                 None => return space().into(),
             },
             Popup::Chapters => match &s.now {

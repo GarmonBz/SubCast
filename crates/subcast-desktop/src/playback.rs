@@ -65,6 +65,10 @@ pub struct Now {
     /// Whether it plays from this PC.
     pub local: bool,
     pub chapters: Vec<Chapter>,
+    /// Whether each of them plays.
+    pub(crate) plays: Vec<bool>,
+    /// A chapter that does not play, but the listener went to it.
+    pub(crate) wanted: Option<usize>,
     pub passages: Vec<Passage>,
     /// The server is still at work on it. This is how far it is.
     pub early: Option<EarlyState>,
@@ -133,9 +137,9 @@ impl Now {
         let i = self.chapter()?;
         let begun = self.position - starts(i)?;
         match (forward, begun > 4.0 || i == 0) {
-            (true, _) => starts(i + 1),
+            (true, _) => starts((i + 1..self.chapters.len()).find(|n| self.plays(*n))?),
             (false, true) => starts(i),
-            (false, false) => starts(i - 1),
+            (false, false) => starts((0..i).rev().find(|n| self.plays(*n)).unwrap_or(i)),
         }
     }
 
@@ -475,6 +479,8 @@ impl App {
             told,
             drawn: 0.0,
             chapters: Vec::new(),
+            plays: Vec::new(),
+            wanted: None,
             passages: Vec::new(),
             queued: play,
             drag: None,
@@ -528,6 +534,7 @@ impl App {
         now.chapters = d.chapters;
         now.chapters
             .sort_by(|a, b| a.start_time.total_cmp(&b.start_time));
+        self.refresh_plays();
     }
 
     /// Goes over to a copy that has just been downloaded. What is playing goes on from the server.
@@ -652,6 +659,9 @@ impl App {
                 let _ = db.add_skipped(s.client.address(), &now.key, skipped);
             }
             now.position = to;
+            // Going forward by some seconds is not going to a certain chapter.
+            let on = matches!(control, Control::Skip(by) if by > 0.0);
+            now.want((!on).then_some(to));
             now.order = self.audio.send(Order::Seek(now.position));
             now.settled = false;
             s.reading = None;
@@ -697,6 +707,7 @@ impl App {
             return Task::none();
         };
         let last = s.now.as_ref().map_or(0, |n| s.own(&n.key.slug).last);
+        let marking = s.marking.is_some();
         let Some(now) = &mut s.now else {
             return Task::none();
         };
@@ -714,11 +725,6 @@ impl App {
         let before = std::mem::replace(&mut now.position, state.position);
         now.duration = state.duration.unwrap_or(now.duration);
         let outro = state.playing && !jumped && now.reaches_outro(before, last);
-        let ended = state.ended || outro;
-        if outro {
-            self.audio.send(Order::Pause);
-            now.playing = false;
-        }
         let due = match &mut self.sleep {
             Some(Sleep::After(left)) => {
                 *left -= real;
@@ -733,6 +739,26 @@ impl App {
             }
             _ => false,
         };
+        // Who looks for missed ads wants to hear everything.
+        let goes_on = state.playing && !state.waiting && !state.ended && !due && !marking;
+        let hop = goes_on.then(|| now.hop()).flatten();
+        let ended = state.ended || outro || hop == Some(f64::INFINITY);
+        if ended && !state.ended {
+            self.audio.send(Order::Pause);
+            now.playing = false;
+        }
+        let hop = hop.filter(|_| !ended);
+        if let Some(to) = hop {
+            if let Some(db) = &self.store {
+                // Statistics are not worth a message.
+                let _ = db.add_skipped(s.client.address(), &now.key, to - now.position);
+            }
+            now.position = to;
+            now.order = self.audio.send(Order::Seek(to));
+            now.settled = false;
+            s.reading = None;
+        }
+        let changed = changed || hop.is_some();
         if matches!(self.sleep, Some(Sleep::After(_))) {
             self.apply_volume();
         }

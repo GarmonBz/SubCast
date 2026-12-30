@@ -63,6 +63,13 @@ fun deleted(r: DeleteReport): String {
 
 /** Where "previous chapter" leads. Shortly after a chapter began it is the one before. */
 fun chapterBefore(starts: List<Double>, at: Double): Double = starts.lastOrNull { it < at - 3 } ?: 0.0
+/** The same past chapters that do not play. */
+fun chapterBefore(starts: List<Double>, plays: List<Boolean>, at: Double): Double {
+    val those = starts.playing(plays)
+    return those.lastOrNull { it < at - 3 } ?: if (plays.firstOrNull() == false) those.firstOrNull() ?: 0.0 else 0.0
+}
+/** The chapters that play. */
+fun List<Double>.playing(plays: List<Boolean>) = filterIndexed { i, _ -> plays.getOrElse(i) { true } }
 fun chapterAfter(starts: List<Double>, at: Double): Double? = starts.firstOrNull { it > at + 0.5 }
 
 /** The list with one entry moved, or null if it cannot go there. */

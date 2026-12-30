@@ -21,6 +21,7 @@ use minuspod_core::{
 };
 use tokio::sync::Semaphore;
 
+use crate::choosing::ChapterEvent;
 use crate::{
     actions::{Each, From, Leaving},
     artwork::{self, Cover},
@@ -133,6 +134,8 @@ pub enum Popup {
     Speed,
     Sleep,
     Chapters,
+    /// What can be done with one chapter while choosing.
+    Chapter(usize),
     Queue,
 }
 
@@ -306,6 +309,12 @@ pub struct Session {
     pub dropped: Option<i64>,
     /// What was in Up next before it was cleared, to bring it back.
     pub cleared: Vec<EpisodeKey>,
+    /// A chapter name that a podcast no longer skips, to bring it back.
+    pub unskipped: Option<(String, String)>,
+    /// The names of the chapters that are always skipped, by podcast.
+    pub skipped: HashMap<String, Vec<String>>,
+    /// The episode whose chapters are being chosen.
+    pub choosing: Option<EpisodeKey>,
     pub folders: Vec<Folder>,
     /// The folder being edited.
     pub folding: Option<Folder>,
@@ -411,6 +420,9 @@ impl Session {
             draft: None,
             dropped: None,
             cleared: Vec::new(),
+            unskipped: None,
+            skipped: HashMap::new(),
+            choosing: None,
             folders: Vec::new(),
             folding: None,
             folded: None,
@@ -432,6 +444,7 @@ impl Session {
     /// Only one thing can be taken back at a time.
     pub(crate) fn forget_removed(&mut self) {
         (self.dropped, self.folded) = (None, None);
+        self.unskipped = None;
         self.cleared.clear();
     }
 
@@ -755,6 +768,7 @@ pub enum Event {
     Folder(FolderEvent),
     /// Sets something for one podcast.
     Own(String, Own),
+    Chapter(ChapterEvent),
     /// Opens or closes the settings beside the open podcast.
     Panel(bool),
     /// Opens a podcast with its settings.
@@ -858,7 +872,10 @@ impl App {
         if let Some(n) = self.notice.as_ref().filter(|n| {
             let s = self.session.as_ref();
             let kept = s.is_some_and(|s| {
-                s.dropped.is_some() || s.folded.is_some() || !s.cleared.is_empty()
+                s.dropped.is_some()
+                    || s.folded.is_some()
+                    || s.unskipped.is_some()
+                    || !s.cleared.is_empty()
             });
             !n.problem && (!n.undo || kept)
         }) {
@@ -1357,6 +1374,7 @@ impl App {
             Event::More(event) => return self.more(event),
             Event::Folder(event) => return self.folder_event(event),
             Event::Own(slug, own) => return self.set_own(&slug, own),
+            Event::Chapter(event) => return self.chapter_event(event),
             Event::Panel(open) => s.panel = open,
             Event::PodcastSettings(slug) => {
                 let page = Page::Podcast(slug);
@@ -1689,6 +1707,11 @@ impl App {
                 }
                 if let Some(folder) = s.folded.take() {
                     self.unfold(folder);
+                    return Task::none();
+                }
+                if let Some((slug, name)) = s.unskipped.take() {
+                    self.skip_named(&slug, &name, true);
+                    self.notice = Some(Notice::done(format!("“{name}” is skipped again.")));
                     return Task::none();
                 }
                 if !s.cleared.is_empty() {

@@ -250,6 +250,8 @@ Both apps do this the same way; the code is `crates/minuspod-core/src/library.rs
   corner, and pointing at the waveform shows the others. They come from the publisher: those inside the audio
   through the server (MinusPod 2.107.1 or newer), those the publisher links to straight from its site, which
   then sees the device's address. Chapters that MinusPod writes itself have none.
+- "Choose" above the chapters picks which of them play. The three dots there always skip a chapter with that name
+  in the podcast; its settings list those names. Going to a skipped chapter plays it anyway. Synced between devices.
 - The sleep timer (the moon by the player) stops after some minutes, or at the end of the chapter or of one or
   more episodes. The minutes only count while something plays, and the sound fades over the last ten
   seconds. Android also has a time of day and several chapters.

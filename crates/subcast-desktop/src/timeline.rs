@@ -60,6 +60,8 @@ pub struct Timeline<'a, Message> {
     chapters: Vec<(f64, &'a str)>,
     /// The picture of each chapter that has one.
     pictures: Vec<Option<Handle>>,
+    /// The numbers of the chapters that do not play, from 0.
+    skipped: Vec<usize>,
     bookmarks: Vec<f64>,
     /// How far a preview can be played. None if all of it is there.
     ready: Option<f64>,
@@ -87,6 +89,7 @@ pub fn timeline<'a, Message>(
         length: length.max(1.0),
         chapters,
         pictures: Vec::new(),
+        skipped: Vec::new(),
         bookmarks,
         ready: None,
         marks: None,
@@ -116,6 +119,20 @@ impl<'a, Message> Timeline<'a, Message> {
     pub fn pictures(mut self, pictures: Vec<Option<Handle>>) -> Self {
         self.pictures = pictures;
         self
+    }
+
+    pub fn skipped(mut self, chapters: Vec<usize>) -> Self {
+        self.skipped = chapters;
+        self
+    }
+
+    /// From when to when nothing plays.
+    fn gaps(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
+        self.skipped.iter().filter_map(|i| {
+            let from = self.chapters.get(*i)?.0;
+            let to = self.chapters.get(i + 1).map_or(self.length, |c| c.0);
+            Some((from, to.min(self.length)))
+        })
     }
 
     /// The rest is still being made.
@@ -350,6 +367,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
         };
         let (start, end) = (bounds.x, bounds.x + bounds.width);
         let strips = self.strips();
+        let gaps: Vec<_> = self.gaps().map(|(from, to)| (x(from), x(to))).collect();
         let under = strips
             .iter()
             .find(|(from, to)| mouse.is_some_and(|m| m >= *from && m < *to));
@@ -363,8 +381,16 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
                 renderer.draw_image(Image::new(handle.clone()), whole, clip);
             };
             let there = self.ready.map_or(end, x);
-            part(rest, area(heard, there, WAVE));
-            part(done, area(start, heard.min(there), WAVE));
+            let mut from = start;
+            for (gap, to) in gaps.iter().copied().chain([(there, there)]) {
+                part(done, area(from, gap.min(heard).min(there), WAVE));
+                part(rest, area(from.max(heard), gap.min(there), WAVE));
+                from = to;
+            }
+            for (from, to) in &gaps {
+                let faint = Image::new(rest.clone()).opacity(0.45_f32);
+                renderer.draw_image(faint, whole, area(*from, *to, WAVE));
+            }
         } else if self.ready.is_none() {
             quad(
                 renderer,
@@ -375,6 +401,9 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
             );
             let done = area(start, heard, RAIL);
             quad(renderer, done, RAIL / 2.0, 0.0, self.paint.fill);
+            for (from, to) in &gaps {
+                quad(renderer, area(*from, *to, RAIL), 0.0, 0.0, look(LINE));
+            }
         }
         // A layer of its own, or it would lie under the picture.
         renderer.with_layer(*viewport, |renderer| {
@@ -534,6 +563,12 @@ impl<Message> Timeline<'_, Message> {
                 y: row,
                 width: tab.width,
                 height: TAB,
+            };
+            let silent = (tab.first..=tab.last).all(|n| self.skipped.contains(&(n - 1)));
+            let (mark, on_mark) = if silent {
+                (look(LINE), look(TEXT2))
+            } else {
+                (mark, on_mark)
             };
             quad(renderer, place, 2.0, 0.0, mark);
             // The notch below, in steps too small to see.

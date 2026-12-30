@@ -17,6 +17,9 @@ pub struct TabStyle {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tab {
     pub text: String,
+    /// The numbers of those chapters, from 1.
+    pub first: usize,
+    pub last: usize,
     pub left: f32,
     pub width: f32,
 }
@@ -63,6 +66,8 @@ impl Group {
         let left = f32::midpoint(self.from, self.to) - wide / 2.0;
         Tab {
             text,
+            first: self.first,
+            last: self.last,
             left: left.min(width - wide).max(0.0),
             width: wide,
         }

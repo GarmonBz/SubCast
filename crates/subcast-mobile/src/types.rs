@@ -747,6 +747,10 @@ pub struct Lists {
     pub folders: std::collections::HashMap<String, String>,
     /// What is set for single podcasts on all devices, as JSON by their slug.
     pub podcasts: std::collections::HashMap<String, String>,
+    /// The chapters chosen in single episodes, so that a change of them is noticed.
+    pub chosen_chapters: std::collections::HashMap<String, String>,
+    /// The names of the chapters that are always left out, by the podcast's slug.
+    pub skipped_chapters: std::collections::HashMap<String, Vec<String>>,
 }
 
 /// Episodes that can be played and were neither finished nor archived.

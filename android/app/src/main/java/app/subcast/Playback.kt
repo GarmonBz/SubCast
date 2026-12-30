@@ -41,6 +41,7 @@ import app.subcast.core.EpisodeKey
 import app.subcast.core.Listed
 import app.subcast.core.Server
 import app.subcast.core.SubCastException
+import app.subcast.core.chapterJump
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
@@ -318,6 +319,8 @@ class PlaybackService : MediaLibraryService() {
         scope.launch { snapshotFlow { model.prefs }.collect { session?.setMediaButtonPreferences(buttons(it)) } }
         scope.launch { snapshotFlow { model.shows to model.effects(null) }.collect { sound(model.effects(slug())) } }
         scope.launch { while (true) { delay(500); leaveEnd() } }
+        scope.launch { while (true) { delay(200); goOver() } }
+        scope.launch { snapshotFlow { model.lists }.collectLatest { loadPlays() } }
         scope.launch { snapshotFlow { model.lists }.collectLatest { delay(1_000); session?.let(browsing::changed) } }
         scope.launch { snapshotFlow { model.sleep?.let { it::class } }.collectLatest { if (it == null) phone.volume = 1f else fallAsleep() } }
         scope.launch {
@@ -438,7 +441,8 @@ class PlaybackService : MediaLibraryService() {
                     phone.volume = (left / FADE).coerceAtMost(1.0).toFloat()
                     model.sleep = Sleep.After(left)
                 }
-                is Sleep.Chapter -> if (chapters.isNotEmpty()) {
+                // A chapter that does not play is no chapter to stop in. Going over it counts them.
+                is Sleep.Chapter -> if (chapters.isNotEmpty() && hop() == null) {
                     val here = chapters.indexOfLast { it <= player.currentPosition / 1000.0 + .05 }
                     // A jump leads to another chapter to stop after.
                     if (!jumped && chapter != null && here > chapter) {
@@ -488,6 +492,48 @@ class PlaybackService : MediaLibraryService() {
     /** Where the chapters of what is playing begin. */
     private var chapters: List<Double> = emptyList()
     private var chaptersOf: EpisodeKey? = null
+    private var titles: List<String> = emptyList()
+    /** Whether each of them plays. */
+    private var plays: List<Boolean> = emptyList()
+    /** A chapter that the listener went to. It plays even if it was taken out. */
+    private var wanted: Int? = null
+
+    private fun chapterAt(at: Double) = chapters.indexOfLast { it <= at + .05 }.takeIf { it >= 0 }
+
+    private suspend fun loadPlays() {
+        val key = chaptersOf ?: return
+        val of = titles
+        val new = model.chaptersPlaying(key, of)
+        if (key != chaptersOf || of !== titles || new == plays) return
+        plays = new
+        // What is being heard ends at once if it is not to play any more.
+        wanted = null
+    }
+
+    /** Where to go on, in seconds, if what is heard now is to be left out. */
+    private fun hop(): Double? {
+        // Who looks for missed ads wants to hear everything.
+        if (false !in plays || plays.size != chapters.size || !player.isPlaying || model.marking != null) return null
+        val at = player.currentPosition / 1000.0
+        val here = chapterAt(at)
+        if (here != null && here == wanted) return null
+        wanted = null
+        return chapterJump(chapters, plays, at)
+    }
+
+    private fun goOver() {
+        val to = hop() ?: return
+        val e = player.currentMediaItem?.listed() ?: return
+        val ms = if (to.isInfinite()) Long.MAX_VALUE else (to * 1000).toLong()
+        // This also counts for the sleep timer.
+        if (player.duration > 0 && ms >= player.duration - 1000) return finish()
+        (model.sleep as? Sleep.Chapter)?.let {
+            if (it.left <= 1) return wakeLater()
+            model.sleep = Sleep.Chapter(it.left - 1)
+        }
+        model.skipped(e, (ms - player.currentPosition) / 1000.0)
+        player.seekTo(ms)
+    }
 
     private fun loadChapters() {
         val key = player.currentMediaItem?.listed()?.key
@@ -495,11 +541,18 @@ class PlaybackService : MediaLibraryService() {
         if (key == chaptersOf && !early) return
         chaptersOf = key.takeIf { !early }
         chapters = emptyList()
+        titles = emptyList()
+        plays = emptyList()
+        wanted = null
         // Those of a preview come with the finished version.
         if (key == null || key.isFile || early) return
         scope.launch {
             val found = try { model.server?.episodeDetails(key)?.details?.chapters } catch (_: SubCastException) { null }
-            if (key == chaptersOf) chapters = found.orEmpty().map { it.start }
+            if (key != chaptersOf) return@launch
+            val all = found.orEmpty().sortedBy { it.start }
+            chapters = all.map { it.start }
+            titles = all.map { it.title }
+            loadPlays()
         }
     }
 
@@ -653,7 +706,11 @@ class PlaybackService : MediaLibraryService() {
         override fun getSeekBackIncrement() = model.prefs.skipBack * 1000L
         override fun getSeekForwardIncrement() = model.prefs.skipForward * 1000L
         override fun seekBack() = to(currentPosition - seekBackIncrement)
-        override fun seekForward() = to(currentPosition + seekForwardIncrement)
+        override fun seekForward() {
+            to(currentPosition + seekForwardIncrement)
+            // That is not going to a certain chapter.
+            wanted = null
+        }
         override fun seekToNext() = key(true)
         override fun seekToPrevious() = key(false)
         override fun seekToNextMediaItem() = key(true)
@@ -666,14 +723,21 @@ class PlaybackService : MediaLibraryService() {
             scope.launch {
                 if (newCut()) return@launch
                 val back = item?.listed()?.let { model.rewind(it.key) } ?: 0.0
-                if (back > 0 && item == currentMediaItem) seekTo((currentPosition - (back * 1000).toLong()).coerceAtLeast(0))
+                if (back > 0 && item == currentMediaItem) {
+                    val before = wanted
+                    seekTo((currentPosition - (back * 1000).toLong()).coerceAtLeast(0))
+                    wanted = before
+                }
                 super.play()
             }
         }
 
         /** Nobody can jump to what the server has not made yet. */
         private fun ready() = model.early?.takeIf { it.key == currentMediaItem?.listed()?.key }?.let { ((it.core.state().ready - 1) * 1000).toLong().coerceAtLeast(0) }
-        override fun seekTo(positionMs: Long) = super.seekTo(positionMs.coerceAtMost(ready() ?: Long.MAX_VALUE))
+        override fun seekTo(positionMs: Long) {
+            wanted = chapterAt(positionMs / 1000.0)
+            super.seekTo(positionMs.coerceAtMost(ready() ?: Long.MAX_VALUE))
+        }
 
         private fun to(ms: Long) {
             val from = currentPosition
@@ -686,7 +750,7 @@ class PlaybackService : MediaLibraryService() {
         private fun key(forward: Boolean) {
             val at = currentPosition / 1000.0
             val chapter = if (!model.prefs.chapterKeys || chapters.isEmpty()) null
-                else if (forward) chapterAfter(chapters, at) else chapterBefore(chapters, at)
+                else if (forward) chapterAfter(chapters.playing(plays), at) else chapterBefore(chapters, plays, at)
             if (chapter != null) to((chapter * 1000).toLong()) else if (forward) seekForward() else seekBack()
         }
     }

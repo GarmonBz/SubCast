@@ -3,6 +3,7 @@
 pub mod admin;
 #[cfg(target_os = "android")]
 pub mod android;
+mod chapter_choice;
 mod chapter_marks;
 mod chores;
 mod client;
@@ -35,6 +36,7 @@ mod when;
 mod work;
 mod work_done;
 
+pub use chapter_choice::{chapter_at, chapter_jump, chapters_length, same_chapter};
 pub use chapter_marks::{Marks, Tab, TabStyle, Time, chapter_marks};
 pub use chores::Chore;
 pub use client::{Client, Token};

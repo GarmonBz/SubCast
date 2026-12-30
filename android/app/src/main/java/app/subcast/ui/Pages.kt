@@ -28,6 +28,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -78,7 +82,9 @@ import app.subcast.core.EpisodeState
 import app.subcast.core.Listed
 import app.subcast.core.ServerJob
 import app.subcast.core.Show
+import app.subcast.core.chaptersLength
 import app.subcast.core.genres
+import app.subcast.core.sameChapter
 import app.subcast.day
 import app.subcast.download
 import app.subcast.episodes
@@ -392,19 +398,68 @@ fun Section(title: String, content: @Composable () -> Unit) = Column(Modifier.pa
 }
 
 @Composable
-fun Chapters(key: app.subcast.core.EpisodeKey, podcast: String, all: List<app.subcast.core.Chapter>, at: Double?, open: (Double) -> Unit) = Column {
+fun Chapters(key: app.subcast.core.EpisodeKey, podcast: String, all: List<app.subcast.core.Chapter>, at: Double?, plays: List<Boolean> = emptyList(), choice: ChapterChoice? = null, open: (Double) -> Unit) = Column {
     val current = at?.let { now -> all.indexOfLast { it.start <= now } }
     // Without any, the list needs no room for them.
     val pictured = all.any { it.image.isNotEmpty() }
     all.forEachIndexed { i, c ->
         val on = i == current
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (on) colors.accent.copy(alpha = .16f) else androidx.compose.ui.graphics.Color.Transparent)
-            .clickable { open(c.start) }.heightIn(48.dp).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+            .clickable { if (choice != null) choice.play(i, !sounds(plays, i)) else open(c.start) }.heightIn(48.dp).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(if (choice != null) 10.dp else 16.dp), Alignment.CenterVertically) {
+            if (choice != null) Checkbox(sounds(plays, i), null, colors = CheckboxDefaults.colors(checkedColor = colors.accent, checkmarkColor = colors.onAccent))
             if (pictured) ChapterPicture(key, c, podcast, Modifier.size(44.dp), 6.dp)
             Text(clock(c.start), color = colors.accentText, fontSize = 14.sp)
-            Text(c.title.ifEmpty { "Chapter ${i + 1}" }, color = if (on) colors.text else colors.text2, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
+            Text(c.title.ifEmpty { "Chapter ${i + 1}" }, Modifier.weight(1f), color = if (!sounds(plays, i)) colors.text3 else if (on) colors.text else colors.text2, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
+            if (!sounds(plays, i)) Text(if (choice?.always(i) ?: skippedAlways(key, c)) "Always skipped" else "Skipped", color = colors.text3, fontSize = 13.sp)
+            if (choice != null && c.title.isNotBlank()) choice.More(i, c.title)
         }
     }
+}
+
+private fun sounds(plays: List<Boolean>, chapter: Int) = plays.getOrElse(chapter) { true }
+
+@Composable
+private fun skippedAlways(key: EpisodeKey, c: app.subcast.core.Chapter) = model.lists.skippedChapters[key.slug].orEmpty().any { sameChapter(it, c.title) }
+
+/** Which of these chapters play. All, until that is known. */
+@Composable
+fun chapterPlays(key: EpisodeKey, all: List<app.subcast.core.Chapter>): List<Boolean> {
+    val m = model
+    val titles = remember(all) { all.map { it.title } }
+    val found = load(key, titles, m.lists) { titles to m.chaptersPlaying(key, titles) }.value
+    return found?.takeIf { it.first === titles }?.second.orEmpty()
+}
+
+/** What the listener can do while the ticks show. */
+class ChapterChoice(private val m: app.subcast.Model, private val key: EpisodeKey, private val titles: List<String>) {
+    fun play(chapter: Int, on: Boolean) = m.chooseChapter(key, titles, chapter, on)
+    fun always(chapter: Int) = m.lists.skippedChapters[key.slug].orEmpty().any { sameChapter(it, titles[chapter]) }
+
+    @Composable
+    fun More(chapter: Int, title: String) = Box {
+        var open by remember { mutableStateOf(false) }
+        val always = always(chapter)
+        Press(Icons.More, "More for $title", tint = colors.text3) { open = true }
+        DropdownMenu(open, { open = false }, containerColor = colors.raised) {
+            DropdownMenuItem({ Text(if (always) "Stop skipping it in this podcast" else "Always skip in this podcast") }, { open = false; m.skipChapterAlways(key, titles, chapter, !always) },
+                leadingIcon = { androidx.compose.material3.Icon(if (always) Icons.Play else Icons.ChapterNext, null, tint = if (always) colors.ok else colors.place.upNext) })
+        }
+    }
+}
+
+/** The chapters of what is playing, with the button for choosing which of them play. */
+@Composable
+fun ChooseChapters(key: EpisodeKey, podcast: String, all: List<app.subcast.core.Chapter>, plays: List<Boolean>, at: Double, length: Double, open: (Double) -> Unit) = Column {
+    val m = model
+    var choosing by remember(key) { mutableStateOf(false) }
+    val out = plays.count { !it }
+    Row(Modifier.fillMaxWidth().padding(start = 10.dp, bottom = 4.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        val text = if (out == 0 && !choosing) "" else "${all.size - out} of ${all.size} play, ${clock(chaptersLength(all.map { it.start }, plays, length))}"
+        Text(text, Modifier.weight(1f), color = colors.text2, fontSize = 13.sp)
+        if (choosing) Main("Done") { choosing = false } else Quiet("Choose") { choosing = true }
+    }
+    val choice = remember(key, all) { ChapterChoice(m, key, all.map { it.title }) }
+    Chapters(key, podcast, all, at, plays, choice.takeIf { choosing }, open)
 }
 
 /** The country whose charts are shown. */
