@@ -172,7 +172,7 @@ fun MiniPlayer() {
         }
         DropdownMenu(menu, { menu = false }, containerColor = colors.raised) {
             DropdownMenuItem({ Text("Mark as played") }, { menu = false; m.setPlayed(now, true) }, leadingIcon = { Icon(Icons.Check, null) })
-            DropdownMenuItem({ Text("Close and clear Up next") }, { menu = false; p.stop(); m.change { it.clearQueue() } }, leadingIcon = { Icon(Icons.Close, null) })
+            DropdownMenuItem({ Text("Close and clear Up next") }, { menu = false; p.stop(); m.clearQueue() }, leadingIcon = { Icon(Icons.Close, null) })
         }
     }
 }

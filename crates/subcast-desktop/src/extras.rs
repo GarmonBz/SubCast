@@ -312,7 +312,8 @@ impl App {
                 let gone = self.remove_now();
                 self.try_store(|db, _| db.delete_playlist(id, true));
                 if let Some(s) = &mut self.session {
-                    (s.dropped, s.folded) = (Some(id), None);
+                    s.forget_removed();
+                    s.dropped = Some(id);
                 }
                 self.notice = Some(Notice {
                     undo: true,

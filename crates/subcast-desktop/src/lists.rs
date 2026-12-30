@@ -1,10 +1,10 @@
 //! Lists kept on this PC: Up Next, what is in progress and what has been played.
 
 use iced::Task;
-use minuspod_core::{Episode, EpisodeInfo, EpisodeKey, Feed, Listened, Mark};
+use minuspod_core::{Episode, EpisodeInfo, EpisodeKey, Feed, Listened, Mark, put_back};
 
 use crate::{
-    app::{App, Message, Page, Session},
+    app::{App, Message, Notice, Page, Session},
     config::Order,
     playback::Control,
 };
@@ -141,6 +141,32 @@ impl App {
                 list.swap(from, to);
             }
         });
+    }
+
+    /// Empties Up next, and offers to bring it back.
+    pub(crate) fn clear_up_next(&mut self) -> Task<Message> {
+        let Some(s) = self.session.as_mut().filter(|s| !s.up_next.is_empty()) else {
+            return Task::none();
+        };
+        // Only one thing can be taken back at a time.
+        s.forget_removed();
+        s.cleared = s.up_next.clone();
+        let gone = Task::batch([self.remove_now(), self.server_now()]);
+        self.notice = Some(Notice {
+            undo: true,
+            ..Notice::done("Cleared Up next.")
+        });
+        self.change_up_next(Vec::clear);
+        gone
+    }
+
+    pub(crate) fn restore_up_next(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        let mut cleared = std::mem::take(&mut s.cleared);
+        // It may have been started since.
+        cleared.retain(|k| s.now.as_ref().is_none_or(|n| n.key != *k));
+        self.notice = Some(Notice::done("Up next is back."));
+        self.change_up_next(|list| put_back(list, &cleared));
     }
 
     pub(crate) fn change_up_next(&mut self, change: impl FnOnce(&mut Vec<EpisodeKey>)) {

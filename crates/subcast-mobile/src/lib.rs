@@ -957,6 +957,12 @@ impl Server {
         self.change_up_next(Vec::clear)
     }
 
+    /// Brings back what was cleared. What was added since comes after it.
+    pub fn restore_queue(&self, cleared: Vec<EpisodeKey>) -> Result<()> {
+        let cleared: Vec<_> = cleared.into_iter().map(Into::into).collect();
+        self.change_up_next(|list| core::put_back(list, &cleared))
+    }
+
     /// Saves how far the listener is. Returns false for moves of less than a second, which are
     /// no progress and are not saved.
     pub fn save_position(&self, episode: Listed, position: f64, duration: f64) -> Result<bool> {

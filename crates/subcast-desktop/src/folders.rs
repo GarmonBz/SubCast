@@ -286,7 +286,7 @@ impl App {
                 };
                 s.folding = None;
                 // Only one thing can be taken back at a time.
-                s.dropped = None;
+                s.forget_removed();
                 let open = s.page == Page::Folder(id.clone());
                 let gone = Task::batch([self.remove_now(), self.server_now()]);
                 self.try_store(|db, server| db.save_setting(server, FOLDER, &id, None));

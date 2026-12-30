@@ -171,7 +171,7 @@ pub struct Active {
 pub struct Notice {
     pub text: String,
     pub problem: bool,
-    /// Offers to take back a podcast that is about to be removed.
+    /// Offers to take back what was removed, or is about to be.
     pub undo: bool,
 }
 
@@ -306,6 +306,8 @@ pub struct Session {
     pub draft: Option<Playlist>,
     /// A deleted playlist that can still be brought back.
     pub dropped: Option<i64>,
+    /// What was in Up next before it was cleared, to bring it back.
+    pub cleared: Vec<EpisodeKey>,
     pub folders: Vec<Folder>,
     /// The folder being edited.
     pub folding: Option<Folder>,
@@ -411,6 +413,7 @@ impl Session {
             playlists: Vec::new(),
             draft: None,
             dropped: None,
+            cleared: Vec::new(),
             folders: Vec::new(),
             folding: None,
             folded: None,
@@ -429,6 +432,12 @@ impl Session {
 }
 
 impl Session {
+    /// Only one thing can be taken back at a time.
+    pub(crate) fn forget_removed(&mut self) {
+        (self.dropped, self.folded) = (None, None);
+        self.cleared.clear();
+    }
+
     /// What the open podcast page should list.
     fn episode_query(&self) -> Option<EpisodeQuery> {
         let Page::Podcast(slug) = &self.page else {
@@ -851,7 +860,9 @@ impl App {
         // Problems stay until they are closed. An offer to bring back a podcast has its own end.
         if let Some(n) = self.notice.as_ref().filter(|n| {
             let s = self.session.as_ref();
-            let kept = s.is_some_and(|s| s.dropped.is_some() || s.folded.is_some());
+            let kept = s.is_some_and(|s| {
+                s.dropped.is_some() || s.folded.is_some() || !s.cleared.is_empty()
+            });
             !n.problem && (!n.undo || kept)
         }) {
             let read = iced::time::every(Duration::from_secs(7)).with(n.text.clone());
@@ -1632,7 +1643,7 @@ impl App {
             Event::Queue(key, place) => self.queue(key, place),
             Event::Unqueue(key) => self.unqueue(&key),
             Event::MoveInQueue(key, by) => self.move_in_queue(&key, by),
-            Event::ClearQueue => self.change_up_next(Vec::clear),
+            Event::ClearQueue => return self.clear_up_next(),
             Event::SetPlayed(key, played) => {
                 let next = self.set_played(key, played);
                 if played {
@@ -1681,6 +1692,10 @@ impl App {
                 }
                 if let Some(folder) = s.folded.take() {
                     self.unfold(folder);
+                    return Task::none();
+                }
+                if !s.cleared.is_empty() {
+                    self.restore_up_next();
                     return Task::none();
                 }
                 let text = match s.server.waiting.take() {

@@ -864,6 +864,17 @@ class Model(val app: Application) {
         tell(if (first) "Plays next" else "Added to Up next")
     }
 
+    fun clearQueue() {
+        val all = lists.upNext.map { it.key }
+        if (all.isEmpty()) return
+        change { it.clearQueue() }
+        offerUndo("Cleared Up next.") {
+            // It may have been started since.
+            val playing = player.now?.key
+            change { s -> s.restoreQueue(all.filter { it != playing }) }
+        }
+    }
+
     fun queueAll(all: List<Listed>) {
         change { s -> all.forEach { s.queue(it, false) } }
         tell("Added ${episodes(all.size)} to Up next")
