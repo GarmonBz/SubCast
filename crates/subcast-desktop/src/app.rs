@@ -256,6 +256,8 @@ pub struct Session {
     /// Started but not finished, last played first.
     pub unfinished: Vec<EpisodeKey>,
     pub up_next: Vec<EpisodeKey>,
+    /// What was started last on any device, as far as the player here has dealt with it.
+    pub handed: Option<EpisodeKey>,
     pub known: HashMap<EpisodeKey, EpisodeInfo>,
     pub now: Option<Now>,
     /// The preview that is in the player.
@@ -373,6 +375,7 @@ impl Session {
             listened: HashMap::new(),
             unfinished: Vec::new(),
             up_next: Vec::new(),
+            handed: None,
             known: HashMap::new(),
             now: None,
             side: Side::default(),

@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.content.edit
 import app.subcast.core.EpisodeKey
+import app.subcast.core.Listed
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -166,6 +167,13 @@ class Settings(context: Context) {
             putBoolean("deletePlayedFiles", v.deletePlayedFiles)
             putBoolean("swipeFirst", v.swipeFirst)
         }
+    fun remember(e: Listed) { last = listOf(e.key.slug, e.key.episodeId, e.title, e.podcast) }
+
+    /** What was started last on any device, as far as the player here has dealt with it. */
+    var handed: String
+        get() = saved.getString("handed", "")!!
+        set(v) = saved.edit { putString("handed", v) }
+
     /** What played last, to go on from the headset or the lock screen. */
     var last: List<String>
         get() = saved.getString("last", "")!!.split('\n').takeIf { it.size == 4 }.orEmpty()

@@ -25,6 +25,8 @@ const PLAYLIST: &str = "playlist";
 /// When an episode was heard to its end. Unfinished ones are known from their progress.
 const HEARD: &str = "heard";
 const CLEARED: &str = "history-cleared";
+/// The episode that was started last, on any device. There is one, under the name "now".
+const PLAYING: &str = "playing";
 
 pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -98,6 +100,28 @@ impl Store {
     /// Another value means that a device has added or removed a podcast.
     pub fn podcasts_version(&self, server: &str) -> Result<Option<String>> {
         Ok(self.settings(server, PODCASTS)?.remove("changed"))
+    }
+
+    /// The episode that was started last, here or on another device.
+    pub fn playing(&self, server: &str) -> Result<Option<EpisodeKey>> {
+        let json = self.settings(server, PLAYING)?.remove("now");
+        let value = json.map(|j| from_json::<Value>(&j)).transpose()?;
+        Ok(value.as_ref().and_then(episode))
+    }
+
+    /// Tells the other devices what plays here, so that they can go on with it. Returns whether that
+    /// is news. Files of the listener's own are on no other device, so nobody hears of them.
+    pub fn set_playing(&self, server: &str, key: &EpisodeKey) -> Result<bool> {
+        if key.slug == FILES || self.playing(server)?.as_ref() == Some(key) {
+            return Ok(false);
+        }
+        let known = self.known(server)?.remove(key);
+        let (title, podcast, duration) =
+            known.map_or_else(Default::default, |k| (k.title, k.podcast, k.duration));
+        let value = json!({ "slug": key.slug, "episodeId": key.episode_id, "title": title,
+            "podcast": podcast, "duration": duration });
+        self.save_setting(server, PLAYING, "now", Some(&value.to_string()))?;
+        Ok(true)
     }
 
     /// Changes a setting, or deletes it.
@@ -558,6 +582,11 @@ fn apply(tx: &Transaction, server: &str, t: &Thing) -> Result<()> {
                  ON CONFLICT (server, slug, episode_id) DO UPDATE SET at = max(at, excluded.at)",
                 params![server, key.slug, key.episode_id, to_julian(at)],
             )?;
+        }
+        (PLAYING, Some(v)) => {
+            if let Some(key) = episode(v) {
+                name(tx, server, &key, v)?;
+            }
         }
         (CLEARED, Some(v)) => {
             tx.execute(

@@ -465,6 +465,45 @@ async fn history_and_settings_are_shared() {
 }
 
 #[tokio::test]
+async fn devices_know_which_episode_was_started_last() {
+    let (address, _dir) = service().await;
+    let (pc, phone) = (Device::new(&address), Device::new(&address));
+    let playing = |d: &Device| d.store.playing(POD).unwrap().map(|k| k.episode_id);
+    let start = |d: &Device, id: &str| {
+        let news = d.store.set_playing(POD, &key(id)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        news
+    };
+    pc.listen("1", 100.0);
+    assert!(start(&pc, "1"));
+    assert!(!start(&pc, "1"), "it is told once");
+    round(&[&pc, &phone]).await;
+    assert_eq!(playing(&phone).as_deref(), Some("1"));
+    assert_eq!(
+        phone.store.known(POD).unwrap()[&key("1")].title,
+        "Episode 1"
+    );
+    assert_eq!((pc.sync().await, phone.sync().await), (None, None));
+
+    // Both start something offline. The later one counts, whoever syncs first.
+    start(&phone, "2");
+    start(&pc, "3");
+    round(&[&phone, &pc]).await;
+    assert_eq!(
+        (playing(&pc), playing(&phone)),
+        (Some("3".into()), Some("3".into()))
+    );
+
+    // Own files stay a secret of this device.
+    let file = EpisodeKey {
+        slug: FILES.into(),
+        episode_id: "a".into(),
+    };
+    assert!(!pc.store.set_playing(POD, &file).unwrap());
+    assert_eq!(playing(&pc).as_deref(), Some("3"));
+}
+
+#[tokio::test]
 async fn an_emptied_service_gets_the_things_again() {
     let (address, _dir) = service().await;
     let pc = Device::new(&address);

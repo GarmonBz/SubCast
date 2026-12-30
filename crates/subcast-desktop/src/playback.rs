@@ -86,6 +86,8 @@ pub struct Now {
     heard: (f64, f64, f64),
     /// When it was last known to be what the server has. None if that was never asked.
     looked: Option<Instant>,
+    /// Whether the other devices were told that it plays here.
+    told_others: bool,
 }
 
 /// When the sound is to stop by itself.
@@ -379,11 +381,53 @@ impl App {
     /// Puts the episode from last time back in the player bar, paused.
     pub(crate) fn restore_last_played(&mut self) -> Task<Message> {
         self.load_lists();
+        // Only what another device starts from now on takes its place.
+        if let (Some(s), Some(db)) = (&mut self.session, &self.store) {
+            s.handed = db.playing(s.client.address()).unwrap_or_default();
+        }
         let last = self.session.as_ref().and_then(|s| s.unfinished.first());
         match last.cloned() {
             Some(key) => self.open_episode(key, false),
             None => Task::none(),
         }
+    }
+
+    /// Tells the other devices what has just started here, so that they can go on with it.
+    fn tell_others(&mut self) {
+        let (Some(s), Some(db)) = (&mut self.session, &self.store) else {
+            return;
+        };
+        let Some(now) = &s.now else { return };
+        let server = s.client.address();
+        let told = db.set_playing(server, &now.key).and_then(|news| {
+            s.handed = db.playing(server)?;
+            Ok(news)
+        });
+        match told {
+            Ok(news) => s.sync.wanted |= news,
+            Err(e) => self.problem(e),
+        }
+    }
+
+    /// Puts the episode that another device has started into the player bar, paused, to go on with it
+    /// here. What plays here right now is never replaced.
+    pub(crate) fn take_over(&mut self) -> Task<Message> {
+        let (Some(s), Some(db)) = (&mut self.session, &self.store) else {
+            return Task::none();
+        };
+        let Ok(Some(key)) = db.playing(s.client.address()) else {
+            return Task::none();
+        };
+        // One that was heard before may only be reported as unfinished again a little later.
+        let done = s.listened.get(&key).is_some_and(|l| l.finished);
+        if s.handed.as_ref() == Some(&key) || s.marking.is_some() || done {
+            return Task::none();
+        }
+        s.handed = Some(key.clone());
+        if s.now.as_ref().is_some_and(|n| n.playing || n.key == key) {
+            return Task::none();
+        }
+        self.open_episode(key, false)
     }
 
     fn load(&mut self, key: EpisodeKey, play: bool) -> Task<Message> {
@@ -484,6 +528,7 @@ impl App {
             clock: None,
             heard: (0.0, 0.0, 0.0),
             looked: play.then(Instant::now),
+            told_others: false,
             key,
         });
         self.apply_effects();
@@ -710,6 +755,8 @@ impl App {
         (now.playing, now.waiting) = (state.playing, state.waiting);
         let heard = state.playing && !state.waiting && std::mem::take(&mut now.queued);
         let heard = heard.then(|| now.key.clone());
+        let starts = state.playing && !state.waiting && !now.told_others;
+        now.told_others = state.playing && (starts || now.told_others);
         let real = now.listen(&state);
         let before = std::mem::replace(&mut now.position, state.position);
         now.duration = state.duration.unwrap_or(now.duration);
@@ -738,6 +785,9 @@ impl App {
         }
         if let Some(key) = heard {
             self.unqueue(&key);
+        }
+        if starts {
+            self.tell_others();
         }
         let now = self.session.as_ref().and_then(|s| s.now.as_ref());
         if now.is_some_and(|n| n.heard.0 >= NOTE_EVERY || !n.playing || ended) {

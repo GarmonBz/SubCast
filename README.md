@@ -132,6 +132,10 @@ changes come in every 30 seconds. Who has the sync service keeps it until pressi
 the Sync page of each device, and can go back there. Clearing the listening data in MinusPod also clears
 positions, played marks and Up next in SubCast.
 
+What was started last on one device is ready in the player of the others after their next sync, paused and at
+the same place, so listening goes on there with one click. Nothing that plays is ever interrupted by that, and
+own files stay out of it.
+
 Episodes play from the file on this PC if there is one, and are streamed from the server otherwise. Both
 share one position. Stars, bookmarks, playlists, history, the archive and what was deleted from the server are
 synced too. The downloads stay on this PC.

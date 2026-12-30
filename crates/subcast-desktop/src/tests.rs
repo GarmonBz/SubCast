@@ -1555,6 +1555,61 @@ fn sync_follows_other_devices_without_talking_back() {
 }
 
 #[test]
+fn what_another_device_starts_is_ready_to_go_on_with_here() {
+    use crate::sync::SyncEvent;
+    let (mut app, _dir) = playing_app();
+    let db = app.store.clone().unwrap();
+    let server = app.session.as_ref().unwrap().client.address().to_owned();
+    // What plays here is what the others hear of.
+    assert_eq!(db.playing(&server).unwrap(), Some(key("1")));
+    let elsewhere = |app: &mut App, id: &str, finished: bool| {
+        let info = EpisodeInfo {
+            key: key(id),
+            title: format!("Episode {id}"),
+            podcast: "Night Freight".into(),
+            duration: Some(600.0),
+        };
+        db.save_known(&server, &info).unwrap();
+        let l = Listened {
+            position: if finished { 0.0 } else { 300.0 },
+            duration: 600.0,
+            finished,
+        };
+        db.save_listened(&server, &key(id), l).unwrap();
+        db.set_playing(&server, &key(id)).unwrap();
+        let changed = Ok(Some(vec![key(id)]));
+        let _ = app.event(Event::Sync(SyncEvent::Finished(changed)));
+    };
+    let shown = |app: &App| (now(app).key.clone(), now(app).position, now(app).playing);
+
+    // It never interrupts, and does not wait for the pause either.
+    elsewhere(&mut app, "2", false);
+    assert_eq!(shown(&app), (key("1"), 100.0, true));
+    let _ = app.control(Control::Pause);
+    let state = report(&app, 100.0, false);
+    let _ = app.heard(state);
+    let _ = app.event(Event::Sync(SyncEvent::Finished(Ok(Some(vec![])))));
+    assert_eq!(now(&app).key, key("1"));
+
+    // While paused, the other episode comes, paused and at its place.
+    elsewhere(&mut app, "3", false);
+    assert_eq!(shown(&app), (key("3"), 300.0, false));
+    assert_eq!(saved(&app, "1").unwrap().position, 100.0);
+
+    // Not one that is over, until it is heard once more.
+    elsewhere(&mut app, "4", true);
+    assert_eq!(now(&app).key, key("3"));
+    elsewhere(&mut app, "4", false);
+    assert_eq!(shown(&app), (key("4"), 300.0, false));
+
+    // Going on here makes it this device's again.
+    let _ = app.play(key("1"));
+    let state = report(&app, 100.0, true);
+    let _ = app.heard(state);
+    assert_eq!(db.playing(&server).unwrap(), Some(key("1")));
+}
+
+#[test]
 fn sync_explains_itself_and_asks_for_the_service_only_when_needed() {
     use crate::sync::SyncEvent;
     let (mut app, _dir) = app();

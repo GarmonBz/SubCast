@@ -96,14 +96,14 @@ fun Model.item(e: Listed, extras: android.os.Bundle = android.os.Bundle()): Medi
         .build()
 }
 
-/** The episode to play and where to start, in milliseconds. */
-suspend fun Model.playable(e: Listed): Pair<MediaItem, Long> {
+/** The episode to play and where to start, in milliseconds. If it starts `paused`, going back a little is for later. */
+suspend fun Model.playable(e: Listed, paused: Boolean = false): Pair<MediaItem, Long> {
     if (!preview(e.key)) keepPlace(e.key)
     val item = item(e)
     val heard = lists.listened[e.key]?.takeIf { !it.finished }
     val at = heard?.position ?: 0.0
     if (at <= 0) return item to show(e.key.slug).skipFirst * 1000L
-    val back = rewind(e.key)
+    val back = if (paused) 0.0 else rewind(e.key)
     return item to ((at - back).coerceAtLeast(0.0) * 1000).toLong()
 }
 
@@ -207,6 +207,17 @@ class PlayerLink(private val model: Model) {
             return@use
         }
         c.play()
+    }
+
+    /** Puts an episode here without playing it, unless something plays by then. */
+    fun show(e: Listed) = use { c ->
+        model.scope.launch {
+            if (c.playWhenReady || now?.key == e.key) return@launch
+            val (item, from) = model.playable(e, paused = true)
+            if (!c.isConnected || c.playWhenReady) return@launch
+            c.setMediaItem(item, from)
+            c.prepare()
+        }
     }
 
     fun toggle() = use { c ->
@@ -583,7 +594,8 @@ class PlaybackService : MediaLibraryService() {
             stayAwake()
             val e = player.currentMediaItem?.listed() ?: return
             if (!isPlaying) return save()
-            model.settings.last = listOf(e.key.slug, e.key.episodeId, e.title, e.podcast)
+            model.settings.remember(e)
+            model.tellOthers(e)
             // It leaves Up next only once it really plays.
             if (model.lists.upNext.any { it.key == e.key }) model.change { it.unqueue(e.key) }
         }

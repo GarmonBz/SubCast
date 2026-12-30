@@ -1050,6 +1050,28 @@ impl Server {
         Ok(changed.map(|keys| keys.into_iter().map(Into::into).collect()))
     }
 
+    /// The episode that was started last, here or on another device.
+    pub fn playing(&self) -> Result<Option<Listed>> {
+        let server = self.client.address();
+        let Some(key) = self.store.playing(server)? else {
+            return Ok(None);
+        };
+        let known = self.store.known(server)?.remove(&key);
+        Ok(known.map(|k| Listed {
+            key: key.into(),
+            title: k.title,
+            podcast: k.podcast,
+            duration: k.duration,
+        }))
+    }
+
+    /// Tells the other devices what plays here. Returns whether that is news.
+    pub fn set_playing(&self, episode: Listed) -> Result<bool> {
+        self.remember(&episode)?;
+        let key = episode.key.into();
+        Ok(self.store.set_playing(self.client.address(), &key)?)
+    }
+
     /// Another value means that a device has added or removed a podcast.
     pub fn podcasts_version(&self) -> Result<Option<String>> {
         Ok(self.store.podcasts_version(self.client.address())?)

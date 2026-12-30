@@ -1046,6 +1046,7 @@ class Model(val app: Application) {
                 if (s !== server) return@launch
                 sync = SyncState.Done
                 follow(changed)
+                takeOver()
             } catch (e: SubCastException) {
                 sync = when {
                     e is SubCastException.NotFound && (settings.syncService.isEmpty() || settings.syncResting) -> SyncState.Unavailable
@@ -1074,6 +1075,39 @@ class Model(val app: Application) {
         if (key != null && key in changed && !player.playing) {
             lists.listened[key]?.let { player.seekTo(it.position) }
         }
+    }
+
+    /** Tells the other devices what plays here, so that they can go on with it. */
+    fun tellOthers(e: Listed) = scope.launch {
+        val s = server ?: return@launch
+        try {
+            val (news, last) = withContext(database) { s.setPlaying(e) to s.playing() }
+            last?.let { settings.handed = it.key.slug + "/" + it.key.episodeId }
+            if (news) syncWanted.trySend(Unit)
+        } catch (e: SubCastException) {
+            tell(e.text())
+        }
+    }
+
+    /**
+     * Puts the episode that another device has started into the player, paused, to go on with it here.
+     * What plays here right now is never replaced. While nobody looks, only the widget and the headset
+     * go over to it, and the player follows when the app is opened.
+     */
+    private suspend fun takeOver() {
+        val s = server ?: return
+        val e = withContext(database) { runCatching { s.playing() }.getOrNull() } ?: return
+        val id = e.key.slug + "/" + e.key.episodeId
+        if (id == settings.handed || marking != null || player.away != null) return
+        if (player.playing || onAir?.playing == true || player.now?.key == e.key) { settings.handed = id; return }
+        // One that was heard before may only be reported as unfinished again a little later.
+        if (lists.listened[e.key]?.finished == true) return
+        settings.remember(e)
+        if (!visible) return
+        settings.handed = id
+        // The server would start to work on a preview. That can wait until somebody wants to hear it.
+        val early = downloadOf(e.key) == null && withContext(Dispatchers.IO) { runCatching { s.playsEarly(e.key) }.getOrDefault(false) }
+        if (!early) player.show(e)
     }
 
     private suspend fun syncLoop() {
