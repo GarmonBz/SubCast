@@ -4133,6 +4133,39 @@ fn folders_and_panel(light: bool) {
     let _ = app.event(Event::Play(key("1")));
     app.close_player();
     shot(&app, "panel-set", usual);
+    // The longest line under a title still fits.
+    let s = app.session.as_mut().unwrap();
+    for e in &mut s.episodes {
+        e.published = Some("2026-12-24T12:00:00Z".into());
+        e.time_saved = 732.0;
+    }
+    for id in ["1", "2"] {
+        let half = Listened {
+            position: 900.0,
+            duration: 4623.0,
+            finished: false,
+        };
+        s.listened.insert(key(id), half);
+    }
+    shot(&app, "panel-long", usual);
+    // What a button does stands above it, also at the top of the window.
+    for (name, at) in [("tip", [827.0, 298.0]), ("tip-top", [1252.0, 36.0])] {
+        let mut ui = ui(&app);
+        ui.point_at(iced::Point::from(at));
+        let picture = ui.snapshot(&theme::theme(&app)).unwrap();
+        if let Some(dir) = std::env::var_os("SUBCAST_SHOTS") {
+            let file = PathBuf::from(dir).join(format!("{name}{end}"));
+            assert!(picture.matches_image(file).unwrap(), "{name} changed");
+        }
+    }
+    shot(&app, "panel-wide", [1600.0, 820.0]);
+    // On the page of one episode the podcast's name gives way.
+    let s = app.session.as_mut().unwrap();
+    let feed = s.feeds.iter_mut().find(|f| f.slug == NIGHT).unwrap();
+    feed.title = "Night Freight with the people of the yard and everybody who works there".into();
+    let _ = app.event(Event::Open(Page::Episode(key("1"))));
+    shot(&app, "long-name", [1100.0, 700.0]);
+    shot(&app, "long-name-wide", [1700.0, 700.0]);
     shot(&app, "panel-small", small);
     let _ = app.event(Event::Open(Page::Settings));
     shot(&app, "settings-tall", [1280.0, 1700.0]);
@@ -4374,4 +4407,16 @@ fn a_copy_on_this_pc_is_replaced_once_the_server_evened_it_out() {
     assert!(!app.session.as_ref().unwrap().active.contains_key(&here));
     let _ = app.event(Event::Evened(vec![evened(&here, true)]));
     assert!(app.session.as_ref().unwrap().active.contains_key(&here));
+}
+
+#[test]
+fn a_long_name_is_shortened() {
+    use crate::view::shorten;
+    assert_eq!(shorten("Night Freight", 200.0), "Night Freight");
+    assert_eq!(
+        shorten("Night Freight with friends", 95.0),
+        "Night Freight…"
+    );
+    assert_eq!(shorten("Night Freight", 20.0), "");
+    assert_eq!(shorten("Night Freight", -5.0), "");
 }

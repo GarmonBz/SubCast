@@ -90,7 +90,8 @@ pub fn icon_btn<'a>(icon: svg::Svg<'a>, tip: &'a str, on: Event) -> El<'a> {
     let tip = container(t(tip, 12, TEXT))
         .padding([4, 8])
         .style(theme::panel(RAISED, 4.0));
-    tooltip(b, tip, tooltip::Position::Bottom).into()
+    // Below the button the pointer would cover it.
+    tooltip(b, tip, tooltip::Position::Top).into()
 }
 
 /// A search box with a cross at its far right, which empties it.
@@ -1761,6 +1762,28 @@ fn saved(s: &Session) -> El<'_> {
 /// Room for eight icon buttons.
 const BUTTONS_WIDTH: f32 = 8.0 * 34.0 + 7.0 * 2.0;
 const SHORT_WIDTH: f32 = 5.0 * 34.0 + 4.0 * 2.0;
+/// The bar of a started episode, with the space beside it.
+const BAR_ROOM: f32 = 96.0 + 8.0;
+/// A podcast's name gets this much before anything else is left out.
+const NAME_ROOM: f32 = 150.0;
+
+/// About how wide small text is. Rather too much than too little.
+fn wide(text: &str) -> f32 {
+    text.chars().count() as f32 * 6.3
+}
+
+/// The text, or as much of it as there is room for.
+pub fn shorten(text: &str, room: f32) -> String {
+    if wide(text) <= room {
+        return text.to_owned();
+    }
+    let fits = (room / 6.3) as usize;
+    if fits < 5 {
+        return String::new();
+    }
+    let start: String = text.chars().take(fits - 1).collect();
+    format!("{}…", start.trim_end())
+}
 
 pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> {
     // Rows of the combined recents feed belong to another feed.
@@ -1903,23 +1926,50 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
         some.then(|| t(text, 13, color).wrapping(Wrapping::None))
     };
     let state = if short { label.clone() } else { String::new() };
-    let details = row![
-        word(state, color),
-        word(from.unwrap_or_default(), TEXT2),
-        word(date, TEXT2),
-        // The time that is left has its bar beside it.
-        row![heard_bar(s, &key), word(length, TEXT2)].spacing(8),
-        word(cut, CUT),
-        word(archived.into(), TEXT3),
-        word(e.error.clone().unwrap_or_default(), DANGER_TEXT),
-    ];
+    let (from, error) = (
+        from.unwrap_or_default(),
+        e.error.clone().unwrap_or_default(),
+    );
+    let line = {
+        let key = key.clone();
+        let started = s.listened.get(&key).is_some_and(|l| !l.finished);
+        move |room: f32| {
+            // What must be seen whole comes first, then the podcast's name and the bar.
+            let parts = [&state, &date, &length, &cut, archived];
+            let used = parts.iter().filter(|p| !p.is_empty()).count() as f32;
+            let rest: f32 = parts.iter().map(|p| wide(p)).sum::<f32>() + used * 14.0;
+            let name = wide(&from).min(NAME_ROOM);
+            let tight = room < rest + name;
+            let bar = started && room >= rest + name + BAR_ROOM;
+            let left = room - rest - if bar { BAR_ROOM } else { 0.0 };
+            let from = shorten(&from, left);
+            let state = match state.as_str() {
+                "Ready on server" if tight => "On server".into(),
+                _ => state.clone(),
+            };
+            let bar = bar.then(|| heard_bar(s, &key)).flatten();
+            row![
+                word(state, color),
+                word(from, TEXT2),
+                word(date.clone(), TEXT2),
+                // The time that is left has its bar beside it.
+                row![bar, word(length.clone(), TEXT2)].spacing(8),
+                word(cut.clone(), CUT),
+                // The button to take it out again says so too.
+                (!tight).then(|| word(archived.into(), TEXT3)).flatten(),
+                word(error.clone(), DANGER_TEXT),
+            ]
+            .spacing(if tight { 10 } else { 14 })
+        }
+    };
+    let details = responsive(move |size| line(size.width).into()).height(18);
     let names = column![
         title(
             &e.title,
             &key,
             if current { s.paint(&key).ink } else { TEXT }
         ),
-        container(details.spacing(14)).width(Fill).clip(true)
+        container(details).width(Fill).clip(true)
     ]
     .spacing(2);
     let cells = row![
