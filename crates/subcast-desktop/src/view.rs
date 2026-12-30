@@ -82,10 +82,15 @@ pub fn btn<'a>(label: &'a str, kind: Kind, on: Option<Message>) -> El<'a> {
 }
 
 pub fn icon_btn<'a>(icon: svg::Svg<'a>, tip: &'a str, on: Event) -> El<'a> {
+    icon_switch(icon, tip, on, false)
+}
+
+/// One that is lit while something is on.
+pub fn icon_switch<'a>(icon: svg::Svg<'a>, tip: &'a str, on: Event, lit: bool) -> El<'a> {
     use iced::widget::tooltip;
     let b = button(icon)
         .padding(8)
-        .style(theme::btn(Kind::Quiet(false)))
+        .style(theme::btn(Kind::Quiet(lit)))
         .on_press(Message::Ui(on));
     let tip = container(t(tip, 12, TEXT))
         .padding([4, 8])

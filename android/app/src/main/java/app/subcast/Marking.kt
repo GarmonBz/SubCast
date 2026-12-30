@@ -3,6 +3,7 @@ package app.subcast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
 import app.subcast.core.EpisodeKey
 import app.subcast.core.Span
 import app.subcast.core.Spot
@@ -10,6 +11,7 @@ import app.subcast.core.Spots
 import app.subcast.core.SubCastException
 import app.subcast.core.Wave
 import app.subcast.core.closeView
+import app.subcast.ui.image
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -90,6 +92,10 @@ class Marking(private val model: Model, val key: EpisodeKey) {
     var near by mutableStateOf<Wave?>(null)
         private set
     private var looking: Job? = null
+    /** The tones there, once they are known and if they are to be shown. */
+    var tones by mutableStateOf<ImageBitmap?>(null)
+        private set
+    private var listening: Job? = null
 
     /** Not while an end is dragged, as the picture must not move under the finger. */
     private fun look() {
@@ -97,13 +103,26 @@ class Marking(private val model: Model, val key: EpisodeKey) {
         val new = marks.spot?.let { closeView(Span(it.start, it.end), length, view) }
         if (new == view) return
         looking?.cancel()
+        listening?.cancel()
+        listening = null
         view = new
         near = null
+        tones = null
+        lookAtTones()
         val server = model.server
         if (new == null || server == null) return
         looking = model.scope.launch {
             // Without it, the ends can still be moved.
             near = try { server.closeUp(key, model.downloadOf(key)?.path, length, new) } catch (_: SubCastException) { null }
+        }
+    }
+
+    fun lookAtTones() {
+        val (server, part) = (model.server ?: return) to (view ?: return)
+        if (!model.prefs.spectrum || tones != null || listening?.isActive == true) return
+        listening = model.scope.launch {
+            // Without them, the waveform stays.
+            tones = try { server.spectrumNear(key, model.downloadOf(key)?.path, model.player.duration, part)?.image() } catch (_: SubCastException) { null }
         }
     }
 

@@ -264,6 +264,15 @@ class Model(val app: Application) {
     fun setAppearance(new: Look) { settings.look = new; look = new; refreshWidgets() }
     fun paint(new: Accent) { settings.accent = new; accent = new; refreshWidgets() }
 
+    /** Changes between how loud an episode is and which tones it has. */
+    fun showSpectrum(on: Boolean) {
+        set(prefs.copy(spectrum = on))
+        marking?.lookAtTones()
+        val now = player.now ?: return
+        if (on && marking?.view == null && downloadOf(now.key) == null)
+            tell("Download the episode to see the spectrum of all of it. Beside an ad that you mark it shows without that.")
+    }
+
     fun set(new: Prefs) {
         val archive = new.archiveAfter != prefs.archiveAfter || new.archiveStarred != prefs.archiveStarred
         settings.prefs = new

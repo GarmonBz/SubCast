@@ -177,6 +177,15 @@ impl Store {
                 bodies BLOB NOT NULL,
                 PRIMARY KEY (server, slug, episode_id)
             ) STRICT;
+            -- The tones of downloaded episodes. The size is that of the file.
+            CREATE TABLE IF NOT EXISTS spectra (
+                server TEXT NOT NULL,
+                slug TEXT NOT NULL,
+                episode_id TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                levels BLOB NOT NULL,
+                PRIMARY KEY (server, slug, episode_id)
+            ) STRICT;
             -- Episodes that were played while the server was still at work on them: how far, and
             -- which ads were cut by then.
             CREATE TABLE IF NOT EXISTS early (

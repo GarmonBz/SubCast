@@ -2,18 +2,9 @@
 
 use std::{fs::File, path::Path, path::PathBuf};
 
-use symphonia::core::{
-    audio::SampleBuffer,
-    codecs::DecoderOptions,
-    errors::Error as SoundError,
-    formats::{SeekMode, SeekTo},
-    io::MediaSourceStream,
-    probe::Hint,
-    units::Time,
-};
-
 use crate::{
     Client, EpisodeKey, Error, Result, Wave,
+    spectrum::play,
     wave::{Cuts, QUIET, spans},
 };
 
@@ -130,53 +121,20 @@ fn heard(
 
 /// Measures a part of an audio file. None if it cannot be read.
 fn measure(path: &Path, view: (f64, f64)) -> Option<Vec<f32>> {
-    let mut hint = Hint::new();
-    hint.with_extension(path.extension()?.to_str()?);
-    let source = MediaSourceStream::new(Box::new(File::open(path).ok()?), Default::default());
-    let found = symphonia::default::get_probe()
-        .format(&hint, source, &Default::default(), &Default::default())
-        .ok()?;
-    let mut file = found.format;
-    let track = file.default_track()?;
-    let (id, base) = (track.id, track.codec_params.time_base?);
-    let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
-        .ok()?;
-    // The decoder needs a moment to find its feet.
-    let to = SeekTo::Time {
-        time: Time::from((view.0 - 0.5).max(0.0)),
-        track_id: Some(id),
-    };
-    file.seek(SeekMode::Accurate, to).ok()?;
+    let kind = path.extension()?.to_str()?;
+    let source = Box::new(File::open(path).ok()?);
     let mut loud = vec![0.0_f32; ((view.1 - view.0) * PER_SECOND).round() as usize];
-    while let Ok(packet) = file.next_packet() {
-        if packet.track_id() != id {
-            continue;
-        }
-        let time = base.calc_time(packet.ts());
-        let start = time.seconds as f64 + time.frac;
-        if start >= view.1 {
-            break;
-        }
-        let sound = match decoder.decode(&packet) {
-            Ok(sound) => sound,
-            // A damaged spot. The rest may be fine.
-            Err(SoundError::DecodeError(_)) => continue,
-            Err(_) => break,
-        };
-        let spec = *sound.spec();
-        let mut buffer = SampleBuffer::<f32>::new(sound.capacity() as u64, spec);
-        buffer.copy_interleaved_ref(sound);
-        let frames = buffer.samples().chunks(spec.channels.count().max(1));
-        for (i, frame) in frames.enumerate() {
-            let at = start + i as f64 / f64::from(spec.rate.max(1)) - view.0;
+    play(source, kind, view.0, |start, rate, wide, samples| {
+        for (i, frame) in samples.chunks(wide).enumerate() {
+            let at = start + i as f64 / f64::from(rate) - view.0;
             if at >= 0.0
                 && let Some(piece) = loud.get_mut((at * PER_SECOND) as usize)
             {
                 *piece = frame.iter().fold(*piece, |a, b| a.max(b.abs()));
             }
         }
-    }
+        start < view.1
+    })?;
     Some(loud)
 }
 

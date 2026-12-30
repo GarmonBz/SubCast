@@ -14,7 +14,7 @@ use iced::{
     alignment,
 };
 
-use minuspod_core::{Marks as ChapterMarks, TabStyle, chapter_marks, close_times};
+use minuspod_core::{Marks as ChapterMarks, Spectrum, TabStyle, chapter_marks, close_times};
 
 use crate::{
     format,
@@ -80,6 +80,8 @@ pub struct Timeline<'a, Message> {
     close: bool,
     /// The sound as heard and as not heard.
     sound: Option<[Handle; 2]>,
+    /// If the sound is shown by its tones. Then nothing may lie on it and change its colours.
+    toned: bool,
     paint: Paint,
     /// What the bar lies on.
     ground: Color,
@@ -107,6 +109,7 @@ pub fn timeline<'a, Message>(
         marks: None,
         view: None,
         close: false,
+        toned: false,
         sound,
         paint,
         ground,
@@ -126,6 +129,11 @@ struct State {
 impl<'a, Message> Timeline<'a, Message> {
     pub fn marks(mut self, marks: Marks<'a, Message>) -> Self {
         self.marks = Some(marks);
+        self
+    }
+
+    pub fn toned(mut self, toned: bool) -> Self {
+        self.toned = toned;
         self
     }
 
@@ -479,6 +487,9 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
             }
             if self.close {
                 self.draw_times(renderer, bounds);
+                if self.toned {
+                    self.draw_scale(renderer, bounds);
+                }
             } else {
                 self.draw_marks(renderer, bounds);
                 self.draw_frame(renderer, bounds);
@@ -590,6 +601,20 @@ impl<Message> Timeline<'_, Message> {
         }
     }
 
+    /// How high the tones at the top and at the bottom are.
+    fn draw_scale(&self, renderer: &mut Renderer, bounds: Rectangle) {
+        const WIDE: f32 = 34.0;
+        const HIGH: f32 = 13.0;
+        let [high, low] = Spectrum::ENDS;
+        let top = bounds.y + ABOVE;
+        for (text, y) in [(high, top), (low, top + CLOSE - HIGH)] {
+            let at = Point::new(bounds.x + bounds.width - WIDE, y);
+            let place = Rectangle::new(at, Size::new(WIDE, HIGH));
+            quad(renderer, place, 2.0, 0.0, Color::BLACK.scale_alpha(0.55));
+            write(renderer, text, 9.0, FONT, place, Color::WHITE);
+        }
+    }
+
     /// Where a part lies in the whole episode.
     fn framing(&self, (from, to): (f64, f64), bounds: Rectangle) -> (f32, f32) {
         const LEAST: f32 = 10.0;
@@ -653,7 +678,9 @@ impl<Message> Timeline<'_, Message> {
         };
         for (_, from, to) in m.offers.iter().filter(|o| seen(o.1, o.2)) {
             let r = place(*from, *to);
-            fill(r.x, r.y, r.width, r.height, 0.0, color.scale_alpha(0.12));
+            if !self.toned {
+                fill(r.x, r.y, r.width, r.height, 0.0, color.scale_alpha(0.12));
+            }
             let (mut x, mut y) = (0.0, 0.0);
             while x < r.width {
                 let wide = 4.0_f32.min(r.width - x);
@@ -680,7 +707,14 @@ impl<Message> Timeline<'_, Message> {
                 (_, true) => 0.5,
                 _ => 0.3,
             };
-            fill(r.x, r.y, r.width, r.height, 0.0, color.scale_alpha(alpha));
+            if self.toned {
+                fill(r.x, r.y, r.width, 2.0, 0.0, color);
+                fill(r.x, r.y + r.height - 2.0, r.width, 2.0, 0.0, color);
+                fill(r.x, r.y, 2.0, r.height, 0.0, color);
+                fill(r.x + r.width - 2.0, r.y, 2.0, r.height, 0.0, color);
+            } else {
+                fill(r.x, r.y, r.width, r.height, 0.0, color.scale_alpha(alpha));
+            }
             for (x, side, at) in [(r.x, -1.0, *from), (r.x + r.width, 1.0, *to)] {
                 if !handles || !self.shows(at) {
                     continue;

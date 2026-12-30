@@ -39,6 +39,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -130,6 +131,7 @@ import app.subcast.core.Passage
 import app.subcast.core.Span
 import app.subcast.core.chapterMarks
 import app.subcast.core.closeTimes
+import app.subcast.core.spectrumEnds
 import app.subcast.download
 import app.subcast.isFile
 import app.subcast.playing
@@ -328,10 +330,11 @@ fun PlayerScreen() {
                 SeekBar(now.key, art, at, p.duration, early?.state?.takeIf { !it.complete }?.ready, starts, plays, { drag = it }, marking) { marking?.stop(); p.seekTo(it) }
                 if (pictured && pointed != null) Bubble(now, pointed, at, (at / p.duration).toFloat(), Modifier.matchParentSize())
             }
-            Row(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().height(26.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(clock(at), color = colors.text2, fontSize = 13.sp)
                 val under = pointed?.title?.takeIf { !pictured }.orEmpty()
-                Text(under, Modifier.weight(1f).padding(horizontal = 8.dp), color = colors.accentText, fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (under.isEmpty() && early == null) Box(Modifier.weight(1f), Alignment.Center) { SpectrumSwitch() }
+                else Text(under, Modifier.weight(1f).padding(horizontal = 8.dp), color = colors.accentText, fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(left(at), color = colors.text2, fontSize = 13.sp)
             }
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
@@ -529,6 +532,17 @@ private fun SpeedSheet(close: () -> Unit) = ModalBottomSheet(close, sheetState =
     }
 }
 
+/** Changes between the waveform and the spectrum. */
+@Composable
+private fun SpectrumSwitch() {
+    val m = model
+    val on = m.prefs.spectrum
+    Box(Modifier.size(40.dp, 26.dp).clip(CircleShape).background(if (on) colors.accent.copy(alpha = .22f) else Color.Transparent)
+        .toggleable(on, role = Role.Switch) { m.showSpectrum(it) }.semantics { contentDescription = "Spectrum" }, Alignment.Center) {
+        Icon(Icons.Spectrum, null, Modifier.size(20.dp), tint = if (on) colors.accentText else colors.text2)
+    }
+}
+
 /** The lines of the chapters reach a little above the sound. */
 private val ABOVE = 3.dp
 private val WAVE = 48.dp
@@ -542,6 +556,7 @@ private fun SeekBar(key: EpisodeKey, cover: Cover, at: Double, duration: Double,
     val writer = rememberTextMeasurer()
     val now by rememberUpdatedState(at)
     val sound = wave(key, urgent = true)
+    val tones = tones(key)
     val cut = colors.cut
     val grey = colors.line
     val dashes = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 8f)) }
@@ -584,7 +599,8 @@ private fun SeekBar(key: EpisodeKey, cover: Cover, at: Double, duration: Double,
             var x = size.width - step
             while (x > edge + step / 2) { drawCircle(paint.rest, 1.2.dp.toPx(), Offset(x, middle)); x -= step }
             if (ready!! > 0) drawRect(paint.mark, Offset((edge - .75.dp.toPx()).coerceAtLeast(0f), above), Size(1.5.dp.toPx(), high))
-        } else if (picture != null) sound(picture, here, above, paint) else {
+        } else if (tones != null) tones(tones, above, high)
+        else if (picture != null) sound(picture, here, above, paint) else {
             val thick = 5.dp.toPx()
             fun bar(end: Float, color: Color) = drawRoundRect(color, Offset(0f, middle - thick / 2), Size(end, thick), CornerRadius(thick / 2))
             bar(size.width, paint.rest)
@@ -596,7 +612,7 @@ private fun SeekBar(key: EpisodeKey, cover: Cover, at: Double, duration: Double,
             fun x(t: Double) = (t / duration).coerceIn(0.0, 1.0).toFloat() * size.width
             val (left, right) = x(from) to x(starts.getOrElse(i + 1) { duration })
             clipRect(left, above, right, above + high) {
-                if (picture != null) {
+                if (picture != null && tones == null) {
                     drawRect(Color.Black, blendMode = BlendMode.Clear)
                     sound(picture, 0f, above, paint)
                 }
@@ -605,13 +621,13 @@ private fun SeekBar(key: EpisodeKey, cover: Cover, at: Double, duration: Double,
         }
         if (marking != null && duration > 0) {
             fun x(t: Double) = (t / duration).coerceIn(0.0, 1.0).toFloat() * size.width
-            ads(marking, above, high, cut, knob, dashes, marking.view == null, false, ::x)
+            ads(marking, above, high, cut, knob, dashes, marking.view == null, false, tones != null, ::x)
             marking.view?.let { v ->
                 val (left, right) = framing(v, duration)
                 drawRoundRect(knob, Offset(left, 1.dp.toPx()), Size(right - left, above + high), CornerRadius(3.dp.toPx()), Stroke(1.5.dp.toPx()))
             }
         }
-        val reach = if (picture != null) high else 18.dp.toPx()
+        val reach = if (picture != null || tones != null) high else 18.dp.toPx()
         val (row, top) = above + high to middle - reach / 2 - above
         fun line(x: Float, wide: Dp, color: Color, mode: BlendMode = BlendMode.SrcOver) =
             drawRect(color, Offset((x.dp - wide / 2).toPx().coerceIn(0f, size.width - wide.toPx()), top), Size(wide.toPx(), row - top), blendMode = mode)
@@ -643,7 +659,7 @@ private fun SeekBar(key: EpisodeKey, cover: Cover, at: Double, duration: Double,
         }
         for (time in marks.times) write(time.text, 11.dp, faint, false, time.center.dp.toPx(), size.height - TIMES.toPx() / 2 + 1.dp.toPx())
         if (duration > 0) {
-            if (picture != null) drawRoundRect(knob, Offset((here - 1.25.dp.toPx()).coerceIn(0f, size.width - 2.5.dp.toPx()), above), Size(2.5.dp.toPx(), high), CornerRadius(1.dp.toPx()))
+            if (picture != null || tones != null) drawRoundRect(knob, Offset((here - 1.25.dp.toPx()).coerceIn(0f, size.width - 2.5.dp.toPx()), above), Size(2.5.dp.toPx(), high), CornerRadius(1.dp.toPx()))
             else drawCircle(knob, 8.dp.toPx(), Offset(here.coerceIn(8.dp.toPx(), size.width - 8.dp.toPx()), middle))
         }
     }
@@ -661,19 +677,21 @@ private fun DrawScope.framing(v: Span, duration: Double): Pair<Float, Float> {
     return left.coerceAtMost(right - 6 * edge) to right.coerceAtLeast(left + 6 * edge)
 }
 
-/** What may be an ad has a broken line. Marked ones are filled, with handles at both ends. */
-private fun DrawScope.ads(k: Marking, top: Float, high: Float, cut: Color, knob: Color, dashes: PathEffect, handles: Boolean, near: Boolean, x: (Double) -> Float) {
+/** What may be an ad has a broken line. Marked ones are filled, with handles at both ends. Tones keep their colours, so there a line has to do. */
+private fun DrawScope.ads(k: Marking, top: Float, high: Float, cut: Color, knob: Color, dashes: PathEffect, handles: Boolean, near: Boolean, toned: Boolean, x: (Double) -> Float) {
     for (s in k.offers) {
         val (from, to) = x(s.start) to x(s.end)
         if (to < 0 || from > size.width) continue
         val box = Size((to - from).coerceAtLeast(3.dp.toPx()), high)
-        drawRect(cut.copy(alpha = .14f), Offset(from, top), box)
+        if (!toned) drawRect(cut.copy(alpha = .14f), Offset(from, top), box)
         drawRect(cut, Offset(from, top), box, style = Stroke(1.5.dp.toPx(), pathEffect = dashes))
     }
     k.marks.all.forEachIndexed { i, s ->
         val chosen = i == k.marks.chosen
         val (from, to) = x(s.start) to x(s.end)
-        drawRect(cut.copy(alpha = if (near) .2f else if (chosen) .5f else .3f), Offset(from, top), Size((to - from).coerceAtLeast(3.dp.toPx()), high))
+        val box = Size((to - from).coerceAtLeast(3.dp.toPx()), high)
+        if (toned) drawRect(cut, Offset(from, top), box, style = Stroke(2.dp.toPx()))
+        else drawRect(cut.copy(alpha = if (near) .2f else if (chosen) .5f else .3f), Offset(from, top), box)
         // Outside of the mark, so that both ends of a short one can be told apart.
         val (wide, tall) = 7.dp.toPx() to 28.dp.toPx()
         if (handles) for (left in listOf(from - wide, to))
@@ -720,6 +738,8 @@ private fun CloseUp(k: Marking, view: Span, cover: Cover, at: Double, duration: 
     val shown by rememberUpdatedState(view)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val picture = picture(k.near, maxWidth, CLOSE)
+        val tones = k.tones?.takeIf { model.prefs.spectrum }
+        val ends = remember { spectrumEnds() }
         val times = remember(view, maxWidth) { closeTimes(view, 64.0 * (view.to - view.from) / maxWidth.value) }
         Canvas(Modifier.fillMaxWidth().padding(top = 4.dp).height(CLOSE + TIMES + FUNNEL).semantics { contentDescription = "The ad and what is beside it" }
             .pointerInput(k, duration) {
@@ -739,10 +759,19 @@ private fun CloseUp(k: Marking, view: Span, cover: Cover, at: Double, duration: 
             val high = CLOSE.toPx()
             fun x(t: Double) = ((t - view.from) / (view.to - view.from)).toFloat() * size.width
             val here = x(at)
-            if (picture != null) sound(picture, here.coerceIn(0f, size.width), 0f, paint)
+            if (tones != null) tones(tones, 0f, high)
+            else if (picture != null) sound(picture, here.coerceIn(0f, size.width), 0f, paint)
             else drawRect(paint.rest, Offset(0f, high / 2 - 1.dp.toPx()), Size(size.width, 2.dp.toPx()))
-            clipRect { ads(k, 0f, high, cut, knob, dashes, true, true, ::x) }
+            clipRect { ads(k, 0f, high, cut, knob, dashes, true, true, tones != null, ::x) }
             if (at in view.from..view.to) drawRoundRect(knob, Offset((here - 1.25.dp.toPx()).coerceIn(0f, size.width - 2.5.dp.toPx()), 0f), Size(2.5.dp.toPx(), high), CornerRadius(1.dp.toPx()))
+            if (tones != null) for ((n, text) in ends.withIndex()) {
+                val made = writer.measure(text, TextStyle(Color.White, 10.dp.toSp()), softWrap = false, maxLines = 1)
+                val pad = 3.dp.toPx()
+                val box = Size(made.size.width + 2 * pad, made.size.height.toFloat())
+                val corner = Offset(size.width - box.width, if (n == 0) 0f else high - box.height)
+                drawRect(Color.Black.copy(alpha = .55f), corner, box)
+                drawText(made, topLeft = corner + Offset(pad, 0f))
+            }
             for (t in times) {
                 val made = writer.measure(clock(t), TextStyle(faint, 11.dp.toSp()), softWrap = false, maxLines = 1)
                 drawText(made, topLeft = Offset((x(t) - made.size.width / 2f).coerceIn(0f, size.width - made.size.width), high + (TIMES.toPx() - made.size.height) / 2))

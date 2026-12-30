@@ -31,8 +31,8 @@ use crate::{
     theme::{self, *},
     timeline::{CLOSE_HEIGHT, Marks, timeline},
     view::{
-        El, archive_btn, b, btn, cover, empty, episode_cover, facts_of, icon, icon_btn, line,
-        picture, star_btn, t, title,
+        El, archive_btn, b, btn, cover, empty, episode_cover, facts_of, icon, icon_btn,
+        icon_switch, line, picture, star_btn, t, title,
     },
 };
 
@@ -73,7 +73,23 @@ fn chapter_jump<'a>(now: &Now, forward: bool) -> El<'a> {
         .into()
 }
 
-fn seek<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
+/// The button that changes between the waveform and the spectrum.
+fn spectrum_btn<'a>(on: bool, there: bool) -> El<'a> {
+    let tip = match (on, there) {
+        (false, _) => "Show the spectrum",
+        (true, true) => "Show the waveform",
+        (true, false) => "The spectrum needs a download",
+    };
+    let ink = if on { TEXT } else { TEXT3 };
+    icon_switch(
+        icon!("spectrum", 20, ink),
+        tip,
+        Event::ShowSpectrum(!on),
+        on,
+    )
+}
+
+fn seek<'a>(s: &'a Session, now: &'a Now, spectrum: bool) -> El<'a> {
     let at = now.shown();
     let chapters = now.chapters.iter();
     let chapters = chapters.map(|c| (c.start_time, c.title.as_str())).collect();
@@ -86,15 +102,20 @@ fn seek<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
     });
     let pictures = pictures.collect();
     let paint = s.paint(&now.key);
+    // It looks the same before and after the place that plays.
+    let both = |tones: Option<&Handle>| tones.filter(|_| spectrum).map(|t| [t.clone(), t.clone()]);
+    let tones = both(s.shapes.tones(&now.key));
+    let toned = tones.is_some();
     let bar = timeline(
         (at, now.duration),
         chapters,
         bookmarks,
-        s.shapes.wide(&now.key, &paint),
+        tones.or_else(|| s.shapes.wide(&now.key, &paint)),
         (paint, bar_color(&paint)),
         |to| on(Control::Drag(to)),
         on(Control::Drop),
     )
+    .toned(toned)
     .pictures(pictures)
     .skipped((0..now.chapters.len()).filter(|i| !now.plays(*i)).collect());
     let view = close_up(s).map(|c| c.view);
@@ -121,18 +142,25 @@ fn seek<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
     let Some((m, close)) = s.marking.as_ref().zip(close_up(s)) else {
         return whole.into();
     };
+    let tones = both(close.tones.as_ref());
+    let toned = tones.is_some();
     let near = timeline(
         (at, now.duration),
         Vec::new(),
         bookmarks_of(s, &now.key).map(|b| b.position).collect(),
-        close.pictures(&paint),
+        tones.or_else(|| close.pictures(&paint)),
         (paint, bar_color(&paint)),
         |to| on(Control::Drag(to)),
         on(Control::Drop),
     );
-    let near = near.marks(marks(m)).close(close.view);
+    let near = near.toned(toned).marks(marks(m)).close(close.view);
     // Right above the same times.
-    let near = row![space().width(56), near, space().width(wide)].spacing(12);
+    // In the middle of the sound beside it.
+    let change = container(spectrum_btn(spectrum, true))
+        .width(56)
+        .align_x(End)
+        .padding(iced::padding::top(16));
+    let near = row![change, near, space().width(wide)].spacing(12);
     column![near, whole].into()
 }
 
@@ -225,7 +253,7 @@ pub fn bar<'a>(app: &'a App, s: &'a Session, now: &'a Now) -> El<'a> {
             .align_y(Center)
             .into(),
     };
-    container(column![seek(s, now), below].spacing(4))
+    container(column![seek(s, now, app.prefs.spectrum), below].spacing(4))
         .height(high(s))
         .align_y(Center)
         .padding([0, 20])
@@ -321,7 +349,13 @@ fn tools<'a>(app: &'a App, s: &'a Session, now: &'a Now) -> El<'a> {
     } else {
         Page::Narration
     };
+    // A preview has no tones yet.
+    let change = now.early.is_none().then(|| {
+        let there = s.downloads.iter().any(|d| d.key == now.key);
+        spectrum_btn(app.prefs.spectrum, there)
+    });
     let tools = row![
+        change,
         icon_btn(
             icon!("transcript", 20, ink(reading)),
             if now.passages.is_empty() {

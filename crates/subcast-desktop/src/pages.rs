@@ -820,7 +820,13 @@ pub fn settings(app: &App) -> El<'_> {
             "Appearance",
             vec![
                 setting("Theme", "", looks),
-                setting("Accent color", "", accents)
+                setting("Accent color", "", accents),
+                setting(
+                    "Show the spectrum in the player",
+                    "The tones of an episode in place of its waveform. The button in the player \
+                     changes it too.",
+                    toggler(p.spectrum).on_toggle(|on| Message::Ui(Event::ShowSpectrum(on)))
+                ),
             ]
         ),
         group(

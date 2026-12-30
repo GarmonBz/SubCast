@@ -1,7 +1,7 @@
 //! Marking the ads that the server missed, right on the waveform of the player. The app outlines
 //! stretches that may be ads. A click makes a mark of one, and the listener can add others.
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use iced::{
     Alignment::Center,
@@ -10,8 +10,8 @@ use iced::{
     widget::{button, column, container, row, space, svg, text, text_input},
 };
 use minuspod_core::{
-    EpisodeKey, Error, LONGEST_AD, Result, SHORTEST_AD, Settled, Spot, Spots, Wave, ad_spots,
-    close_up, close_view, wait_until_cut,
+    EpisodeKey, Error, LONGEST_AD, Result, SHORTEST_AD, Settled, Spectrum, Spot, Spots, Wave,
+    ad_spots, close_up, close_view, spectrum_near, wait_until_cut,
 };
 
 use crate::{
@@ -74,6 +74,8 @@ pub enum MarkEvent {
     Cut,
     /// How this part of the episode sounds.
     Near(EpisodeKey, (f64, f64), Result<Option<Wave>>),
+    /// The same, but its tones.
+    Tones(EpisodeKey, (f64, f64), Result<Option<Spectrum>>),
     Told(EpisodeKey, Vec<Spot>, f64, Result<Option<Error>>),
     /// The server is done with cutting the episode again. It was this long before.
     Gone(EpisodeKey, Vec<Spot>, f64, Result<f64>),
@@ -177,8 +179,16 @@ impl App {
                 && m.key == key
                 && let Some(close) = m.close.as_mut().filter(|c| c.view == view)
             {
-                *close = CloseUp::new(view);
-                close.wave = sound.ok().flatten();
+                close.sounds(sound.ok().flatten());
+            }
+            return Task::none();
+        }
+        if let MarkEvent::Tones(key, view, tones) = event {
+            if let Some((m, _)) = self.marked()
+                && m.key == key
+                && let Some(close) = m.close.as_mut().filter(|c| c.view == view)
+            {
+                close.hold(tones.ok().flatten());
             }
             return Task::none();
         }
@@ -207,13 +217,42 @@ impl App {
             return Task::none();
         }
         m.close = Some(CloseUp::new(view));
-        let s = self.session.as_ref();
-        let local = s.is_some_and(|s| s.now.as_ref().is_some_and(|n| n.local));
-        let copy = s.and_then(|s| s.downloads.iter().find(|d| d.key == key));
-        let file = copy.filter(|_| local).map(|d| d.path.clone());
-        self.call(move |c| async move {
+        let file = self.what_plays(&key);
+        let sound = self.call(move |c| async move {
             let sound = close_up(&c, &key, file, length, view).await;
             Event::Marking(MarkEvent::Near(key, view, sound))
+        });
+        Task::batch([sound, self.look_at_tones()])
+    }
+
+    /// The copy on this PC if that is what plays.
+    fn what_plays(&self, key: &EpisodeKey) -> Option<PathBuf> {
+        let s = self.session.as_ref()?;
+        s.now.as_ref().filter(|n| n.local)?;
+        let copy = s.downloads.iter().find(|d| d.key == *key);
+        copy.map(|d| d.path.clone())
+    }
+
+    /// Finds out which tones there are around the chosen mark, if they are to be shown.
+    pub(crate) fn look_at_tones(&mut self) -> Task<Message> {
+        if !self.prefs.spectrum {
+            return Task::none();
+        }
+        let Some((m, now)) = self.marked() else {
+            return Task::none();
+        };
+        let (key, length) = (m.key.clone(), now.duration);
+        let Some(close) = &mut m.close else {
+            return Task::none();
+        };
+        if !close.wants_tones() {
+            return Task::none();
+        }
+        let view = close.view;
+        let file = self.what_plays(&key);
+        self.call(move |c| async move {
+            let tones = spectrum_near(&c, &key, file, length, view).await;
+            Event::Marking(MarkEvent::Tones(key, view, tones))
         })
     }
 

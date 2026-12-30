@@ -78,6 +78,7 @@ fun PreferencesScreen() = Column {
         Card("Appearance") {
             Group("Theme") { for (l in Look.entries) Chip(l.title, m.look == l) { m.setAppearance(l) } }
             Group("Accent color") { for (a in Accent.entries) Chip(a.name, m.accent == a, a.paint.fill) { m.paint(a) } }
+            Toggle("Show the spectrum in the player", "The tones of an episode in place of its waveform. The button in the player changes it too.", p.spectrum, m::showSpectrum)
         }
         Card("Playback") {
             val seconds = listOf(5, 10, 15, 30, 45, 60)

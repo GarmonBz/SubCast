@@ -201,6 +201,32 @@ impl Wave {
     }
 }
 
+/// Which tones an episode is made of from beginning to end, or in a part of it.
+#[derive(uniffi::Object)]
+pub struct Spectrum(core::Spectrum);
+
+#[uniffi::export]
+impl Spectrum {
+    pub fn width(&self) -> u32 {
+        core::Spectrum::WIDTH
+    }
+
+    pub fn height(&self) -> u32 {
+        core::Spectrum::HEIGHT
+    }
+
+    /// Red, green, blue and opacity of each pixel, row by row.
+    pub fn pixels(&self) -> Vec<u8> {
+        self.0.pixels()
+    }
+}
+
+/// How high the tones at the top and at the bottom of a spectrum are.
+#[uniffi::export]
+pub fn spectrum_ends() -> Vec<String> {
+    core::Spectrum::ENDS.map(str::to_owned).to_vec()
+}
+
 /// An episode that is played while the server still removes its ads. Close it when it is done with.
 #[derive(uniffi::Object)]
 pub struct Early {
@@ -587,6 +613,27 @@ impl Server {
         let view = (view.from, view.to);
         let found = core::close_up(&self.client, &key, file, length, view).await?;
         Ok(found.map(|w| Arc::new(Wave(w))))
+    }
+
+    /// The tones of an episode that was downloaded to `file`. None if it cannot be read.
+    pub async fn spectrum(&self, key: EpisodeKey, file: String) -> Result<Option<Arc<Spectrum>>> {
+        let (server, key) = (self.client.address(), key.into());
+        let found = core::spectrum(&self.store, server, &key, file.into()).await?;
+        Ok(found.map(|s| Arc::new(Spectrum(s))))
+    }
+
+    /// The tones in a part of an episode, with the same choices as [`Self::close_up`].
+    pub async fn spectrum_near(
+        &self,
+        key: EpisodeKey,
+        file: Option<String>,
+        length: f64,
+        view: Span,
+    ) -> Result<Option<Arc<Spectrum>>> {
+        let (key, file) = (key.into(), file.map(PathBuf::from));
+        let view = (view.from, view.to);
+        let found = core::spectrum_near(&self.client, &key, file, length, view).await?;
+        Ok(found.map(|s| Arc::new(Spectrum(s))))
     }
 
     /// Whether to play an episode with [`Self::open_early`]. If it was heard that way and is finished

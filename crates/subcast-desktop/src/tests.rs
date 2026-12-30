@@ -4420,3 +4420,117 @@ fn a_long_name_is_shortened() {
     assert_eq!(shorten("Night Freight", 20.0), "");
     assert_eq!(shorten("Night Freight", -5.0), "");
 }
+
+/// The tones of a sound file, all of it and from 17:21 to 20:49.
+fn tones(near: (f64, f64)) -> [minuspod_core::Spectrum; 2] {
+    let own = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../minuspod-core/testdata/tone.mp3"
+    );
+    let given = std::env::var_os("SUBCAST_TONES");
+    let file = given.map_or_else(|| PathBuf::from(own), PathBuf::from);
+    let near = if file.ends_with("tone.mp3") {
+        (1.0, 3.0)
+    } else {
+        near
+    };
+    let run = tokio::runtime::Runtime::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("library.db")).unwrap();
+    let client = Client::new("minuspod.test", None).unwrap();
+    let one = key("1");
+    let all = minuspod_core::spectrum(&store, "s", &one, file.clone());
+    let all = run.block_on(all).unwrap().unwrap();
+    let part = minuspod_core::spectrum_near(&client, &one, Some(file), 2811.0, near);
+    [all, run.block_on(part).unwrap().unwrap()]
+}
+
+#[test]
+fn the_spectrum_takes_the_place_of_the_waveform_and_stays_chosen() {
+    use crate::marking::MarkEvent as M;
+    let (mut app, dir) = playing_app();
+    let now = app.session.as_mut().unwrap().now.as_mut().unwrap();
+    (now.position, now.duration) = (984.0, 2811.0);
+    let wave = minuspod_core::Wave {
+        length: 2811.0,
+        peaks: vec![120; 2400],
+        bodies: vec![60; 2400],
+    };
+    let _ = app.event(Event::Wave(key("1"), Ok(Some(wave))));
+    let shot = |app: &App, name: &str, size: [f32; 2]| {
+        let mut page = Simulator::with_size(iced::Settings::default(), size, view::root(app));
+        let picture = page.snapshot(&theme::theme(app)).unwrap();
+        if let Some(dir) = std::env::var_os("SUBCAST_SHOTS") {
+            let same = picture.matches_image(PathBuf::from(dir).join(name));
+            assert!(same.unwrap(), "{name} changed");
+        }
+    };
+    let (big, small) = ([1280.0, 820.0], [960.0, 600.0]);
+    shot(&app, "tones-off", big);
+    // It is asked for once it is wanted, and what comes too late or from elsewhere is not kept.
+    let [all, near] = tones((1041.0, 1249.0));
+    let _ = app.event(Event::Spectrum(key("1"), Ok(Some(all.clone()))));
+    assert!(
+        app.session
+            .as_ref()
+            .unwrap()
+            .shapes
+            .tones(&key("1"))
+            .is_none()
+    );
+    let _ = app.event(Event::ShowSpectrum(true));
+    assert!(app.notice.is_none(), "it is on this PC");
+    let _ = app.event(Event::Spectrum(key("2"), Ok(Some(all.clone()))));
+    let shapes = |app: &App| {
+        app.session
+            .as_ref()
+            .unwrap()
+            .shapes
+            .tones(&key("1"))
+            .is_some()
+    };
+    assert!(!shapes(&app));
+    let _ = app.event(Event::Spectrum(key("1"), Ok(Some(all))));
+    assert!(shapes(&app));
+    assert!(crate::config::load_prefs(dir.path()).spectrum);
+    shot(&app, "tones", big);
+    shot(&app, "tones-small", small);
+    let spots = minuspod_core::Spots {
+        all: vec![spot(1080.0, 1210.0, "Acme"), spot(2115.0, 2245.0, "")],
+        ..Default::default()
+    };
+    let _ = app.event(Event::Marking(M::Open));
+    let _ = app.event(Event::Marking(M::Found(key("1"), Ok(spots))));
+    let _ = app.event(Event::Marking(M::Take(0)));
+    let close = |app: &App| {
+        let m = app.session.as_ref().unwrap().marking.as_ref().unwrap();
+        let c = m.close.as_ref().unwrap();
+        (c.view, c.tones.is_some())
+    };
+    let (view, there) = close(&app);
+    assert!(!there);
+    let _ = app.event(Event::Marking(M::Tones(
+        key("1"),
+        (0.0, 1.0),
+        Ok(Some(near.clone())),
+    )));
+    assert!(!close(&app).1, "of another place");
+    let _ = app.event(Event::Marking(M::Tones(key("1"), view, Ok(Some(near)))));
+    // How loud it is may come later, and does not push it out.
+    let _ = app.event(Event::Marking(M::Near(key("1"), view, Ok(None))));
+    assert!(close(&app).1);
+    shot(&app, "tones-mark", big);
+    shot(&app, "tones-mark-small", small);
+    let _ = app.event(Event::ShowSpectrum(false));
+    assert!(!crate::config::load_prefs(dir.path()).spectrum);
+    shot(&app, "tones-mark-off", big);
+}
+
+#[test]
+fn a_streamed_episode_says_what_the_spectrum_needs() {
+    let (mut app, _dir) = playing_app();
+    app.session.as_mut().unwrap().downloads.clear();
+    let _ = app.event(Event::ShowSpectrum(true));
+    let text = &app.notice.as_ref().unwrap().text;
+    assert!(text.starts_with("Download the episode"), "{text}");
+}

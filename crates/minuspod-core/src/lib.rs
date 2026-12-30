@@ -25,6 +25,7 @@ mod progress;
 mod remote;
 mod review;
 mod sign_in;
+mod spectrum;
 mod store;
 mod suggest;
 mod sync;
@@ -61,6 +62,7 @@ pub use preview::{Preview, PreviewEpisode};
 pub use progress::{Fact, Step, StepState};
 pub use remote::{Remote, RemoteReader};
 pub use review::{Cut, CutKind, CutPage, Recuts};
+pub use spectrum::{Spectrum, spectrum, spectrum_near};
 pub use store::{
     Bookmark, Download, EpisodeInfo, EpisodeKey, Listened, Mark, Store, download_path, put_back,
 };

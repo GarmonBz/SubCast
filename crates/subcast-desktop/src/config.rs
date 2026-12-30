@@ -59,6 +59,8 @@ pub struct Prefs {
     pub order: Order,
     /// Closing the window leaves SubCast beside the clock.
     pub background: bool,
+    /// The player shows the tones of an episode in place of how loud it is.
+    pub spectrum: bool,
 }
 
 /// The colour of buttons, links and whatever plays.
@@ -107,6 +109,7 @@ impl Default for Prefs {
             delete_played_files: false,
             order: Order::default(),
             background: false,
+            spectrum: false,
         }
     }
 }

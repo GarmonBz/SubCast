@@ -16,8 +16,8 @@ use minuspod_core::{
     Admission, Bookmark, Checked, Chore, Client, CoverColor, DeleteReport, Details, Directory,
     Download, Early, EarlyRules, Episode, EpisodeInfo, EpisodeKey, EpisodePage, EpisodeQuery,
     Error, Evened, FILES, Feed, Heard, ImportReport, JobState, Listened, Mark, Mode, Playlist,
-    ProcessingStatus, Redo, Settled, Show, ShowDetails, Sort, Stats, Store, Token, Trouble, Wave,
-    download_path, youtube_link,
+    ProcessingStatus, Redo, Settled, Show, ShowDetails, Sort, Spectrum, Stats, Store, Token,
+    Trouble, Wave, download_path, youtube_link,
 };
 use tokio::sync::Semaphore;
 
@@ -658,6 +658,8 @@ pub enum Event {
     Artwork(Cover, Loaded<Option<image::Handle>>),
     /// How an episode sounds.
     Wave(EpisodeKey, Loaded<Option<Wave>>),
+    ShowSpectrum(bool),
+    Spectrum(EpisodeKey, Loaded<Option<Spectrum>>),
     EarlyRules(Loaded<EarlyRules>),
     /// Whether an episode that was heard early is finished by now, and whether to play it.
     Settled(EpisodeKey, bool, Loaded<Settled>),
@@ -1280,6 +1282,9 @@ impl App {
                 self.reload_bookmarks();
                 return self.follow_cut(&key);
             }
+            Event::ShowSpectrum(on) => return self.show_spectrum(on),
+            // Without it, the waveform stays.
+            Event::Spectrum(key, found) => s.shapes.hold(&key, found.ok().flatten()),
             Event::Wave(key, Ok(wave)) => s.shapes.insert(key, wave),
             // The usual bar is shown meanwhile.
             Event::Wave(key, Err(_)) => {
@@ -1601,13 +1606,14 @@ impl App {
                     Ok(()) => {
                         self.reload_downloads();
                         self.measure_again(&download.key);
+                        let tones = self.fetch_spectrum();
                         let local = self.use_local_copy(&download.key);
                         // The notes and chapters are part of having an episode offline.
                         let details = self.load_episode(download.key.clone());
                         let show = self.load_show(&download.key.slug);
                         let cut = self.look_at_copy(download.key.clone(), download.bytes);
                         let covers = self.fetch_download_covers();
-                        return Task::batch([covers, details, show, local, cut]);
+                        return Task::batch([covers, details, show, local, cut, tones]);
                     }
                     Err(e) => self.problem(format!("{}: {e}", download.title)),
                 }

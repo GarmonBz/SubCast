@@ -56,6 +56,8 @@ data class Prefs(
     val deletePlayedFiles: Boolean = false,
     /** Swiping an episode to the right puts it at the start of Up next, or at its end. */
     val swipeFirst: Boolean = true,
+    /** The player shows the tones of an episode in place of how loud it is. */
+    val spectrum: Boolean = false,
 )
 
 /** Small settings. Tokens are encrypted with a key that never leaves the phone's key store. */
@@ -153,7 +155,7 @@ class Settings(context: Context) {
                 saved.getBoolean("showArchived", d.showArchived),
                 Sort.entries.find { it.name == saved.getString("sort", null) } ?: d.sort,
                 saved.getBoolean("queueFiles", d.queueFiles), saved.getBoolean("deletePlayedFiles", d.deletePlayedFiles),
-                saved.getBoolean("swipeFirst", d.swipeFirst),
+                saved.getBoolean("swipeFirst", d.swipeFirst), saved.getBoolean("spectrum", d.spectrum),
             )
         }
         set(v) = saved.edit {
@@ -171,6 +173,7 @@ class Settings(context: Context) {
             putBoolean("queueFiles", v.queueFiles)
             putBoolean("deletePlayedFiles", v.deletePlayedFiles)
             putBoolean("swipeFirst", v.swipeFirst)
+            putBoolean("spectrum", v.spectrum)
         }
     fun remember(e: Listed) { last = listOf(e.key.slug, e.key.episodeId, e.title, e.podcast) }
 

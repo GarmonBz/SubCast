@@ -4,10 +4,10 @@
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 use iced::{Color, Task, widget::image::Handle};
-use minuspod_core::{EpisodeKey, Wave};
+use minuspod_core::{EpisodeKey, Spectrum, Wave};
 
 use crate::{
-    app::{App, Event, Message, Session},
+    app::{App, Event, Message, Notice, Session},
     theme::{self, Paint, mix},
 };
 
@@ -17,6 +17,9 @@ const WIDE: (u32, u32) = (2000, 66);
 const SMALL: (u32, u32) = (192, 36);
 /// How many of the episodes that were started get one. The others are far down the list.
 const AT_MOST: usize = 30;
+/// Why the waveform is still there.
+pub const NEEDS_COPY: &str = "Download the episode to see the spectrum of all of it. Beside an ad \
+                              that you mark it shows without that.";
 /// Pictures that are kept.
 const KEPT: usize = 400;
 
@@ -28,6 +31,13 @@ type Which = (EpisodeKey, [u8; 4], u32);
 pub struct Shapes {
     pub waves: HashMap<EpisodeKey, Option<Arc<Wave>>>,
     drawn: RefCell<HashMap<Which, Handle>>,
+    /// The tones of what plays. There is no picture until they are known.
+    tones: Option<(EpisodeKey, Option<Handle>)>,
+}
+
+/// Its colours mean the same for every podcast, so nothing else decides about them.
+fn paint_tones(spectrum: &Spectrum) -> Handle {
+    Handle::from_rgba(Spectrum::WIDTH, Spectrum::HEIGHT, spectrum.pixels())
 }
 
 impl Shapes {
@@ -39,7 +49,19 @@ impl Shapes {
     /// Goes on as if it had never been looked at.
     pub fn forget(&mut self, key: &EpisodeKey) {
         self.waves.remove(key);
+        self.tones.take_if(|t| t.0 == *key);
         self.drawn.borrow_mut().retain(|which, _| which.0 != *key);
+    }
+
+    /// Keeps the tones of an episode if it still plays.
+    pub fn hold(&mut self, key: &EpisodeKey, spectrum: Option<Spectrum>) {
+        if let Some((_, picture)) = self.tones.as_mut().filter(|t| t.0 == *key) {
+            *picture = spectrum.as_ref().map(paint_tones);
+        }
+    }
+
+    pub fn tones(&self, key: &EpisodeKey) -> Option<&Handle> {
+        self.tones.as_ref().filter(|t| t.0 == *key)?.1.as_ref()
     }
 
     fn wave(&self, key: &EpisodeKey) -> Option<&Wave> {
@@ -79,8 +101,11 @@ impl Shapes {
 pub struct CloseUp {
     pub view: (f64, f64),
     /// None while nobody knows how it sounds.
-    pub wave: Option<Wave>,
+    wave: Option<Wave>,
     drawn: RefCell<Option<([u8; 4], [Handle; 2])>>,
+    /// The tones, once they are known.
+    pub tones: Option<Handle>,
+    tones_asked: bool,
 }
 
 impl CloseUp {
@@ -89,6 +114,20 @@ impl CloseUp {
             view,
             ..Self::default()
         }
+    }
+
+    pub fn sounds(&mut self, wave: Option<Wave>) {
+        self.wave = wave;
+        self.drawn.take();
+    }
+
+    pub fn hold(&mut self, spectrum: Option<Spectrum>) {
+        self.tones = spectrum.as_ref().map(paint_tones);
+    }
+
+    /// If the tones still have to be asked for. True only once.
+    pub fn wants_tones(&mut self) -> bool {
+        !std::mem::replace(&mut self.tones_asked, true)
     }
 
     /// As heard, and as not heard.
@@ -135,11 +174,50 @@ impl Session {
 impl App {
     /// A copy on this PC can be measured even if the server could not tell.
     pub(crate) fn measure_again(&mut self, key: &EpisodeKey) {
-        if let Some(s) = &mut self.session
-            && matches!(s.shapes.waves.get(key), Some(None))
-        {
-            s.waves_asked.remove(key);
+        if let Some(s) = &mut self.session {
+            if matches!(s.shapes.waves.get(key), Some(None)) {
+                s.waves_asked.remove(key);
+            }
+            // It may be another cut than the copy before.
+            s.shapes.tones.take_if(|t| t.0 == *key);
         }
+    }
+
+    /// Changes between how loud an episode is and which tones it has.
+    pub(crate) fn show_spectrum(&mut self, on: bool) -> Task<Message> {
+        self.prefs.spectrum = on;
+        self.keep_prefs();
+        let tasks = [self.fetch_spectrum(), self.look_at_tones()];
+        let s = self.session.as_ref();
+        let near = s.is_some_and(|s| s.marking.as_ref().is_some_and(|m| m.close.is_some()));
+        let now = s.and_then(|s| Some((s, s.now.as_ref()?)));
+        let streamed = now.is_some_and(|(s, n)| s.downloads.iter().all(|d| d.key != n.key));
+        if on && streamed && !near {
+            self.notice = Some(Notice::done(NEEDS_COPY));
+        }
+        Task::batch(tasks)
+    }
+
+    /// Listens to what plays if its tones are to be shown. That takes a downloaded copy.
+    pub(crate) fn fetch_spectrum(&mut self) -> Task<Message> {
+        let (Some(s), Some(store)) = (&mut self.session, &self.store) else {
+            return Task::none();
+        };
+        let now = s.now.as_ref().filter(|n| n.early.is_none());
+        let Some(key) = now.map(|n| n.key.clone()).filter(|_| self.prefs.spectrum) else {
+            return Task::none();
+        };
+        let known = s.shapes.tones.as_ref().is_some_and(|t| t.0 == key);
+        let copy = s.downloads.iter().find(|d| d.key == key);
+        let Some(file) = copy.filter(|_| !known).map(|d| d.path.clone()) else {
+            return Task::none();
+        };
+        s.shapes.tones = Some((key.clone(), None));
+        let store = store.clone();
+        self.call(move |client| async move {
+            let found = minuspod_core::spectrum(&store, client.address(), &key, file).await;
+            Event::Spectrum(key, found)
+        })
     }
 
     /// Finds out how the episodes sound that are shown with their progress.
@@ -170,12 +248,13 @@ impl App {
             (key, file, length, urgent, store.clone())
         });
         let asks: Vec<_> = asks.collect();
-        Task::batch(asks.into_iter().map(|(key, file, length, urgent, store)| {
+        let waves = Task::batch(asks.into_iter().map(|(key, file, length, urgent, store)| {
             self.call(move |client| async move {
                 let wave = minuspod_core::wave(&client, &store, &key, file, length, urgent).await;
                 Event::Wave(key, wave)
             })
-        }))
+        }));
+        Task::batch([waves, self.fetch_spectrum()])
     }
 }
 

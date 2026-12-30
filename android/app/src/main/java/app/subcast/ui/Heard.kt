@@ -8,23 +8,31 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import app.subcast.Cover
 import app.subcast.core.EpisodeKey
+import app.subcast.core.Spectrum
+import app.subcast.core.SubCastException
 import app.subcast.core.Wave
 import java.nio.ByteBuffer
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 
 /** How an episode sounds, as soon as it is known. */
@@ -53,6 +61,33 @@ fun picture(wave: Wave?, width: Dp, height: Dp): ImageBitmap? {
     }
     return made
 }
+
+/** The colours mean the same for every podcast, so nothing else decides about them. */
+suspend fun Spectrum.image(): ImageBitmap = withContext(Dispatchers.Default) {
+    val bitmap = Bitmap.createBitmap(width().toInt(), height().toInt(), Bitmap.Config.ARGB_8888)
+    bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(pixels()))
+    bitmap.asImageBitmap()
+}
+
+/** The tones of a whole episode if they are to be shown. That takes a downloaded copy. */
+@Composable
+fun tones(key: EpisodeKey): ImageBitmap? {
+    val m = model
+    val copy = remember(key, m.lists.downloads) { m.downloadOf(key)?.path }
+    val file = copy?.takeIf { m.prefs.spectrum && m.early?.key != key }
+    val made by produceState<ImageBitmap?>(null, key, file, m.server) {
+        value = null
+        val server = m.server
+        // Goes on when the player is closed, as the result is kept.
+        if (file != null && server != null) value = m.scope.async { try { server.spectrum(key, file) } catch (_: SubCastException) { null } }.await()?.image()
+    }
+    return made.takeIf { file != null }
+}
+
+/** Drawn the same before and after the place that plays. */
+fun DrawScope.tones(picture: ImageBitmap, top: Float, high: Float) = drawImage(
+    picture, dstOffset = IntOffset(0, top.roundToInt()), dstSize = IntSize(size.width.roundToInt(), high.roundToInt()), filterQuality = FilterQuality.Medium,
+)
 
 /** The part before `x` as heard, and the others not. */
 fun DrawScope.sound(picture: ImageBitmap, x: Float, top: Float, paint: CoverColors) {
