@@ -51,6 +51,12 @@ pub struct Bookmark {
     pub title: String,
 }
 
+/// Puts back what was cleared from Up next, before what was added since.
+pub fn put_back(list: &mut Vec<EpisodeKey>, cleared: &[EpisodeKey]) {
+    list.retain(|k| !cleared.contains(k));
+    list.splice(0..0, cleared.iter().cloned());
+}
+
 /// Something the listener said about an episode, kept on this device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {

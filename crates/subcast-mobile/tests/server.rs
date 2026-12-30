@@ -44,6 +44,11 @@ fn up_next_and_played_marks() {
     assert_eq!(ids(&s.lists().unwrap().up_next), ["3", "1", "2"]);
     s.move_in_queue(key("3"), 9).unwrap();
     assert_eq!(ids(&s.lists().unwrap().up_next), ["1", "2", "3"]);
+    s.clear_queue().unwrap();
+    s.queue(listed("4"), false).unwrap();
+    s.restore_queue(vec![key("1"), key("2"), key("3")]).unwrap();
+    assert_eq!(ids(&s.lists().unwrap().up_next), ["1", "2", "3", "4"]);
+    s.unqueue(key("4")).unwrap();
 
     assert!(s.save_position(listed("2"), 100.0, 590.0).unwrap());
     assert!(!s.save_position(listed("2"), 100.5, 590.0).unwrap());

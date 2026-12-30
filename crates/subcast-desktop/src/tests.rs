@@ -992,6 +992,38 @@ fn each_cover_is_asked_for_once_and_again_after_a_failure() {
 }
 
 #[test]
+fn a_cleared_up_next_can_be_brought_back() {
+    let (mut app, _dir) = app();
+    let add = |app: &mut App, id: &str| {
+        let _ = app.event(Event::Queue(key(id), Place::Last));
+    };
+    for id in ["3", "1", "2"] {
+        add(&mut app, id);
+    }
+    app.unqueue(&key("2"));
+    let _ = app.event(Event::Open(Page::UpNext));
+    click(&mut app, "Clear");
+    assert!(up_next(&app).is_empty());
+    // What was added since comes after it.
+    add(&mut app, "2");
+    add(&mut app, "1");
+    click(&mut app, "Undo");
+    assert_eq!(up_next(&app), ["3", "1", "2"]);
+    assert!(ui(&app).find("Undo").is_err());
+    app.load_lists();
+    assert_eq!(up_next(&app), ["3", "1", "2"]);
+
+    // Another removal ends the offer, and there is none for an empty list.
+    let _ = app.event(Event::ClearQueue);
+    let _ = app.event(Event::RemoveFeeds(vec![NIGHT.into()]));
+    click(&mut app, "Undo");
+    assert!(up_next(&app).is_empty());
+    app.notice = None;
+    let _ = app.event(Event::ClearQueue);
+    assert!(app.notice.is_none());
+}
+
+#[test]
 fn up_next_can_be_reordered_and_survives_a_restart() {
     let (mut app, _dir) = app();
     for (id, place) in [("1", Place::Last), ("2", Place::Last), ("3", Place::Next)] {

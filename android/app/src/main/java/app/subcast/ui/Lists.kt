@@ -501,7 +501,7 @@ fun UpNextScreen() = Column {
     Top("Up next", back = m.stack.size > 1) {
         if (list.isNotEmpty()) {
             Press(Icons.Playlist, "Save as playlist") { m.playlistOf(list, "From Up next") }
-            TextButton({ m.change { it.clearQueue() } }) { Text("Clear") }
+            TextButton({ m.clearQueue() }) { Text("Clear") }
         }
     }
     LazyColumn {

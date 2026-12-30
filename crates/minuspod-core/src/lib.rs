@@ -55,7 +55,7 @@ pub use progress::{Fact, Step, StepState};
 pub use remote::{Remote, RemoteReader};
 pub use review::{Cut, CutKind, CutPage, Recuts};
 pub use store::{
-    Bookmark, Download, EpisodeInfo, EpisodeKey, Listened, Mark, Store, download_path,
+    Bookmark, Download, EpisodeInfo, EpisodeKey, Listened, Mark, Store, download_path, put_back,
 };
 pub use suggest::{Suggestion, feed_id, genre_of, suggest, today};
 pub use sync::sync;

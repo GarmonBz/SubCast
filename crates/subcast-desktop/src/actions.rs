@@ -252,7 +252,7 @@ impl App {
         });
         s.picked.clear();
         // Only one thing can be taken back at a time.
-        (s.dropped, s.folded) = (None, None);
+        s.forget_removed();
         self.removals += 1;
         let id = self.removals;
         s.leaving = Some(Leaving { id, slugs });
