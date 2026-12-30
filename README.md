@@ -30,6 +30,10 @@ Missed ads are marked on the waveform. The part around the ad is shown large, wi
 
 <img src="docs/screenshots/windows-missed-ads.webp" width="840" alt="SubCast on Windows: marking missed ads on the waveform in the player">
 
+The same place as a spectrum, which one icon switches on. The music under the ad stands out:
+
+<img src="docs/screenshots/windows-spectrum.webp" width="840" alt="SubCast on Windows: a podcast above, and the spectrum of a missed ad and of the whole episode in the player">
+
 An episode's page shows what the server is doing to it:
 
 <img src="docs/screenshots/windows-steps.webp" width="840" alt="SubCast on Windows: the steps the server takes to remove the ads from an episode">
@@ -48,7 +52,7 @@ The server's settings are in the app too, here those for YouTube podcasts:
 
 ### Android
 
-<img src="docs/screenshots/android-podcast.png" width="270" alt="SubCast on Android: a podcast and its episodes"> <img src="docs/screenshots/android-player.webp" width="270" alt="SubCast on Android: the player with the pictures of the chapters"> <img src="docs/screenshots/android-choose-chapters.webp" width="270" alt="SubCast on Android: choosing which chapters play"> <img src="docs/screenshots/android-missed-ads.webp" width="270" alt="SubCast on Android: marking missed ads on the waveform"> <img src="docs/screenshots/android-steps.webp" width="270" alt="SubCast on Android: the steps the server takes to remove the ads from an episode"> <img src="docs/screenshots/android-youtube.webp" width="270" alt="SubCast on Android: saving a video shared from the YouTube app">
+<img src="docs/screenshots/android-podcast.png" width="270" alt="SubCast on Android: a podcast and its episodes"> <img src="docs/screenshots/android-player.webp" width="270" alt="SubCast on Android: the player with the pictures of the chapters"> <img src="docs/screenshots/android-choose-chapters.webp" width="270" alt="SubCast on Android: choosing which chapters play"> <img src="docs/screenshots/android-missed-ads.webp" width="270" alt="SubCast on Android: marking missed ads on the waveform"> <img src="docs/screenshots/android-spectrum.webp" width="270" alt="SubCast on Android: the player with the spectrum in place of the waveform"> <img src="docs/screenshots/android-steps.webp" width="270" alt="SubCast on Android: the steps the server takes to remove the ads from an episode"> <img src="docs/screenshots/android-youtube.webp" width="270" alt="SubCast on Android: saving a video shared from the YouTube app">
 
 ### Parts of this project
 
