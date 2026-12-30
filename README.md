@@ -30,7 +30,7 @@ Missed ads are marked on the waveform. The part around the ad is shown large, wi
 
 <img src="docs/screenshots/windows-missed-ads.webp" width="840" alt="SubCast on Windows: marking missed ads on the waveform in the player">
 
-The same place as a spectrum, which one icon switches on. The music under the ad stands out:
+The same place as a spectrum, which one icon switches on. The music under the ad stands out, and what was heard is grey:
 
 <img src="docs/screenshots/windows-spectrum.webp" width="840" alt="SubCast on Windows: a podcast above, and the spectrum of a missed ad and of the whole episode in the player">
 
