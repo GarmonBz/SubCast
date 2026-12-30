@@ -14,6 +14,10 @@ Each podcast has its own settings, which open beside its episodes:
 
 <img src="docs/screenshots/windows-podcast-settings.webp" width="840" alt="SubCast on Windows: the settings of a podcast, with notifications, downloads, speed and skipped seconds">
 
+The same panel sets several podcasts at once, here so that the server keeps only the show:
+
+<img src="docs/screenshots/windows-many-podcasts.webp" width="840" alt="SubCast on Windows: three ticked podcasts and one panel with the settings for all of them">
+
 Chapters can have pictures. Pointing at the waveform shows the picture of the chapter there:
 
 <img src="docs/screenshots/windows-chapter-pictures.webp" width="840" alt="SubCast on Windows: the player with a picture for each chapter and a preview above the waveform">
@@ -22,7 +26,7 @@ Chapters can have pictures. Pointing at the waveform shows the picture of the ch
 
 <img src="docs/screenshots/windows-choose-chapters.webp" width="840" alt="SubCast on Windows: a tick for each chapter, two of them skipped and grey on the waveform">
 
-Missed ads are marked on the waveform. The dashed part is one that the app suggests:
+Missed ads are marked on the waveform. The part around the ad is shown large, with the whole episode below it. The dashed part is one that the app suggests:
 
 <img src="docs/screenshots/windows-missed-ads.webp" width="840" alt="SubCast on Windows: marking missed ads on the waveform in the player">
 
