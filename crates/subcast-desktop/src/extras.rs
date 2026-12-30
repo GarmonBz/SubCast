@@ -403,6 +403,8 @@ impl App {
             More::HideArchived(on) => {
                 s.hide_archived = on;
                 s.selected.clear();
+                self.prefs.show_archived = !on;
+                self.keep_prefs();
             }
             More::Set(prefs) => {
                 let archive = |p: &Prefs| (p.archive_after, p.archive_starred);

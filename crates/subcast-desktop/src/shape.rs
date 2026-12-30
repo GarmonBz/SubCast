@@ -74,6 +74,37 @@ impl Shapes {
     }
 }
 
+/// The pictures of a part of an episode that is looked at closely.
+#[derive(Default)]
+pub struct CloseUp {
+    pub view: (f64, f64),
+    /// None while nobody knows how it sounds.
+    pub wave: Option<Wave>,
+    drawn: RefCell<Option<([u8; 4], [Handle; 2])>>,
+}
+
+impl CloseUp {
+    pub fn new(view: (f64, f64)) -> Self {
+        Self {
+            view,
+            ..Self::default()
+        }
+    }
+
+    /// As heard, and as not heard.
+    pub fn pictures(&self, paint: &Paint) -> Option<[Handle; 2]> {
+        const SIZE: (u32, u32) = (2000, 128);
+        let wave = self.wave.as_ref()?;
+        let color = paint.fill.into_rgba8();
+        let mut drawn = self.drawn.borrow_mut();
+        if drawn.as_ref().is_none_or(|d| d.0 != color) {
+            let make = |heard| draw(wave, SIZE, paint, heard);
+            *drawn = Some((color, [make(SIZE.0), make(0)]));
+        }
+        drawn.as_ref().map(|d| d.1.clone())
+    }
+}
+
 fn draw(wave: &Wave, (width, height): (u32, u32), paint: &Paint, heard: u32) -> Handle {
     // What is loud is a little brighter.
     let columns = wave.columns(width as usize).into_iter().enumerate();

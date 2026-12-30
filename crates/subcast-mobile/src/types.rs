@@ -327,8 +327,8 @@ impl From<core::Details> for Details {
     fn from(d: core::Details) -> Self {
         let link = |title, url| Link { title, url };
         Self {
+            description: d.notes(),
             author: d.author,
-            description: d.description,
             link: d.link,
             categories: d.categories,
             language: d.language,
@@ -665,6 +665,14 @@ impl From<Redo> for core::Redo {
             Redo::Fresh => Self::Fresh,
         }
     }
+}
+
+/// An episode that the server was to even out, and is done with.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Evened {
+    pub key: EpisodeKey,
+    /// False if it was stopped or failed.
+    pub done: bool,
 }
 
 /// What came of looking for new episodes.
@@ -1113,6 +1121,13 @@ pub struct Spot {
     pub end: f64,
     /// Empty if it is not known.
     pub sponsor: String,
+}
+
+/// A part of an episode, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct Span {
+    pub from: f64,
+    pub to: f64,
 }
 
 /// What helps to mark missed ads.

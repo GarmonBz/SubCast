@@ -10,14 +10,15 @@ use iced::{
     widget::{button, column, container, row, space, svg, text, text_input},
 };
 use minuspod_core::{
-    EpisodeKey, Error, LONGEST_AD, Result, SHORTEST_AD, Settled, Spot, Spots, ad_spots,
-    wait_until_cut,
+    EpisodeKey, Error, LONGEST_AD, Result, SHORTEST_AD, Settled, Spot, Spots, Wave, ad_spots,
+    close_up, close_view, wait_until_cut,
 };
 
 use crate::{
     app::{App, Event, Message, Notice},
     format,
     playback::{Control, Now},
+    shape::CloseUp,
     theme::{self, *},
     view::{El, b, icon, icon_btn, t},
 };
@@ -39,6 +40,8 @@ pub struct Marking {
     pub marks: Vec<Spot>,
     pub chosen: Option<usize>,
     hearing: Option<Hearing>,
+    /// The surroundings of the chosen mark.
+    pub close: Option<CloseUp>,
     /// The server is being told.
     busy: bool,
 }
@@ -69,6 +72,8 @@ pub enum MarkEvent {
     Hear,
     Cancel,
     Cut,
+    /// How this part of the episode sounds.
+    Near(EpisodeKey, (f64, f64), Result<Option<Wave>>),
     Told(EpisodeKey, Vec<Spot>, f64, Result<Option<Error>>),
     /// The server is done with cutting the episode again. It was this long before.
     Gone(EpisodeKey, Vec<Spot>, f64, Result<f64>),
@@ -86,6 +91,7 @@ impl Marking {
             marks: Vec::new(),
             chosen: None,
             hearing: None,
+            close: None,
             busy: false,
         }
     }
@@ -165,6 +171,53 @@ impl App {
     }
 
     pub(crate) fn marking(&mut self, event: MarkEvent) -> Task<Message> {
+        if let MarkEvent::Near(key, view, sound) = event {
+            // Without it, the ends can still be moved.
+            if let Some((m, _)) = self.marked()
+                && m.key == key
+                && let Some(close) = m.close.as_mut().filter(|c| c.view == view)
+            {
+                *close = CloseUp::new(view);
+                close.wave = sound.ok().flatten();
+            }
+            return Task::none();
+        }
+        // The picture must not move under the mouse.
+        let still = matches!(event, MarkEvent::Drag(..));
+        let task = self.mark(event);
+        if still {
+            return task;
+        }
+        Task::batch([task, self.look_closer()])
+    }
+
+    /// Finds out how the surroundings of the chosen mark sound.
+    fn look_closer(&mut self) -> Task<Message> {
+        let Some((m, now)) = self.marked() else {
+            return Task::none();
+        };
+        let Some(spot) = m.chosen.and_then(|i| m.marks.get(i)) else {
+            m.close = None;
+            return Task::none();
+        };
+        let (key, length) = (m.key.clone(), now.duration);
+        let old = m.close.as_ref().map(|c| c.view);
+        let view = close_view((spot.start, spot.end), length, old);
+        if old == Some(view) {
+            return Task::none();
+        }
+        m.close = Some(CloseUp::new(view));
+        let s = self.session.as_ref();
+        let local = s.is_some_and(|s| s.now.as_ref().is_some_and(|n| n.local));
+        let copy = s.and_then(|s| s.downloads.iter().find(|d| d.key == key));
+        let file = copy.filter(|_| local).map(|d| d.path.clone());
+        self.call(move |c| async move {
+            let sound = close_up(&c, &key, file, length, view).await;
+            Event::Marking(MarkEvent::Near(key, view, sound))
+        })
+    }
+
+    fn mark(&mut self, event: MarkEvent) -> Task<Message> {
         if let MarkEvent::Open = event {
             return self.open_marking();
         }

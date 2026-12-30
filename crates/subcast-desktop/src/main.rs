@@ -5,6 +5,7 @@ mod app;
 mod artwork;
 mod audio;
 mod boost;
+mod bulk;
 mod check;
 mod choosing;
 mod config;

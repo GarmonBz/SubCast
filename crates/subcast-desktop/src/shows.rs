@@ -190,36 +190,53 @@ impl App {
     }
 
     pub(crate) fn set_own(&mut self, slug: &str, new: Own) -> Task<Message> {
-        let Some(s) = &mut self.session else {
-            return Task::none();
-        };
-        let old = s.own(slug);
-        if old == new {
-            return Task::none();
-        }
-        s.own.insert(slug.to_owned(), new);
-        // Who was not watched for a while starts anew, or everything since then would be news.
-        let fresh = new.here.watched() && !old.here.watched();
-        if old.here != new.here {
-            s.on_this_pc.podcasts.insert(slug.to_owned(), new.here);
-            if fresh {
-                s.on_this_pc.seen.remove(slug);
+        self.set_owns(vec![(slug.to_owned(), new)])
+    }
+
+    pub(crate) fn set_owns(&mut self, all: Vec<(String, Own)>) -> Task<Message> {
+        let (mut here, mut share, mut sound, mut archive, mut news) = Default::default();
+        for (slug, new) in all {
+            let Some(s) = &mut self.session else { break };
+            let old = s.own(&slug);
+            if old == new {
+                continue;
             }
+            s.own.insert(slug.clone(), new);
+            if old.here != new.here {
+                here = true;
+                s.on_this_pc.podcasts.insert(slug.clone(), new.here);
+                // Who was not watched for a while starts anew, or everything since then would be
+                // news.
+                if new.here.watched() && !old.here.watched() {
+                    s.on_this_pc.seen.remove(&slug);
+                    news = true;
+                }
+                news |= old.here.download != new.here.download;
+            }
+            let shared = new.shared();
+            if old.shared() != shared {
+                share = true;
+                let json = shared.map(|v| v.to_string());
+                self.try_store(|db, server| {
+                    db.save_setting(server, PODCAST, &slug, json.as_deref())
+                });
+            }
+            sound |= old.effects != new.effects;
+            archive |= old.archive != new.archive;
+        }
+        if here {
             self.keep_on_this_pc();
         }
-        let shared = new.shared();
-        if old.shared() != shared {
-            let json = shared.map(|v| v.to_string());
-            self.try_store(|db, server| db.save_setting(server, PODCAST, slug, json.as_deref()));
+        if share {
             self.sync_soon();
         }
-        if old.effects != new.effects {
+        if sound {
             self.apply_effects();
         }
-        if old.archive != new.archive {
+        if archive {
             self.auto_archive();
         }
-        if fresh || old.here.download != new.here.download {
+        if news {
             return self.look_for_news();
         }
         Task::none()
@@ -231,7 +248,7 @@ impl App {
         Some((slug, s.own(slug).effects))
     }
 
-    fn usual_effects(&self) -> Effects {
+    pub(crate) fn usual_effects(&self) -> Effects {
         Effects {
             speed: self.prefs.speed,
             trim: self.prefs.trim,

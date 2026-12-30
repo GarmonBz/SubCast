@@ -125,7 +125,7 @@ fun PodcastScreen(slug: String) {
     val server = m.server ?: return
     val feed = m.feeds?.find { it.slug == slug }
     var search by rememberSaveable { mutableStateOf("") }
-    var sort by rememberSaveable { mutableStateOf(Sort.NEWEST) }
+    val sort = m.prefs.sort
     val episodes = remember { mutableStateListOf<Episode>() }
     var total by remember { mutableStateOf<ULong?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
@@ -152,7 +152,7 @@ fun PodcastScreen(slug: String) {
         more(0)
     }
     val picks = rememberPicks<EpisodeKey, Pick>()
-    var archived by rememberSaveable { mutableStateOf(m.prefs.showArchived) }
+    val archived = m.prefs.showArchived
     var sorting by remember { mutableStateOf(false) }
     var getting by remember { mutableStateOf(false) }
     if (getting) DownloadSheet(slug) { getting = false }
@@ -197,8 +197,8 @@ fun PodcastScreen(slug: String) {
                         Box(Modifier.weight(1f)) {
                             Row { Do(Icons.Order, SORTED.first { it.first == sort }.second, colors.place.upNext, "Order") { sorting = true } }
                             DropdownMenu(sorting, { sorting = false }, containerColor = colors.raised) {
-                                for ((s, name) in SORTED) DropdownMenuItem({ Text(name) }, { sorting = false; sort = s }, trailingIcon = { if (s == sort) Icon(Icons.Tick, "Chosen", tint = colors.accentText) })
-                                if (episodes.any { it.key in hidden }) DropdownMenuItem({ Text(if (archived) "Hide archived" else "Show archived") }, { sorting = false; archived = !archived; picks.close() }, leadingIcon = { Icon(Icons.Archive, null) })
+                                for ((s, name) in SORTED) DropdownMenuItem({ Text(name) }, { sorting = false; m.set(m.prefs.copy(sort = s)) }, trailingIcon = { if (s == sort) Icon(Icons.Tick, "Chosen", tint = colors.accentText) })
+                                if (episodes.any { it.key in hidden }) DropdownMenuItem({ Text(if (archived) "Hide archived" else "Show archived") }, { sorting = false; m.set(m.prefs.copy(showArchived = !archived)); picks.close() }, leadingIcon = { Icon(Icons.Archive, null) })
                             }
                         }
                     }
@@ -402,7 +402,7 @@ private fun Row(
     val right = if (picking || m.player.now?.key == e.key) null
         else Swipe(if (first) Icons.Next else Icons.Last, if (first) "Play next" else "Play last", colors.place.upNext) { m.queue(e, first) }
     val left = if (picking) null
-        else away ?: Swipe(Icons.Archive, if (archived) "Take out of the archive" else "Archive", colors.place.progress) { m.archive(listOf(e), !archived) }
+        else away ?: Swipe(if (archived) Icons.Unarchive else Icons.Archive, if (archived) "Take out of the archive" else "Archive", colors.place.progress) { m.putAway(e, !archived) }
     Swipeable(right, left) { Row(
         Modifier.fillMaxWidth().background(if (on) colors.accent.copy(alpha = .14f) else Color.Transparent)
             .combinedClickable(onLongClickLabel = "More", onLongClick = { if (picking) pick() else menu = true }) { 
@@ -431,11 +431,14 @@ private fun Row(
                 HeardBar(e.key, cover, (heard.position / heard.duration).toFloat())
                 Text(line, color = colors.text2, fontSize = 13.sp, maxLines = 1)
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // The buttons need the whole width.
+            if (heard == null && line.isNotEmpty()) Text(line, Modifier.padding(top = 2.dp), color = if (bad) colors.dangerText else colors.text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (file || !picking) Row(verticalAlignment = Alignment.CenterVertically) {
                 if (file) Icon(Icons.Phone, "On this phone", Modifier.padding(end = 4.dp).size(14.dp), tint = colors.ok)
-                Text(if (heard != null) "" else line, Modifier.weight(1f), color = if (bad) colors.dangerText else colors.text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.weight(1f))
                 if (!picking) {
                     if (star) StarTool(e)
+                    ArchiveTool(e)
                     tools()
                     Tool(Icons.More, "More for ${e.title}", colors.text3) { menu = true }
                 }

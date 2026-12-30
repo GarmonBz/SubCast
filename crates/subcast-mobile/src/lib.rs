@@ -175,7 +175,21 @@ pub fn chapters_length(starts: Vec<f64>, plays: Vec<bool>, length: f64) -> f64 {
     core::chapters_length(&starts, &plays, length)
 }
 
-/// How an episode sounds from beginning to end.
+/// From when to when to look at an ad closely. It stays with `old` for as long as that will do.
+#[uniffi::export]
+pub fn close_view(ad: Span, length: f64, old: Option<Span>) -> Span {
+    let old = old.map(|o| (o.from, o.to));
+    let (from, to) = core::close_view((ad.from, ad.to), length, old);
+    Span { from, to }
+}
+
+/// Round times in between that are at least `apart` seconds from each other.
+#[uniffi::export]
+pub fn close_times(view: Span, apart: f64) -> Vec<f64> {
+    core::close_times((view.from, view.to), apart)
+}
+
+/// How an episode sounds from beginning to end, or a part of it.
 #[derive(uniffi::Object)]
 pub struct Wave(core::Wave);
 
@@ -318,6 +332,7 @@ impl PhoneStore {
             feeds: Mutex::default(),
             early_rules: Mutex::default(),
             early: Mutex::default(),
+            cut_seen: Mutex::default(),
             sync_service: Mutex::default(),
         }))
     }
@@ -336,6 +351,8 @@ pub struct Server {
     early_rules: Mutex<core::EarlyRules>,
     /// The episodes that were listed as playable before they are processed.
     early: Mutex<HashSet<core::EpisodeKey>>,
+    /// What [`Self::cut_again`] told of last, and when the server finished it.
+    cut_seen: Mutex<Option<(core::EpisodeKey, String)>>,
     sync_service: Mutex<Option<Client>>,
 }
 
@@ -557,6 +574,21 @@ impl Server {
         Ok(found.map(|w| Arc::new(Wave(w))))
     }
 
+    /// How an episode sounds in a part of it. `file` is what plays, or None if it comes from the
+    /// server and is `length` seconds long. None if nobody can tell.
+    pub async fn close_up(
+        &self,
+        key: EpisodeKey,
+        file: Option<String>,
+        length: f64,
+        view: Span,
+    ) -> Result<Option<Arc<Wave>>> {
+        let (key, file) = (key.into(), file.map(PathBuf::from));
+        let view = (view.from, view.to);
+        let found = core::close_up(&self.client, &key, file, length, view).await?;
+        Ok(found.map(|w| Arc::new(Wave(w))))
+    }
+
     /// Whether to play an episode with [`Self::open_early`]. If it was heard that way and is finished
     /// by now, this moves the saved position to the same words in the finished version.
     pub async fn plays_early(&self, key: EpisodeKey) -> Result<bool> {
@@ -572,6 +604,18 @@ impl Server {
             lock(&self.early).remove(&key);
         }
         Ok(early)
+    }
+
+    /// Whether the server finished an episode since this was last asked, or lately if it never was.
+    /// Then it is worth asking [`Self::keep_place`], which is a lot more work for the server.
+    pub async fn cut_again(&self, key: EpisodeKey) -> bool {
+        let key = core::EpisodeKey::from(key);
+        // It is asked again soon.
+        let Ok(Some(when)) = self.client.just_finished(&key).await else {
+            return false;
+        };
+        let new = Some((key, when));
+        std::mem::replace(&mut *lock(&self.cut_seen), new.clone()) != new
     }
 
     /// Moves the saved position to the same words if the server has cut the episode again since. A
@@ -661,6 +705,22 @@ impl Server {
 
     pub async fn redo(&self, key: EpisodeKey, how: Redo) -> Result<()> {
         Ok(self.client.redo(&key.into(), how.into()).await?)
+    }
+
+    /// Has the server make a finished episode equally loud all through. Call
+    /// [`Self::settle_evening`] now and then until it is done.
+    pub async fn even_out(&self, key: EpisodeKey) -> Result<()> {
+        Ok(core::even_out(&self.client, &self.store, &key.into()).await?)
+    }
+
+    /// Those that are done by now. Costs nothing if none is being evened out.
+    pub async fn settle_evening(&self) -> Result<Vec<Evened>> {
+        let all = core::settle_evening(&self.client, &self.store).await?;
+        let own = all.into_iter().map(|e| Evened {
+            key: e.key.into(),
+            done: e.done,
+        });
+        Ok(own.collect())
     }
 
     /// Has the server look for new episodes of one podcast, or of all.
@@ -807,7 +867,7 @@ impl Server {
 
     /// Has the MinusPod server follow a podcast.
     pub async fn add_feed(&self, feed_url: String) -> Result<()> {
-        self.client.add_feed(&feed_url).await?;
+        self.client.add_feed(&feed_url, Default::default()).await?;
         Ok(self.store.podcasts_changed(self.client.address())?)
     }
 
@@ -832,7 +892,10 @@ impl Server {
 
     /// Has the server follow a YouTube channel or playlist, and says which podcast it became.
     pub async fn follow_videos(&self, of: Video) -> Result<String> {
-        let slug = self.client.follow_videos(&of.into()).await?;
+        let slug = self
+            .client
+            .follow_videos(&of.into(), Default::default())
+            .await?;
         self.store.podcasts_changed(self.client.address())?;
         Ok(slug)
     }

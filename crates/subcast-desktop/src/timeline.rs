@@ -14,7 +14,7 @@ use iced::{
     alignment,
 };
 
-use minuspod_core::{Marks as ChapterMarks, TabStyle, chapter_marks};
+use minuspod_core::{Marks as ChapterMarks, TabStyle, chapter_marks, close_times};
 
 use crate::{
     format,
@@ -38,6 +38,14 @@ const RAIL: f32 = 5.0;
 /// Between two chapters.
 const GAP: f32 = 4.0;
 const HANDLE: f32 = 7.0;
+
+/// A close-up is higher. Below its times it narrows down to the place that it shows.
+const CLOSE: f32 = 64.0;
+const TIMES: f32 = 15.0;
+const FUNNEL: f32 = 14.0;
+pub const CLOSE_HEIGHT: f32 = ABOVE + CLOSE + TIMES + FUNNEL;
+/// Between two times below it.
+const APART: f64 = 80.0;
 
 /// How near the mouse has to be to the end of a mark to take hold of it.
 const GRIP: f32 = 8.0;
@@ -66,6 +74,10 @@ pub struct Timeline<'a, Message> {
     /// How far a preview can be played. None if all of it is there.
     ready: Option<f64>,
     marks: Option<Marks<'a, Message>>,
+    /// The part that is shown closely.
+    view: Option<(f64, f64)>,
+    /// If this is the close-up. Otherwise it is the whole episode.
+    close: bool,
     /// The sound as heard and as not heard.
     sound: Option<[Handle; 2]>,
     paint: Paint,
@@ -93,6 +105,8 @@ pub fn timeline<'a, Message>(
         bookmarks,
         ready: None,
         marks: None,
+        view: None,
+        close: false,
         sound,
         paint,
         ground,
@@ -113,6 +127,38 @@ impl<'a, Message> Timeline<'a, Message> {
     pub fn marks(mut self, marks: Marks<'a, Message>) -> Self {
         self.marks = Some(marks);
         self
+    }
+
+    /// Frames the part that a close-up shows. The marks are moved there.
+    pub fn framed(mut self, view: Option<(f64, f64)>) -> Self {
+        self.view = view;
+        self
+    }
+
+    /// Only shows this part, and larger.
+    pub fn close(mut self, view: (f64, f64)) -> Self {
+        (self.view, self.close) = (Some(view), true);
+        self
+    }
+
+    /// From when to when this shows the episode.
+    fn span(&self) -> (f64, f64) {
+        let view = self.view.filter(|v| self.close && v.1 > v.0);
+        view.unwrap_or((0.0, self.length))
+    }
+
+    /// The height of the sound, and of everything.
+    fn heights(&self) -> (f32, f32) {
+        if self.close {
+            (CLOSE, CLOSE_HEIGHT)
+        } else {
+            (WAVE, HEIGHT)
+        }
+    }
+
+    fn shows(&self, at: f64) -> bool {
+        let (from, to) = self.span();
+        at >= from && at <= to
     }
 
     /// One for each chapter.
@@ -142,19 +188,28 @@ impl<'a, Message> Timeline<'a, Message> {
     }
 
     fn x_of(&self, time: f64, bounds: Rectangle) -> f32 {
-        bounds.x + (time / self.length).clamp(0.0, 1.0) as f32 * bounds.width
+        let (from, to) = self.span();
+        let part = (time - from) / (to - from);
+        bounds.x + part.clamp(0.0, 1.0) as f32 * bounds.width
     }
 
     /// The end of a mark at this place. The chosen one goes first if two are close.
     fn grip(&self, x: f32, bounds: Rectangle) -> Option<(usize, bool)> {
         let m = self.marks.as_ref()?;
+        if self.view.is_some() && !self.close {
+            return None;
+        }
         let ends = m.marks.iter().enumerate().flat_map(|(i, (from, to))| {
             [(i, true, *from), (i, false, *to)].map(|(i, start, at)| {
                 let far = (self.x_of(at, bounds) - x).abs();
                 (i, start, far)
             })
         });
-        let near = ends.filter(|e| e.2 <= GRIP);
+        let shown = |i: usize, start: bool| {
+            let (from, to) = m.marks[i];
+            self.shows(if start { from } else { to })
+        };
+        let near = ends.filter(|e| e.2 <= GRIP && shown(e.0, e.1));
         let first = |e: &(usize, bool, f32)| (m.chosen != Some(e.0), e.2);
         near.min_by(|a, b| first(a).0.cmp(&first(b).0).then(a.2.total_cmp(&b.2)))
             .map(|e| (e.0, e.1))
@@ -164,8 +219,12 @@ impl<'a, Message> Timeline<'a, Message> {
     fn stretch(&self, x: f32, bounds: Rectangle) -> Option<MarkEvent> {
         let m = self.marks.as_ref()?;
         // One in a long episode is only some pixels wide.
+        let (first, last) = self.span();
         let over = |from: f64, to: f64| {
-            x >= self.x_of(from, bounds) - 2.0 && x <= self.x_of(to, bounds) + 2.0
+            to > first
+                && from < last
+                && x >= self.x_of(from, bounds) - 2.0
+                && x <= self.x_of(to, bounds) + 2.0
         };
         let mark = m.marks.iter().position(|(from, to)| over(*from, *to));
         let offer = m.offers.iter().find(|(_, from, to)| over(*from, *to));
@@ -176,7 +235,8 @@ impl<'a, Message> Timeline<'a, Message> {
 
     fn time_at(&self, x: f32, bounds: Rectangle) -> f64 {
         let part = ((x - bounds.x) / bounds.width.max(1.0)).clamp(0.0, 1.0);
-        f64::from(part) * self.length
+        let (from, to) = self.span();
+        from + f64::from(part) * (to - from)
     }
 
     /// Where each strip starts and ends, in seconds.
@@ -240,11 +300,11 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
     }
 
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Fill, Length::Fixed(HEIGHT))
+        Size::new(Length::Fill, Length::Fixed(self.heights().1))
     }
 
     fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
-        layout::atomic(limits, Length::Fill, HEIGHT)
+        layout::atomic(limits, Length::Fill, self.heights().1)
     }
 
     fn update(
@@ -284,7 +344,9 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
                 if state.held.is_some() =>
             {
                 if let (Some((i, start)), Some(m)) = (state.held.take(), &self.marks) {
-                    let reach = f64::from(HOLD / bounds.width.max(1.0)) * self.length;
+                    let reach = f64::from(HOLD / bounds.width.max(1.0));
+                    let (from, to) = self.span();
+                    let reach = reach * (to - from);
                     shell.publish((m.on)(MarkEvent::Drop(i, start, reach)));
                 }
                 shell.capture_event();
@@ -355,9 +417,10 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
             cursor.position_over(bounds)
         };
         let mouse = mouse.map(|at| self.time_at(at.x, bounds));
-        let x = |time: f64| bounds.x + (time / self.length).clamp(0.0, 1.0) as f32 * bounds.width;
+        let x = |time: f64| self.x_of(time, bounds);
+        let wave = self.heights().0;
         // The middle of the sound.
-        let middle = bounds.y + ABOVE + WAVE / 2.0;
+        let middle = bounds.y + ABOVE + wave / 2.0;
         let heard = x(self.at);
         let area = |from: f32, to: f32, height: f32| Rectangle {
             x: from,
@@ -370,26 +433,27 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
         let gaps: Vec<_> = self.gaps().map(|(from, to)| (x(from), x(to))).collect();
         let under = strips
             .iter()
+            .filter(|_| !self.close)
             .find(|(from, to)| mouse.is_some_and(|m| m >= *from && m < *to));
         if let Some((from, to)) = under {
             let light = look(TEXT).scale_alpha(0.08);
             quad(renderer, area(x(*from), x(*to), WAVE), 3.0, 0.0, light);
         }
         if let Some([done, rest]) = &self.sound {
-            let whole = area(start, end, WAVE);
+            let whole = area(start, end, wave);
             let mut part = |handle: &Handle, clip| {
                 renderer.draw_image(Image::new(handle.clone()), whole, clip);
             };
             let there = self.ready.map_or(end, x);
             let mut from = start;
             for (gap, to) in gaps.iter().copied().chain([(there, there)]) {
-                part(done, area(from, gap.min(heard).min(there), WAVE));
-                part(rest, area(from.max(heard), gap.min(there), WAVE));
+                part(done, area(from, gap.min(heard).min(there), wave));
+                part(rest, area(from.max(heard), gap.min(there), wave));
                 from = to;
             }
             for (from, to) in &gaps {
                 let faint = Image::new(rest.clone()).opacity(0.45_f32);
-                renderer.draw_image(faint, whole, area(*from, *to, WAVE));
+                renderer.draw_image(faint, whole, area(*from, *to, wave));
             }
         } else if self.ready.is_none() {
             quad(
@@ -413,8 +477,13 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
             if let Some(m) = &self.marks {
                 self.draw_ads(renderer, bounds, m);
             }
-            self.draw_marks(renderer, bounds);
-            for at in &self.bookmarks {
+            if self.close {
+                self.draw_times(renderer, bounds);
+            } else {
+                self.draw_marks(renderer, bounds);
+                self.draw_frame(renderer, bounds);
+            }
+            for at in self.bookmarks.iter().filter(|at| self.shows(**at)) {
                 let at = Point::new(x(*at) - 3.0, bounds.y);
                 quad(
                     renderer,
@@ -424,9 +493,12 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Timeline<'_, Message> 
                     look(CUT),
                 );
             }
-            if self.sound.is_some() {
+            if !self.shows(self.at) {
+                return;
+            }
+            if self.sound.is_some() || self.close {
                 let wide = if mouse.is_some() { 3.0 } else { 2.0 };
-                let line = area(heard - wide / 2.0, heard + wide / 2.0, WAVE + 2.0);
+                let line = area(heard - wide / 2.0, heard + wide / 2.0, wave + 2.0);
                 quad(renderer, line, 1.0, 0.0, look(TEXT));
             } else {
                 let radius = HANDLE + if mouse.is_some() { 1.5 } else { 0.0 };
@@ -474,6 +546,78 @@ impl<Message> Timeline<'_, Message> {
         write(renderer, &text, 11.0, FONT, place, look(TEXT));
     }
 
+    /// The times below a close-up, and lines of light down to its place in the whole episode.
+    fn draw_times(&self, renderer: &mut Renderer, bounds: Rectangle) {
+        let row = bounds.y + ABOVE + CLOSE;
+        let (from, to) = self.span();
+        let apart = APART * (to - from) / f64::from(bounds.width.max(1.0));
+        for at in close_times((from, to), apart) {
+            let x = self.x_of(at, bounds);
+            if x < bounds.x + 20.0 || x > bounds.x + bounds.width - 20.0 {
+                continue;
+            }
+            let place = Rectangle::new(Point::new(x - 30.0, row), Size::new(60.0, TIMES));
+            let time = format::duration(at);
+            write(renderer, &time, 11.0, FONT, place, look(TEXT2));
+        }
+        let (left, right) = self.framing((from, to), bounds);
+        // Narrow columns, as steps would show in lines that are nearly flat.
+        const COLUMN: f32 = 2.0;
+        let light = look(TEXT).scale_alpha(0.12);
+        let end = bounds.x + bounds.width;
+        let mut x = bounds.x;
+        while x < end {
+            let middle = x + COLUMN / 2.0;
+            let part = if middle < left {
+                (middle - bounds.x) / (left - bounds.x)
+            } else if middle > right {
+                (end - middle) / (end - right)
+            } else {
+                1.0
+            };
+            let column = renderer::Quad {
+                bounds: Rectangle {
+                    x,
+                    y: row + TIMES,
+                    width: COLUMN,
+                    height: FUNNEL * part,
+                },
+                snap: false,
+                ..Default::default()
+            };
+            renderer.fill_quad(column, light);
+            x += COLUMN;
+        }
+    }
+
+    /// Where a part lies in the whole episode.
+    fn framing(&self, (from, to): (f64, f64), bounds: Rectangle) -> (f32, f32) {
+        const LEAST: f32 = 10.0;
+        let x = |t: f64| bounds.x + (t / self.length).clamp(0.0, 1.0) as f32 * bounds.width;
+        let (left, right) = (x(from) - 1.0, x(to) + 1.0);
+        let more = ((LEAST - (right - left)) / 2.0).max(0.0);
+        // All of it stays in the picture, also at the beginning and at the end.
+        let end = bounds.x + bounds.width;
+        let left = (left - more).clamp(bounds.x - 1.0, end - LEAST);
+        (left, (right + more).clamp(left + LEAST, end + 1.0))
+    }
+
+    fn draw_frame(&self, renderer: &mut Renderer, bounds: Rectangle) {
+        let Some(view) = self.view else { return };
+        let (left, right) = self.framing(view, bounds);
+        let frame = renderer::Quad {
+            bounds: Rectangle {
+                x: left,
+                y: bounds.y,
+                width: right - left,
+                height: ABOVE + WAVE + 1.0,
+            },
+            border: Border::default().rounded(3.0).width(1.5).color(look(TEXT)),
+            ..Default::default()
+        };
+        renderer.fill_quad(frame, Color::TRANSPARENT);
+    }
+
     fn chapter_marks(&self, width: f32) -> ChapterMarks {
         let starts: Vec<f64> = self.chapters.iter().map(|c| c.0).collect();
         // Without a length there are no times either.
@@ -484,13 +628,18 @@ impl<Message> Timeline<'_, Message> {
     /// Marked ads are filled and have a handle at each end. What only may be one has a broken line.
     fn draw_ads(&self, renderer: &mut Renderer, bounds: Rectangle, m: &Marks<'_, Message>) {
         let color = look(CUT);
+        let (first, last) = self.span();
+        let seen = |from: f64, to: f64| to > first && from < last;
+        let wave = self.heights().0;
+        // They are moved in the close-up if there is one.
+        let handles = self.close || self.view.is_none();
         let place = |from: f64, to: f64| {
             let (from, to) = (self.x_of(from, bounds), self.x_of(to, bounds));
             Rectangle {
                 x: from,
                 y: bounds.y + 1.0,
                 width: (to - from).max(3.0),
-                height: WAVE + ABOVE,
+                height: wave + ABOVE,
             }
         };
         let mut fill = |x, y, width, height, radius, color| {
@@ -502,7 +651,7 @@ impl<Message> Timeline<'_, Message> {
             };
             quad(renderer, part, radius, 0.0, color);
         };
-        for (_, from, to) in &m.offers {
+        for (_, from, to) in m.offers.iter().filter(|o| seen(o.1, o.2)) {
             let r = place(*from, *to);
             fill(r.x, r.y, r.width, r.height, 0.0, color.scale_alpha(0.12));
             let (mut x, mut y) = (0.0, 0.0);
@@ -520,16 +669,28 @@ impl<Message> Timeline<'_, Message> {
             }
         }
         for (i, (from, to)) in m.marks.iter().enumerate() {
+            if !seen(*from, *to) {
+                continue;
+            }
             let r = place(*from, *to);
             let chosen = m.chosen == Some(i);
-            let alpha = if chosen { 0.5 } else { 0.3 };
+            let alpha = match (self.close, chosen) {
+                // Its sound is what is looked at.
+                (true, _) => 0.2,
+                (_, true) => 0.5,
+                _ => 0.3,
+            };
             fill(r.x, r.y, r.width, r.height, 0.0, color.scale_alpha(alpha));
-            for (x, side) in [(r.x, -1.0), (r.x + r.width, 1.0)] {
+            for (x, side, at) in [(r.x, -1.0, *from), (r.x + r.width, 1.0, *to)] {
+                if !handles || !self.shows(at) {
+                    continue;
+                }
                 fill(x - 0.75, r.y, 1.5, r.height, 0.0, color);
                 // Outside of the mark, so that both ends of a short one can be taken.
                 let left = if side < 0.0 { x - 5.0 } else { x };
                 let ink = if chosen { look(TEXT) } else { color };
-                fill(left, r.y + 8.0, 5.0, r.height - 16.0, 2.5, ink);
+                let high = (r.height - 16.0).min(30.0);
+                fill(left, r.y + (r.height - high) / 2.0, 5.0, high, 2.5, ink);
             }
         }
     }
@@ -628,7 +789,12 @@ impl<Message> Timeline<'_, Message> {
         let name = chapter
             .map(|i| self.chapters[i].1)
             .filter(|name| !name.is_empty());
-        let clock = plain(format::duration(time), FONT);
+        let clock = if self.close {
+            crate::review::exact(time)
+        } else {
+            format::duration(time)
+        };
+        let clock = plain(clock, FONT);
         let name = name.map(|name| plain(name.to_owned(), BOLD));
         let measure = |t: &text::Text| {
             Paragraph::with_text(t.as_ref())

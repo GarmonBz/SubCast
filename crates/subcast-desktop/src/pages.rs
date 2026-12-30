@@ -8,10 +8,11 @@ use iced::{
         toggler, tooltip,
     },
 };
-use minuspod_core::{Episode, EpisodeKey, ListSort, Playlist, Rules, Stats, youtube_link};
+use minuspod_core::{Episode, EpisodeKey, ListSort, Mode, Playlist, Rules, Stats, youtube_link};
 
 use crate::{
     app::{ALL, App, Event, Message, Page, Popup, Session},
+    bulk::BulkEvent,
     config::{Accent, Look, Prefs},
     extras::{Draft, More, Tab, is_address, more},
     format,
@@ -806,6 +807,14 @@ pub fn settings(app: &App) -> El<'_> {
     };
     let archive_hint = "An archived episode stays on the server and in its podcast. \
                         Only the lists leave it out.";
+    // Going by sounds needs some that were marked in the podcast before.
+    let all = Mode::ALL.into_iter().filter(|m| *m != Mode::CueOnly);
+    let new_mode = pick_list(all.collect::<Vec<_>>(), Some(p.new_mode), |mode| {
+        Message::Ui(Event::Bulk(BulkEvent::New(mode)))
+    })
+    .padding([8, 10])
+    .text_size(14)
+    .width(236);
     let groups = column![
         group(
             "Appearance",
@@ -866,7 +875,7 @@ pub fn settings(app: &App) -> El<'_> {
                 ),
                 setting(
                     "Show archived episodes in podcasts",
-                    "A podcast's page has a button to change it there.",
+                    "The button on a podcast's page changes it too.",
                     switch(p.show_archived, &|p| p.show_archived ^= true)
                 ),
             ]
@@ -885,6 +894,14 @@ pub fn settings(app: &App) -> El<'_> {
                     switch(p.delete_played_files, &|p| p.delete_played_files ^= true)
                 ),
             ]
+        ),
+        group(
+            "Podcasts you add",
+            vec![setting(
+                "What to do",
+                "What your server does with podcasts that you add in this app.",
+                new_mode
+            )]
         ),
         group(
             "Import and export",

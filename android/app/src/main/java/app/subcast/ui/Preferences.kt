@@ -121,7 +121,7 @@ fun PreferencesScreen() = Column {
                 for ((h, name) in listOf(null to "Never", 0 to "At once", 24 to "After 1 day", 48 to "After 2 days", 168 to "After 1 week")) Chip(name, p.archiveAfter == h) { set { copy(archiveAfter = h) } }
             }
             Toggle("Starred episodes too", null, p.archiveStarred) { set { copy(archiveStarred = it) } }
-            Toggle("Show archived episodes in podcasts", "A podcast's page has a button to change it there", p.showArchived) { set { copy(showArchived = it) } }
+            Toggle("Show archived episodes in podcasts", "The menu on a podcast's page changes it too", p.showArchived) { set { copy(showArchived = it) } }
         }
         Card("My files") {
             Toggle("Put new files in Up next", null, p.queueFiles) { set { copy(queueFiles = it) } }

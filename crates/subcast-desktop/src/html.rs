@@ -8,6 +8,9 @@ pub struct Piece {
     pub link: Option<String>,
 }
 
+/// Before an item of a list.
+const POINT: &str = "•  ";
+
 pub type Paragraph = Vec<Piece>;
 
 pub fn paragraphs(source: &str) -> Vec<Paragraph> {
@@ -37,8 +40,9 @@ pub fn paragraphs(source: &str) -> Vec<Paragraph> {
             }
             "li" => {
                 out.end();
+                out.now.clear();
                 if !closing {
-                    out.push("•  ");
+                    out.push(POINT);
                 }
             }
             "b" | "strong" => out.bold = !closing,
@@ -121,6 +125,12 @@ impl Reader {
     }
 
     fn end(&mut self) {
+        // A paragraph within an item goes beside its point.
+        let blank = |p: &Piece| p.text.trim().is_empty();
+        if self.now.first().is_some_and(|p| p.text == POINT) && self.now[1..].iter().all(blank) {
+            self.now.truncate(1);
+            return;
+        }
         let paragraph = std::mem::take(&mut self.now);
         if paragraph.iter().any(|p| !p.text.trim().is_empty()) {
             self.done.push(paragraph);
@@ -168,6 +178,8 @@ mod tests {
             .collect();
         assert_eq!(links, ["https://a.test/?q=1&r=2", "https://b.test/x"]);
         assert!(all[0][1].bold && !all[0][2].bold);
+        let items = "<ul><li><p>One</p></li><li></li><li>\n<p><b>Two</b></p></li></ul><p>End</p>";
+        assert_eq!(plain(items), "•  One •  Two End");
     }
 
     #[test]

@@ -11,7 +11,7 @@ use url::Url;
 
 use crate::{
     Admission, BulkResult, Directory, Episode, EpisodeKey, EpisodePage, EpisodeQuery, Error, Feed,
-    FeedType, Found, ProcessingStatus, Redo, Result, Show, Sort, Spoken, Version,
+    FeedType, Found, Mode, ProcessingStatus, Redo, Result, Show, Sort, Spoken, Version,
     details::{Chapter, Details, Segment, ShowDetails, chapter_image, read_feed},
     minuspod_sync,
     model::{ImportReport, LatestEpisode},
@@ -259,6 +259,30 @@ impl Client {
         Ok((episode, details))
     }
 
+    /// When the server finished an episode, if that is one of the last things it did for the podcast.
+    /// This asks far less of the server than all about the episode.
+    pub async fn just_finished(&self, key: &EpisodeKey) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Run {
+            episode_id: String,
+            processed_at: String,
+        }
+        #[derive(Deserialize)]
+        struct Body {
+            history: Vec<Run>,
+        }
+        // The newest first.
+        let req = self.get(&["history"]).query(&[
+            ("status", "completed"),
+            ("podcast_slug", &key.slug),
+            ("limit", "5"),
+        ]);
+        let mut runs = json::<Body>(req).await?.history.into_iter();
+        let run = runs.find(|r| r.episode_id == key.episode_id);
+        Ok(run.map(|r| r.processed_at))
+    }
+
     pub(crate) async fn episode_json(&self, key: &EpisodeKey) -> Result<Value> {
         json(self.get(&["feeds", &key.slug, "episodes", &key.episode_id])).await
     }
@@ -415,9 +439,18 @@ impl Client {
         })
     }
 
-    pub async fn add_feed(&self, source_url: &str) -> Result<()> {
-        let req = self.request(Method::POST, &["feeds"]);
-        done(req.json(&json!({ "sourceUrl": source_url }))).await
+    pub async fn add_feed(&self, source_url: &str, mode: Mode) -> Result<()> {
+        let mut body = json!({ "sourceUrl": source_url });
+        if mode != Mode::default() {
+            body["processingMode"] = json!(mode);
+        }
+        done(self.request(Method::POST, &["feeds"]).json(&body)).await
+    }
+
+    /// Chooses what the server does with the episodes of a podcast from now on.
+    pub async fn set_mode(&self, slug: &str, mode: Mode) -> Result<()> {
+        let req = self.request(Method::PATCH, &["feeds", slug]);
+        done(req.json(&json!({ "processingMode": mode }))).await
     }
 
     /// Takes a podcast off the server, with everything the server made from it.

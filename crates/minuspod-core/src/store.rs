@@ -199,6 +199,7 @@ impl Store {
         }
         conn.execute_batch(crate::library::TABLES)?;
         conn.execute_batch(crate::versions::TABLE)?;
+        conn.execute_batch(crate::evening::TABLES)?;
         if nameless {
             conn.execute_batch(
                 "INSERT INTO heard (server, device, day, slug, listened, faster, skipped, ads)

@@ -34,7 +34,7 @@ impl<T> std::fmt::Display for Named<T> {
     }
 }
 
-const KEEP: [Named<u32>; 5] = [
+pub const KEEP: [Named<u32>; 5] = [
     Named(0, "Off"),
     Named(1, "Newest"),
     Named(2, "Newest 2"),
@@ -42,7 +42,7 @@ const KEEP: [Named<u32>; 5] = [
     Named(5, "Newest 5"),
 ];
 
-const ARCHIVE: [Named<Archive>; 6] = [
+pub const ARCHIVE: [Named<Archive>; 6] = [
     Named(Archive::AsEverywhere, "As in the settings"),
     Named(Archive::Never, "Never"),
     Named(Archive::After(0), "At once"),
@@ -51,15 +51,12 @@ const ARCHIVE: [Named<Archive>; 6] = [
     Named(Archive::After(168), "After 1 week"),
 ];
 
-/// Puts the settings beside the page, or over its edge if the window is narrow.
+/// Puts settings beside the page, or over its edge if the window is narrow.
 pub fn beside<'a>(
-    s: &'a Session,
-    slug: &'a str,
-    usual: Effects,
+    open: impl Fn() -> Option<El<'a>> + 'a,
     page: impl Fn() -> El<'a> + 'a,
 ) -> El<'a> {
     responsive(move |size| {
-        let open = || s.panel.then(|| panel(s, slug, usual));
         let beside = size.width >= ROOM;
         let side = open().filter(|_| beside);
         let over = open().filter(|_| !beside);
@@ -70,7 +67,7 @@ pub fn beside<'a>(
     .into()
 }
 
-fn label<'a>(name: &'a str, hint: &'a str) -> El<'a> {
+pub fn label<'a>(name: &'a str, hint: &'a str) -> El<'a> {
     let hint = (!hint.is_empty()).then(|| t(hint, 12, TEXT3));
     column![t(name, BOLD_LABEL, TEXT).font(BOLD), hint]
         .spacing(1)
@@ -78,20 +75,21 @@ fn label<'a>(name: &'a str, hint: &'a str) -> El<'a> {
         .into()
 }
 
-fn setting<'a>(name: &'a str, hint: &'a str, value: impl Into<El<'a>>) -> El<'a> {
+pub fn setting<'a>(name: &'a str, hint: &'a str, value: impl Into<El<'a>>) -> El<'a> {
     row![label(name, hint), value.into()]
         .spacing(12)
         .align_y(Center)
         .into()
 }
 
-fn choice<'a, T: Clone + PartialEq + std::fmt::Display + 'static>(
+pub fn choice<'a, T: Clone + PartialEq + std::fmt::Display + 'static>(
     all: impl Into<Vec<T>>,
     chosen: Option<T>,
     width: f32,
     on: impl Fn(T) -> Message + 'a,
 ) -> El<'a> {
     pick_list(all.into(), chosen, on)
+        .placeholder("Differs")
         .padding([7, 10])
         .text_size(13)
         .width(width)
@@ -113,14 +111,14 @@ fn stepper<'a>(value: String, less: Option<Event>, more: Option<Event>) -> El<'a
     .into()
 }
 
-fn rule<'a>() -> El<'a> {
+pub fn rule<'a>() -> El<'a> {
     container(space().height(1))
         .width(Fill)
         .style(theme::plain(LINE.scale_alpha(0.6), 0.0))
         .into()
 }
 
-fn panel<'a>(s: &'a Session, slug: &'a str, usual: Effects) -> El<'a> {
+pub fn panel<'a>(s: &'a Session, slug: &'a str, usual: Effects) -> El<'a> {
     let own = s.own(slug);
     let set = move |new: Own| Event::Own(slug.to_owned(), new);
     let ui = move |new: Own| Message::Ui(set(new));
@@ -254,6 +252,11 @@ fn panel<'a>(s: &'a Session, slug: &'a str, usual: Effects) -> El<'a> {
         setting("Archive played episodes", "", archive),
     ]
     .spacing(14);
+    framed(head, rows)
+}
+
+/// The head stays while the rows scroll.
+pub fn framed<'a>(head: impl Into<El<'a>>, rows: impl Into<El<'a>>) -> El<'a> {
     let body = container(rows).padding(iced::padding::horizontal(20).bottom(20));
     let all = column![
         container(head).padding(iced::padding::all(20).right(12).bottom(12)),

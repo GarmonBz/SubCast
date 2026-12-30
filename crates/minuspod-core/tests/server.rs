@@ -1,7 +1,7 @@
 //! Runs the client against a fake MinusPod that answers like the real API.
 
 use minuspod_core::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{body_json, header, method, path, query_param},
@@ -893,6 +893,68 @@ async fn streaming_a_missing_episode_fails_at_once_with_the_reason() {
 }
 
 #[tokio::test]
+async fn what_the_server_does_with_a_podcast_is_read_and_set() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/feeds"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "feeds": [
+            { "slug": "a", "processingMode": "keep_content" },
+            { "slug": "b", "processingMode": "standard" },
+            { "slug": "c", "processingMode": "backwards" },
+            { "slug": "d" },
+        ]})))
+        .mount(&server)
+        .await;
+    let answers = [
+        (
+            "PATCH",
+            "/api/v1/feeds/a",
+            json!({ "processingMode": "passthrough" }),
+        ),
+        (
+            "POST",
+            "/api/v1/feeds",
+            json!({ "sourceUrl": "https://x.test/1" }),
+        ),
+        (
+            "POST",
+            "/api/v1/feeds",
+            json!({ "sourceUrl": "https://x.test/2", "processingMode": "keep_content" }),
+        ),
+    ];
+    for (how, at, body) in answers {
+        Mock::given(method(how))
+            .and(path(at))
+            .and(body_json(body))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let client = client(&server);
+    let modes: Vec<_> = client
+        .feeds()
+        .await
+        .unwrap()
+        .iter()
+        .map(|f| f.mode)
+        .collect();
+    assert_eq!(
+        modes,
+        [Some(Mode::KeepContent), Some(Mode::Standard), None, None]
+    );
+    client.set_mode("a", Mode::Passthrough).await.unwrap();
+    client
+        .add_feed("https://x.test/1", Mode::Standard)
+        .await
+        .unwrap();
+    client
+        .add_feed("https://x.test/2", Mode::KeepContent)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn podcasts_are_imported_exported_and_removed() {
     let server = MockServer::start().await;
     let done = json!({ "imported": 2, "skipped": 1, "failed": 0, "feeds": {} });
@@ -1569,7 +1631,7 @@ async fn youtube_can_be_off_and_says_why_it_failed() {
 async fn a_channel_is_followed_like_a_podcast() {
     let server = MockServer::start().await;
     let sent = json!({ "feedType": "youtube", "sourceKind": "channel", "sourceId": "UC1",
-        "title": "Slow Rails", "description": "", "author": "Slow Rails" });
+        "title": "Slow Rails", "description": "", "author": "Slow Rails", "processingMode": "keep_content" });
     Mock::given(path("/api/v1/feeds"))
         .and(body_json(sent))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "slug": "slow-rails" })))
@@ -1587,6 +1649,128 @@ async fn a_channel_is_followed_like_a_podcast() {
         count: Some(80),
         added: None,
     };
-    let slug = client(&server).follow_videos(&of).await.unwrap();
+    let slug = client(&server)
+        .follow_videos(&of, Mode::KeepContent)
+        .await
+        .unwrap();
     assert_eq!(slug, "slow-rails");
+}
+
+/// A podcast and an episode as the server has them, with the setting and the run it has now.
+async fn evening_server(before: Value, during: Value, run: Value) -> MockServer {
+    let server = MockServer::start().await;
+    let feed = |v: &Value| {
+        let body = json!({ "slug": "a", "audioNormalizeOverride": v });
+        ResponseTemplate::new(200).set_body_json(body)
+    };
+    let episode = |state: &str, runs: Value| {
+        let body = json!({ "id": "1", "status": "completed", "jobState": state,
+            "processingRuns": runs });
+        ResponseTemplate::new(200).set_body_json(body)
+    };
+    let get = |at: &str| Mock::given(method("GET")).and(path(at.to_owned()));
+    get("/api/v1/feeds/a")
+        .respond_with(feed(&before))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    get("/api/v1/feeds/a")
+        .respond_with(feed(&during))
+        .mount(&server)
+        .await;
+    let at = "/api/v1/feeds/a/episodes/1";
+    get(at)
+        .respond_with(episode("idle", json!([{ "runId": 1 }])))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    get(at)
+        .respond_with(episode("idle", json!([{ "runId": 1 }, run])))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The changes that were asked of the server, in order.
+async fn asked(server: &MockServer) -> Vec<Value> {
+    let all = server.received_requests().await.unwrap();
+    let all = all.iter().filter(|r| r.method.as_str() != "GET");
+    all.map(|r| r.body_json().unwrap()).collect()
+}
+
+/// As if the last look was long ago.
+fn later(file: &std::path::Path) {
+    let db = rusqlite::Connection::open(file).unwrap();
+    db.execute("UPDATE evening SET looked = 0", []).unwrap();
+}
+
+#[tokio::test]
+async fn an_episode_is_evened_out_and_its_podcast_gets_the_old_setting_back() {
+    let run = json!({ "runId": 2, "stats": { "timings": { "normalizationSeconds": 6.0 } } });
+    let server = evening_server(Value::Null, json!(true), run).await;
+    Mock::given(method("PATCH"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    let again = "/api/v1/episodes/a/1/reprocess";
+    let ok = ResponseTemplate::new(202).set_body_json(json!({}));
+    mount(&server, "POST", again, ok).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("library.db");
+    let (client, key) = (client(&server), key("a", "1"));
+    even_out(&client, &Store::open(&file).unwrap(), &key)
+        .await
+        .unwrap();
+    let on = json!({ "audioNormalizeOverride": true });
+    let start = vec![on, json!({ "mode": "recut" })];
+    assert_eq!(asked(&server).await, start);
+
+    // The app was closed meanwhile. It does not ask all the time.
+    let store = Store::open(&file).unwrap();
+    assert_eq!(settle_evening(&client, &store).await.unwrap(), []);
+    later(&file);
+    let done = settle_evening(&client, &store).await.unwrap();
+    assert_eq!(done, [Evened { key, done: true }]);
+    let mut all = start;
+    all.push(json!({ "audioNormalizeOverride": null }));
+    assert_eq!(asked(&server).await, all);
+    later(&file);
+    assert_eq!(settle_evening(&client, &store).await.unwrap(), []);
+    assert_eq!(asked(&server).await, all);
+}
+
+#[tokio::test]
+async fn a_podcast_keeps_its_setting_if_an_episode_cannot_be_evened_out() {
+    let server = evening_server(json!(false), json!(true), json!({ "runId": 2 })).await;
+    Mock::given(method("PATCH"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    let why = json!({ "error": "Original audio was not retained for this episode" });
+    let no = ResponseTemplate::new(409).set_body_json(why);
+    mount(&server, "POST", "/api/v1/episodes/a/1/reprocess", no).await;
+    let store = Store::in_memory().unwrap();
+    let result = even_out(&client(&server), &store, &key("a", "1")).await;
+    assert!(matches!(result, Err(Error::NoOriginal)), "{result:?}");
+    let all = asked(&server).await;
+    assert_eq!(
+        all.last(),
+        Some(&json!({ "audioNormalizeOverride": false }))
+    );
+}
+
+#[tokio::test]
+async fn a_podcast_that_is_always_evened_out_is_left_as_it_is() {
+    let run = json!({ "runId": 2, "stats": { "timings": { "normalizationSeconds": 6.0 } } });
+    let server = evening_server(json!(true), json!(true), run).await;
+    let ok = ResponseTemplate::new(202).set_body_json(json!({}));
+    mount(&server, "POST", "/api/v1/episodes/a/1/reprocess", ok).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("library.db");
+    let (client, store) = (client(&server), Store::open(&file).unwrap());
+    even_out(&client, &store, &key("a", "1")).await.unwrap();
+    later(&file);
+    assert_eq!(settle_evening(&client, &store).await.unwrap().len(), 1);
+    assert_eq!(asked(&server).await, [json!({ "mode": "recut" })]);
 }

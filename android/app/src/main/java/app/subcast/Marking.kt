@@ -4,9 +4,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.subcast.core.EpisodeKey
+import app.subcast.core.Span
 import app.subcast.core.Spot
 import app.subcast.core.Spots
 import app.subcast.core.SubCastException
+import app.subcast.core.Wave
+import app.subcast.core.closeView
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -81,6 +84,29 @@ class Marking(private val model: Model, val key: EpisodeKey) {
         private set
     private var job: Job? = null
 
+    /** The surroundings of the chosen mark, which are shown larger, and how they sound. */
+    var view by mutableStateOf<Span?>(null)
+        private set
+    var near by mutableStateOf<Wave?>(null)
+        private set
+    private var looking: Job? = null
+
+    /** Not while an end is dragged, as the picture must not move under the finger. */
+    private fun look() {
+        val length = model.player.duration
+        val new = marks.spot?.let { closeView(Span(it.start, it.end), length, view) }
+        if (new == view) return
+        looking?.cancel()
+        view = new
+        near = null
+        val server = model.server
+        if (new == null || server == null) return
+        looking = model.scope.launch {
+            // Without it, the ends can still be moved.
+            near = try { server.closeUp(key, model.downloadOf(key)?.path, length, new) } catch (_: SubCastException) { null }
+        }
+    }
+
     /** What may be an ad and is not marked yet. */
     val offers get() = spots?.all.orEmpty().filter { s -> marks.all.all { it.end <= s.start || it.start >= s.end } }
 
@@ -96,23 +122,25 @@ class Marking(private val model: Model, val key: EpisodeKey) {
         }
     }
 
-    fun take(spot: Spot) { if (!busy) marks = marks.plus(spot) }
-    fun choose(i: Int) { marks = marks.copy(chosen = i) }
+    fun take(spot: Spot) { if (!busy) marks = marks.plus(spot); look() }
+    fun choose(i: Int) { marks = marks.copy(chosen = i); look() }
     fun drag(i: Int, first: Boolean, to: Double) { if (!busy) marks = marks.moved(i, first, to, model.player.duration) }
     fun name(sponsor: String) { if (!busy) marks = marks.named(sponsor) }
-    fun remove() { val i = marks.chosen; if (!busy && i != null) marks = marks.without(i) }
+    fun remove() { val i = marks.chosen; if (!busy && i != null) marks = marks.without(i); look() }
 
     /** It is let go. A sentence within this many seconds holds it. */
     fun drop(i: Int, first: Boolean, reach: Double) {
         val m = marks.all.getOrNull(i) ?: return
         val (at, ends) = if (first) m.start to spots?.starts else m.end to spots?.ends
         drag(i, first, ends.orEmpty().near(at, reach))
+        look()
     }
 
     fun nudge(first: Boolean, by: Double) {
         val i = marks.chosen ?: return
         val m = marks.spot ?: return
         drag(i, first, (if (first) m.start else m.end) + by)
+        look()
     }
 
     /** Another ad, where the player is. */

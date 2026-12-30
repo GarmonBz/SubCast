@@ -29,6 +29,10 @@ pub enum Error {
         "The server has no transcript of the original, so ads cannot be marked here. Start this episode over first."
     )]
     NoWords,
+    #[error(
+        "The server no longer has the original of this episode, so it cannot even it out. Turn on “Even out loudness” for the podcast, then start the episode over."
+    )]
+    NoOriginal,
     #[error("Too little is said there for the server to learn from. Make the ad longer.")]
     TooShort,
     #[error(

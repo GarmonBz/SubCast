@@ -5,6 +5,7 @@ use minuspod_core::{EpisodeStatus, Job};
 use serde_json::json;
 
 use super::*;
+use crate::bulk::Change;
 use crate::discover::Look;
 use crate::{audio::State, theme, view};
 use crate::{update::UpdateEvent, work_view::WorkEvent};
@@ -132,6 +133,24 @@ fn deleting_from_this_pc_leaves_out_what_is_not_there() {
     let task = app.event(Event::Delete(vec![key("2")], From::ThisPc));
     assert_eq!(task.units(), 0);
     assert!(ui(&app).find("None of these are on this PC.").is_ok());
+}
+
+#[test]
+fn how_episodes_are_listed_is_the_same_in_every_podcast_and_after_a_restart() {
+    let (mut app, _dir) = app();
+    let open = |app: &mut App, slug: &str| {
+        let _ = app.event(Event::Open(Page::Podcast(slug.into())));
+        let s = app.session.as_ref().unwrap();
+        (s.sort, s.hide_archived)
+    };
+    assert_eq!(open(&mut app, "one"), (Sort::Newest, false));
+    let _ = app.event(Event::SortBy(Sort::Oldest));
+    let _ = app.event(Event::More(More::HideArchived(true)));
+    assert_eq!(open(&mut app, "two"), (Sort::Oldest, true));
+    let kept = config::load_prefs(&app.dir);
+    assert_eq!((kept.sort, kept.show_archived), (Sort::Oldest, false));
+    let _ = app.event(Event::More(More::HideArchived(false)));
+    assert_eq!(open(&mut app, "one"), (Sort::Oldest, false));
 }
 
 #[test]
@@ -2374,7 +2393,7 @@ fn trimmed_silence_is_time_saved_of_its_own() {
 
 #[test]
 fn the_whole_menu_shows_in_the_smallest_window() {
-    let (app, _dir) = playing_app();
+    let (mut app, _dir) = playing_app();
     let mut small =
         Simulator::with_size(iced::Settings::default(), [960.0, 600.0], view::root(&app));
     let mut bottom = |label: &str| {
@@ -2390,6 +2409,17 @@ fn the_whole_menu_shows_in_the_smallest_window() {
         sync < settings && settings < server - 30.0,
         "{settings} {server}"
     );
+    drop(small);
+    // While an ad is marked, the player bar is higher.
+    use crate::marking::MarkEvent as M;
+    let _ = app.event(Event::Marking(M::Open));
+    let _ = app.event(Event::Marking(M::Found(key("1"), Ok(found_spots()))));
+    let _ = app.event(Event::Marking(M::Take(0)));
+    let mut small =
+        Simulator::with_size(iced::Settings::default(), [960.0, 600.0], view::root(&app));
+    let settings = small.find("Settings").unwrap();
+    let place = settings.visible_bounds().unwrap();
+    assert!(place.height > 14.0 && place.y + place.height < 380.0);
 }
 
 #[test]
@@ -2735,7 +2765,7 @@ fn marks_are_dragged_with_the_mouse() {
     let (left, right) = (20.0 + 56.0 + 12.0, 1280.0 - 20.0 - 64.0 - 12.0);
     let x = |time: f32| left + (right - left) * time / 1000.0;
     let y = 820.0 - 126.0 + 25.0;
-    let drag = |app: &mut App, from: f32, to: f32| {
+    let drag_at = |app: &mut App, (from, to): (f32, f32), y: f32| {
         let mut ui = ui(app);
         ui.point_at(Point::new(from, y));
         let _ = ui.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
@@ -2763,12 +2793,31 @@ fn marks_are_dragged_with_the_mouse() {
             .marks
             .clone()
     };
+    let drag = |app: &mut App, from: f32, to: f32| drag_at(app, (from, to), y);
     // A click on an outline takes it.
     drag(&mut app, x(720.0), x(720.0));
     assert_eq!(marks(&app), [spot(700.0, 740.0, "")]);
-    drag(&mut app, x(740.0) + 3.0, x(800.0));
+    // Then its surroundings show above the bar, and its ends are moved there.
+    let view = |app: &App| {
+        let m = app.session.as_ref().unwrap().marking.as_ref();
+        m.unwrap().close.as_ref().unwrap().view
+    };
+    let (from, to) = view(&app);
+    assert_eq!((from, to), (688.0, 752.0));
+    let near = |t: f64| left + (right - left) * ((t - from) / (to - from)) as f32;
+    let above = 820.0 - 126.0 - 95.0 + 40.0;
+    drag_at(&mut app, (near(740.0) + 3.0, near(745.0)), above);
     let end = marks(&app)[0].end;
-    assert!((end - 800.0).abs() < 2.0, "{end}");
+    assert!((end - 745.0).abs() < 0.3, "{end}");
+    assert_eq!(view(&app), (from, to));
+    // At the border it goes on from there.
+    drag_at(&mut app, (near(end) + 3.0, right + 50.0), above);
+    assert_eq!(marks(&app)[0].end, 752.0);
+    assert!(view(&app).1 > 760.0);
+    // The sound of another part comes too late.
+    let late = M::Near(key("1"), (from, to), Ok(None));
+    let _ = app.event(Event::Marking(late));
+    assert!(view(&app).1 > 760.0);
     // Elsewhere the bar works as always.
     drag(&mut app, x(500.0), x(500.0));
     assert!((now(&app).position - 500.0).abs() < 2.0);
@@ -3450,6 +3499,31 @@ fn covers_and_sound(light: bool) {
     let _ = app.event(Event::Marking(M::Found(key("1"), Ok(spots))));
     shot(&app, &format!("mark-offers{end}"));
     let _ = app.event(Event::Marking(M::Take(0)));
+    shot(&app, &format!("mark-waits{end}"));
+    let m = app.session.as_ref().unwrap().marking.as_ref().unwrap();
+    let view = m.close.as_ref().unwrap().view;
+    // Words with short breaks in between, and a pause at each end of the ad.
+    let part = |i: u32| (f64::from(i) + 0.5) / 2400.0;
+    let at = |i: u32| view.0 + part(i) * (view.1 - view.0);
+    let loud = |i: u32| {
+        let pause = [1080.0, 1210.0]
+            .iter()
+            .any(|e: &f64| (at(i) - e).abs() < 0.4);
+        let word = (at(i) * 1.3).sin() * (at(i) * 0.37).cos();
+        let shake = f64::from(i * 7919 % 101) / 101.0;
+        if pause {
+            0.0
+        } else {
+            40.0 + 200.0 * word.abs() * shake
+        }
+    };
+    let peaks: Vec<u8> = (0..2400).map(|i| loud(i) as u8).collect();
+    let near = minuspod_core::Wave {
+        length: view.1 - view.0,
+        bodies: peaks.iter().map(|p| p / 2).collect(),
+        peaks,
+    };
+    let _ = app.event(Event::Marking(M::Near(key("1"), view, Ok(Some(near)))));
     shot(&app, &format!("mark-one{end}"));
     let _ = app.event(Event::Marking(M::Take(1)));
     if !light {
@@ -4010,6 +4084,24 @@ fn folders_and_panel(light: bool) {
     shot(&app, "folders-small", small);
     let _ = app.event(Event::Pick("orbit-decay".into(), true));
     shot(&app, "folders-picked", small);
+    let s = app.session.as_mut().unwrap();
+    s.feeds
+        .iter_mut()
+        .for_each(|f| f.mode = Some(Mode::KeepContent));
+    let fast = Own {
+        effects: Some(Effects {
+            speed: 1.4,
+            trim: false,
+            boost: false,
+        }),
+        ..Own::default()
+    };
+    s.own.insert("orbit-decay".into(), fast);
+    s.picked.insert("salt-&-signal".into());
+    let _ = app.event(Event::Panel(true));
+    shot(&app, "bulk", usual);
+    shot(&app, "bulk-small", small);
+    let _ = app.event(Event::Panel(false));
     for (layout, name) in [(Layout::List, "list"), (Layout::Details, "details")] {
         app.prefs.layout = layout;
         shot(&app, &format!("folders-{name}"), usual);
@@ -4055,4 +4147,231 @@ fn folders_and_panel_render_dark() {
 #[test]
 fn folders_and_panel_render_light() {
     folders_and_panel(true);
+}
+
+/// The six podcasts, with a server that says what it does with them. These are ticked.
+fn ticked(slugs: &[&str]) -> (App, tempfile::TempDir) {
+    let (mut app, dir) = library();
+    let s = app.session.as_mut().unwrap();
+    for f in &mut s.feeds {
+        f.mode = Some(Mode::Standard);
+    }
+    s.picked = slugs.iter().map(|s| (*s).to_owned()).collect();
+    (app, dir)
+}
+
+const THREE: [&str; 3] = ["night-freight", "orbit-decay", "field-notes"];
+
+fn bulk(app: &mut App, event: BulkEvent) {
+    let _ = app.event(Event::Bulk(event));
+}
+
+fn said(app: &App) -> (&str, bool) {
+    let n = app.notice.as_ref().unwrap();
+    (&n.text, n.undo)
+}
+
+#[test]
+fn the_settings_of_ticked_podcasts_open_beside_them() {
+    let (mut app, _dir) = ticked(&[]);
+    assert!(ui(&app).find("Podcast settings").is_err());
+    click(&mut app, "Select all");
+    click(&mut app, "Podcast settings");
+    assert!(ui(&app).find("Settings for 2 podcasts").is_ok());
+    let s = app.session.as_mut().unwrap();
+    s.feeds.iter_mut().for_each(|f| f.mode = None);
+    // An old server does not tell. The rest still works.
+    assert!(ui(&app).find("Choosing it needs a newer MinusPod.").is_ok());
+}
+
+#[test]
+fn what_the_server_does_is_set_for_all_ticked_podcasts() {
+    let (mut app, _dir) = ticked(&THREE);
+    bulk(&mut app, BulkEvent::Mode(Mode::KeepContent));
+    let mode = |app: &App, slug: &str| app.session.as_ref().unwrap().mode_of(slug);
+    assert_eq!(mode(&app, "orbit-decay"), Some(Mode::KeepContent));
+    assert_eq!(mode(&app, "small-claims"), Some(Mode::Standard));
+    assert_eq!(said(&app), ("Changing 3 podcasts on your server.", true));
+    // A list that was asked for before must not turn it back on screen.
+    let feeds = app.session.as_ref().unwrap().feeds.clone();
+    let _ = app.event(Event::Feeds(Ok(feeds)));
+    assert_eq!(mode(&app, "orbit-decay"), Some(Mode::KeepContent));
+    // The server wants a pause, and one podcast fails.
+    let wait = Error::RateLimited {
+        retry_after_secs: Some(1),
+    };
+    bulk(&mut app, BulkEvent::Done(Err(wait)));
+    bulk(&mut app, BulkEvent::GoOn);
+    let no = Error::Server {
+        status: 500,
+        message: "disk".into(),
+    };
+    bulk(&mut app, BulkEvent::Done(Err(no)));
+    for _ in 0..2 {
+        bulk(&mut app, BulkEvent::Done(Ok(())));
+    }
+    let (text, undo) = said(&app);
+    assert!(
+        undo && text.starts_with("1 podcast could not be changed."),
+        "{text}"
+    );
+    let set = |app: &App| {
+        let feeds = app.session.as_ref().unwrap().feeds.iter();
+        feeds.filter(|f| f.mode == Some(Mode::KeepContent)).count()
+    };
+    assert_eq!(set(&app), 2);
+    click(&mut app, "Undo");
+    for _ in 0..2 {
+        bulk(&mut app, BulkEvent::Done(Ok(())));
+    }
+    assert_eq!(set(&app), 0);
+    assert_eq!(said(&app), ("2 podcasts set back as before.", false));
+}
+
+#[test]
+fn undo_also_reaches_what_was_not_sent_yet() {
+    let (mut app, _dir) = ticked(&THREE);
+    bulk(&mut app, BulkEvent::Mode(Mode::Passthrough));
+    bulk(&mut app, BulkEvent::Done(Ok(())));
+    click(&mut app, "Undo");
+    for _ in 0..4 {
+        bulk(&mut app, BulkEvent::Done(Ok(())));
+    }
+    let s = app.session.as_ref().unwrap();
+    assert!(s.feeds.iter().all(|f| f.mode == Some(Mode::Standard)));
+    assert_eq!(said(&app), ("3 podcasts set back as before.", false));
+}
+
+#[test]
+fn a_lost_connection_stops_the_change_and_says_how_far_it_came() {
+    let (mut app, _dir) = ticked(&THREE);
+    bulk(&mut app, BulkEvent::Mode(Mode::KeepContent));
+    bulk(&mut app, BulkEvent::Done(Ok(())));
+    bulk(
+        &mut app,
+        BulkEvent::Done(Err(Error::Network("gone".into()))),
+    );
+    let (text, undo) = said(&app);
+    assert!(
+        undo && text.starts_with("Only 1 podcast could be changed."),
+        "{text}"
+    );
+    let s = app.session.as_ref().unwrap();
+    assert_eq!(s.mode_of("orbit-decay"), Some(Mode::Standard));
+}
+
+#[test]
+fn only_the_changed_setting_is_set_for_all_ticked_podcasts() {
+    let (mut app, _dir) = ticked(&THREE);
+    let apart = Own {
+        first: 30,
+        effects: Some(Effects {
+            speed: 1.4,
+            trim: true,
+            boost: false,
+        }),
+        ..Own::default()
+    };
+    let _ = app.event(Event::Own(NIGHT.into(), apart));
+    let _ = app.event(Event::Panel(true));
+    // The panel says "Differs" where there is no common value.
+    let common = |app: &App| {
+        let s = app.session.as_ref().unwrap();
+        crate::bulk::same(THREE.iter().map(|slug| s.own(slug).effects))
+    };
+    assert_eq!(common(&app), None);
+    bulk(&mut app, BulkEvent::Own(Change::Speed(1.2)));
+    let own = |app: &App, slug: &str| app.session.as_ref().unwrap().own(slug);
+    let night = own(&app, NIGHT);
+    let e = night.effects.unwrap();
+    assert_eq!((night.first, e.speed, e.trim), (30, 1.2, true));
+    let e = own(&app, "orbit-decay").effects.unwrap();
+    assert_eq!((e.speed, e.trim), (1.2, false));
+    assert_eq!(own(&app, "small-claims"), Own::default());
+    assert_eq!(said(&app), ("Changed for 3 podcasts.", true));
+    click(&mut app, "Undo");
+    assert_eq!(own(&app, NIGHT), apart);
+    assert_eq!(own(&app, "orbit-decay"), Own::default());
+    // What was the same before does not count.
+    bulk(&mut app, BulkEvent::Own(Change::Notify(true)));
+    assert!(own(&app, NIGHT).here.notify);
+    app.notice = None;
+    bulk(&mut app, BulkEvent::Own(Change::Notify(true)));
+    assert!(app.notice.is_none());
+    // It is still there after a restart.
+    app.session.as_mut().unwrap().own_read = false;
+    app.load_own();
+    assert!(own(&app, "field-notes").here.notify);
+}
+
+#[test]
+fn undo_brings_back_what_a_change_archived() {
+    let (mut app, _dir) = ticked(&[NIGHT]);
+    let _ = app.event(Event::SetPlayed(key("2"), true));
+    bulk(
+        &mut app,
+        BulkEvent::Own(Change::Archive(crate::shows::Archive::After(0))),
+    );
+    let archived = |app: &App| app.session.as_ref().unwrap().archived.contains(&key("2"));
+    assert!(archived(&app));
+    click(&mut app, "Undo");
+    assert!(!archived(&app));
+}
+
+#[test]
+fn new_podcasts_are_set_the_way_that_was_chosen() {
+    let (mut app, _dir) = ticked(&[]);
+    bulk(&mut app, BulkEvent::New(Mode::KeepContent));
+    assert_eq!(config::load_prefs(&app.dir).new_mode, Mode::KeepContent);
+    // From a file. The others stay as they are.
+    let mut feeds = app.session.as_ref().unwrap().feeds.clone();
+    let known = feeds.iter().map(|f| f.slug.clone()).collect();
+    let mut new = feeds[0].clone();
+    new.slug = "tide-tables".into();
+    feeds.push(new);
+    bulk(&mut app, BulkEvent::Imported(known, Ok(feeds)));
+    let s = app.session.as_ref().unwrap();
+    assert_eq!(s.mode_of("tide-tables"), Some(Mode::KeepContent));
+    assert_eq!(s.mode_of(NIGHT), Some(Mode::Standard));
+}
+
+#[test]
+fn modes_have_the_names_of_the_podcast_settings() {
+    let all = include_str!("../../minuspod-core/src/server.json");
+    let all: serde_json::Value = serde_json::from_str(all).unwrap();
+    let text = all.to_string();
+    for mode in Mode::ALL {
+        let pair = format!("[{},\"{mode}\"]", serde_json::to_string(&mode).unwrap());
+        assert!(text.contains(&pair), "{pair}");
+    }
+}
+
+#[test]
+fn an_episode_is_archived_with_one_press_and_can_come_back() {
+    let (mut app, _dir) = app();
+    let away = |app: &App| app.session.as_ref().unwrap().archived.contains(&key("2"));
+    let _ = app.event(Event::PutAway(key("2"), true));
+    assert!(away(&app));
+    assert!(app.notice.as_ref().unwrap().undo);
+    let _ = app.event(Event::TakeBack);
+    assert!(!away(&app));
+    let _ = app.event(Event::PutAway(key("2"), true));
+    let _ = app.event(Event::PutAway(key("2"), false));
+    assert!(!away(&app));
+    assert!(app.notice.is_none());
+}
+
+#[test]
+fn a_copy_on_this_pc_is_replaced_once_the_server_evened_it_out() {
+    let (mut app, _dir) = app();
+    let here = app.session.as_ref().unwrap().downloads[0].key.clone();
+    let evened = |key: &EpisodeKey, done| minuspod_core::Evened {
+        key: key.clone(),
+        done,
+    };
+    let _ = app.event(Event::Evened(vec![evened(&here, false)]));
+    assert!(app.notice.as_ref().unwrap().problem);
+    assert!(!app.session.as_ref().unwrap().active.contains_key(&here));
+    let _ = app.event(Event::Evened(vec![evened(&here, true)]));
+    assert!(app.session.as_ref().unwrap().active.contains_key(&here));
 }

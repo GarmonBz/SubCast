@@ -76,7 +76,7 @@ private fun Action.state(e: Listed): Triple<ImageVector, String, Color?> {
         Action.Star -> if (m.lists.starred.any { it.key == e.key }) Triple(Icons.StarFull, "Remove star", colors.star) else Triple(icon, title, null)
         Action.Bookmark -> Triple(icon, "Add a bookmark here", null)
         Action.Download -> if (m.lists.downloads.any { it.key == e.key }) Triple(Icons.Phone, "On this phone", colors.ok) else Triple(icon, if (e.key in m.downloading) "Downloading" else title, if (e.key in m.downloading) colors.accentText else null)
-        Action.Archive -> if (e.key in m.lists.archived) Triple(icon, "Take out of the archive", colors.accentText) else Triple(icon, title, null)
+        Action.Archive -> if (e.key in m.lists.archived) Triple(Icons.Unarchive, "Take out of the archive", colors.accentText) else Triple(icon, title, null)
         Action.Speed -> Triple(icon, "Speed ${speedName(m.player.speed)}", null)
         else -> Triple(icon, title, null)
     }

@@ -7,16 +7,19 @@ mod chapter_choice;
 mod chapter_marks;
 mod chores;
 mod client;
+mod close;
 mod delete;
 mod details;
 mod directory;
 mod early;
 mod error;
+mod evening;
 mod library;
 mod minuspod_sync;
 mod missed;
 mod model;
 mod narration;
+mod notes;
 mod preview;
 mod progress;
 mod remote;
@@ -40,11 +43,13 @@ pub use chapter_choice::{chapter_at, chapter_jump, chapters_length, same_chapter
 pub use chapter_marks::{Marks, Tab, TabStyle, Time, chapter_marks};
 pub use chores::Chore;
 pub use client::{Client, Token};
+pub use close::{close_times, close_up, close_view};
 pub use delete::{DeleteReport, DeleteTarget, delete};
 pub use details::{Chapter, Details, Link, Person, Segment, ShowDetails};
 pub use directory::{Directory, GENRE_COLORS, GENRES};
 pub use early::{Early, EarlyReader, EarlyRules, EarlyState, Settled, settle_early};
 pub use error::{Error, Result};
+pub use evening::{Evened, even_out, is_evening, settle_evening};
 pub use library::{
     Day, FILES, Found, Heard, ListSort, MostHeard, Playlist, Rules, Spoken, Stats, refresh_catalog,
     rewind_after, wanted_downloads,

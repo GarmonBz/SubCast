@@ -472,6 +472,24 @@ class Model(val app: Application) {
         Redo.AGAIN, Redo.FRESH -> "The server is starting it over"
     }) { it.redo(key, how); refreshStatus(); changes++ }
 
+    fun evenOut(key: EpisodeKey) = ask("The server is evening out how loud it is") { it.evenOut(key); refreshStatus(); changes++ }
+
+    /** What the server has evened out by now. A copy on this phone still has the old sound. */
+    private suspend fun settleEvening(s: Server) {
+        val all = try { s.settleEvening() } catch (_: SubCastException) { return }
+        if (s !== server) return
+        for (e in all) {
+            val old = lists.downloads.find { it.key == e.key }
+            if (e.done && old != null) download(old.listed(), quiet = true)
+            tell(when {
+                !e.done -> "The episode was not evened out"
+                old != null -> "${old.title} is evened out. The new version replaces the one on this phone."
+                else -> "The episode is evened out"
+            })
+        }
+        if (all.isNotEmpty()) changes++
+    }
+
     fun moveInLine(key: EpisodeKey, first: Boolean) =
         ask(if (first) "It is next on the server" else "It is last on the server") { it.moveInLine(key, first); refreshStatus() }
 
@@ -606,6 +624,7 @@ class Model(val app: Application) {
             if (visible && server != null) {
                 try {
                     refreshStatus()
+                    server?.let { settleEvening(it) }
                     if (offline) {
                         offline = false
                         loadFeeds()
@@ -922,6 +941,13 @@ class Model(val app: Application) {
         tell(if (on) "Archived ${episodes(all.size)}" else "Back in New releases")
     }
 
+    /** One episode. It may leave the list at once, so it can be taken back. */
+    fun putAway(e: Listed, on: Boolean) {
+        if (!on) return archive(listOf(e), false)
+        change { it.setArchived(e, true) }
+        offerUndo("Archived ${e.title}.") { change { it.setArchived(e, false) } }
+    }
+
     /** Who wants an episode again wants to see it again. */
     fun unarchive(e: Listed) { if (e.key in lists.archived) change { it.setArchived(e, false) } }
 
@@ -973,6 +999,9 @@ class Model(val app: Application) {
         } else moveBookmarks(key)
         return moved
     }
+
+    /** Whether [keepPlace] is worth asking. This is far less work for the server. */
+    suspend fun cutAgain(key: EpisodeKey): Boolean = server?.let { withContext(Dispatchers.IO) { it.cutAgain(key) } } == true
 
     /** Shows the bookmarks of an episode where they are now, after the server was asked how it is cut. */
     suspend fun moveBookmarks(key: EpisodeKey) { if (lists.bookmarks.any { it.episode.key == key }) reload() }

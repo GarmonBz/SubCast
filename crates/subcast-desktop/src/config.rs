@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use minuspod_core::Token;
+use minuspod_core::{Mode, Sort, Token};
 use serde::{Deserialize, Serialize};
 
 const NAME: &str = "SubCast";
@@ -49,6 +49,10 @@ pub struct Prefs {
     pub archive_after: Option<u32>,
     pub archive_starred: bool,
     pub show_archived: bool,
+    /// How the episodes of every podcast are listed.
+    pub sort: Sort,
+    /// What the server does with podcasts that are added here.
+    pub new_mode: Mode,
     /// Puts the listener's own files in Up next when they are added.
     pub queue_files: bool,
     pub delete_played_files: bool,
@@ -97,6 +101,8 @@ impl Default for Prefs {
             archive_after: None,
             archive_starred: false,
             show_archived: true,
+            sort: Sort::default(),
+            new_mode: Mode::default(),
             queue_files: false,
             delete_played_files: false,
             order: Order::default(),

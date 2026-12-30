@@ -57,6 +57,8 @@ object Icons {
     val Right by lazy { icon("M9.5 6 L15.5 12 L9.5 18") }
     val Scissors by lazy { icon("M6.5 4.5 A2.3 2.3 0 1 1 6.49 4.5 Z M6.5 14.9 A2.3 2.3 0 1 1 6.49 14.9 Z M8.4 8.3 L20 16.5 M8.4 15.9 L20 7.5") }
     val Archive by lazy { icon("M4 5 H20 V9 H4 Z M5.5 9 V19 H18.5 V9 M10 13 H14") }
+    val Volume by lazy { icon("M4 9.5 V14.5 H7.5 L12 18.5 V5.5 L7.5 9.5 Z M15.5 9 C17 10.7 17 13.3 15.5 15 M18 6.5 C21 9.6 21 14.4 18 17.5") }
+    val Unarchive by lazy { icon("M4 5 H20 V9 H4 Z M5.5 9 V19 H18.5 V9 M12 17 V12 M9.6 14.2 L12 11.8 L14.4 14.2") }
     val Bookmark by lazy { icon("M7 4 H17 V20 L12 15.5 L7 20 Z") }
     val Star by lazy { icon("M12 4 L14.5 9.2 L20.2 9.9 L16 13.8 L17.1 19.5 L12 16.7 L6.9 19.5 L8 13.8 L3.8 9.9 L9.5 9.2 Z") }
     val List by lazy { icon("M4 6 H4.1 M4 12 H4.1 M4 18 H4.1 M8.5 6 H20 M8.5 12 H20 M8.5 18 H20") }

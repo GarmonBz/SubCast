@@ -1,6 +1,7 @@
 package app.subcast.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -16,10 +17,10 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -28,11 +29,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
@@ -254,8 +255,8 @@ fun EpisodeScreen(e: Listed) {
                         Spacer(Modifier.width(92.dp))
                         if (heard?.finished == true) Do(Icons.Progress, "Not played", colors.accentText) { m.setPlayed(now, false) }
                         else Do(Icons.Check, "Played", colors.accentText, "Mark as played") { m.setPlayed(now, true) }
-                        if (e.key in m.lists.archived) Do(Icons.Archive, "Unarchive", colors.accentText) { m.archive(listOf(now), false) }
-                        else Do(Icons.Archive, "Archive", colors.text2) { m.archive(listOf(now), true) }
+                        if (e.key in m.lists.archived) Do(Icons.Unarchive, "Unarchive", colors.accentText) { m.putAway(now, false) }
+                        else Do(Icons.Archive, "Archive", colors.text2) { m.putAway(now, true) }
                     }
                     Row(Modifier.fillMaxWidth().padding(4.dp, 8.dp)) {
                         Do(Icons.Last, "Play last", colors.place.upNext) { m.queue(now, false) }
@@ -402,11 +403,14 @@ fun Chapters(key: app.subcast.core.EpisodeKey, podcast: String, all: List<app.su
     val current = at?.let { now -> all.indexOfLast { it.start <= now } }
     // Without any, the list needs no room for them.
     val pictured = all.any { it.image.isNotEmpty() }
+    val paint = paint(Cover.OfEpisode(key))
     all.forEachIndexed { i, c ->
         val on = i == current
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (on) colors.accent.copy(alpha = .16f) else androidx.compose.ui.graphics.Color.Transparent)
-            .clickable { if (choice != null) choice.play(i, !sounds(plays, i)) else open(c.start) }.heightIn(48.dp).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(if (choice != null) 10.dp else 16.dp), Alignment.CenterVertically) {
+            .clickable { if (choice != null) choice.play(i, !sounds(plays, i)) else open(c.start) }.heightIn(48.dp).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(if (choice != null) 10.dp else 12.dp), Alignment.CenterVertically) {
             if (choice != null) Checkbox(sounds(plays, i), null, colors = CheckboxDefaults.colors(checkedColor = colors.accent, checkmarkColor = colors.onAccent))
+            // The same as below the waveform.
+            sounds(plays, i).let { on -> Text("${i + 1}", Modifier.widthIn(26.dp).clip(RoundedCornerShape(4.dp)).background(if (on) paint.mark else colors.line).padding(horizontal = 4.dp, vertical = 1.dp), color = if (on) paint.onMark else colors.text2, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center) }
             if (pictured) ChapterPicture(key, c, podcast, Modifier.size(44.dp), 6.dp)
             Text(clock(c.start), color = colors.accentText, fontSize = 14.sp)
             Text(c.title.ifEmpty { "Chapter ${i + 1}" }, Modifier.weight(1f), color = if (!sounds(plays, i)) colors.text3 else if (on) colors.text else colors.text2, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)

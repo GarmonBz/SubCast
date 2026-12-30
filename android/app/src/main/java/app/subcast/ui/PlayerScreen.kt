@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -82,12 +83,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -96,7 +102,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -117,15 +122,17 @@ import app.subcast.Preview
 import app.subcast.Screen
 import app.subcast.chapterAfter
 import app.subcast.chapterBefore
-import app.subcast.playing
 import app.subcast.clock
 import app.subcast.core.Chapter
 import app.subcast.core.EpisodeKey
 import app.subcast.core.Listed
 import app.subcast.core.Passage
+import app.subcast.core.Span
 import app.subcast.core.chapterMarks
+import app.subcast.core.closeTimes
 import app.subcast.download
 import app.subcast.isFile
+import app.subcast.playing
 import app.subcast.speedName
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -238,7 +245,7 @@ fun PlayerScreen() {
             Action.Share -> if (now.key.isFile) m.tell("Your own files have no link to share.") else sharing = true
             Action.Playlist -> adding = true
             Action.Download -> if (m.downloadOf(now.key) != null) m.tell("Already on this phone") else if (now.key !in m.downloading) m.download(now)
-            Action.Archive -> m.archive(listOf(now), now.key !in m.lists.archived)
+            Action.Archive -> m.putAway(now, now.key !in m.lists.archived)
             Action.Podcast -> { m.back(); m.open(if (now.key.isFile) Screen.Files else Screen.Podcast(now.key.slug)) }
             Action.Episode -> if (now.key.isFile) m.tell("Nothing more is known about your own files.") else { m.back(); m.open(Screen.Episode(now)) }
             Action.Missed -> when {
@@ -290,11 +297,16 @@ fun PlayerScreen() {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Press(Icons.Down, "Close player") { m.back() }
             Spacer(Modifier.weight(1f))
+            // Always in sight, also if its button is behind "More".
+            if (Action.Archive !in m.actions.take(Action.SHOWN)) ArchiveTool(now)
             CastButton()
             Press(Icons.Queue, "Up next", tint = colors.place.upNext) { m.open(Screen.UpNext) }
         }
-        // With the keyboard open there is no room left for it.
-        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().padding(horizontal = 24.dp), Alignment.Center) {
+        // With the keyboard open there is no room left for either.
+        val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        val near = marking?.view?.takeIf { !typing }
+        if (near != null) Spacer(Modifier.weight(1f))
+        else Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().padding(horizontal = 24.dp), Alignment.Center) {
             Box(Modifier.padding(vertical = 8.dp).fillMaxHeight().aspectRatio(1f, matchHeightConstraintsFirst = false)) {
                 ChapterPicture(now.key, current, now.podcast, Modifier.fillMaxSize(), 16.dp)
                 if (chapterPicture(now.key, current) != null)
@@ -311,6 +323,7 @@ fun PlayerScreen() {
             var drag by remember(now.key) { mutableStateOf<Double?>(null) }
             val at = drag ?: p.position
             val pointed = drag?.let { d -> chapters.lastOrNull { it.start <= d } }
+            if (near != null) CloseUp(marking, near, art, at, p.duration, { drag = it }) { marking.stop(); p.seekTo(it) }
             Box {
                 SeekBar(now.key, art, at, p.duration, early?.state?.takeIf { !it.complete }?.ready, starts, plays, { drag = it }, marking) { marking?.stop(); p.seekTo(it) }
                 if (pictured && pointed != null) Bubble(now, pointed, at, (at / p.duration).toFloat(), Modifier.matchParentSize())
@@ -550,26 +563,8 @@ private fun SeekBar(key: EpisodeKey, cover: Cover, at: Double, duration: Double,
                     fun time(x: Float) = (x / size.width).coerceIn(0f, 1f) * duration
                     val down = awaitFirstDown()
                     down.consume()
-                    if (marking != null) {
-                        fun far(at: Double) = abs(down.position.x - (at / duration).toFloat() * size.width)
-                        // The ends of the chosen mark go first. A finger needs some room.
-                        val ends = marking.marks.all.flatMapIndexed { i, s -> listOf(Triple(i, true, far(s.start)), Triple(i, false, far(s.end))) }
-                        val held = ends.filter { it.third <= 22.dp.toPx() }.minWithOrNull(compareBy({ it.first != marking.marks.chosen }, { it.third }))
-                        if (held != null) {
-                            val (i, first) = held
-                            // Taken beside the end, it does not jump under the finger.
-                            val off = down.position.x - ((if (first) marking.marks.all[i].start else marking.marks.all[i].end) / duration).toFloat() * size.width
-                            horizontalDrag(down.id) { it.consume(); marking.drag(i, first, time(it.position.x - off)) }
-                            marking.drop(i, first, 6.dp.toPx() / size.width * duration)
-                            return@awaitEachGesture
-                        }
-                        val at = time(down.position.x)
-                        val more = 6.dp.toPx() / size.width * duration
-                        val mark = marking.marks.all.indexOfFirst { at in it.start - more..it.end + more }
-                        if (mark >= 0 && mark != marking.marks.chosen) { marking.choose(mark); return@awaitEachGesture }
-                        val offer = marking.offers.firstOrNull { at in it.start - more..it.end + more }
-                        if (offer != null) { marking.take(offer); return@awaitEachGesture }
-                    }
+                    // The ends are moved in the close-up if there is one.
+                    if (marking != null && mark(marking, down, Span(0.0, duration), marking.view == null)) return@awaitEachGesture
                     var to = time(down.position.x)
                     drag(to)
                     val lifted = horizontalDrag(down.id) { it.consume(); to = time(it.position.x); drag(to) }
@@ -610,18 +605,10 @@ private fun SeekBar(key: EpisodeKey, cover: Cover, at: Double, duration: Double,
         }
         if (marking != null && duration > 0) {
             fun x(t: Double) = (t / duration).coerceIn(0.0, 1.0).toFloat() * size.width
-            for (s in marking.offers) {
-                val box = Size((x(s.end) - x(s.start)).coerceAtLeast(3.dp.toPx()), high)
-                drawRect(cut.copy(alpha = .14f), Offset(x(s.start), above), box)
-                drawRect(cut, Offset(x(s.start), above), box, style = Stroke(1.5.dp.toPx(), pathEffect = dashes))
-            }
-            marking.marks.all.forEachIndexed { i, s ->
-                val chosen = i == marking.marks.chosen
-                drawRect(cut.copy(alpha = if (chosen) .5f else .3f), Offset(x(s.start), above), Size((x(s.end) - x(s.start)).coerceAtLeast(3.dp.toPx()), high))
-                // Outside of the mark, so that both ends of a short one can be told apart.
-                val (wide, tall) = 7.dp.toPx() to 28.dp.toPx()
-                for (left in listOf(x(s.start) - wide, x(s.end)))
-                    drawRoundRect(if (chosen) knob else cut, Offset(left, middle - tall / 2), Size(wide, tall), CornerRadius(wide / 2))
+            ads(marking, above, high, cut, knob, dashes, marking.view == null, false, ::x)
+            marking.view?.let { v ->
+                val (left, right) = framing(v, duration)
+                drawRoundRect(knob, Offset(left, 1.dp.toPx()), Size(right - left, above + high), CornerRadius(3.dp.toPx()), Stroke(1.5.dp.toPx()))
             }
         }
         val reach = if (picture != null) high else 18.dp.toPx()
@@ -660,6 +647,113 @@ private fun SeekBar(key: EpisodeKey, cover: Cover, at: Double, duration: Double,
             else drawCircle(knob, 8.dp.toPx(), Offset(here.coerceIn(8.dp.toPx(), size.width - 8.dp.toPx()), middle))
         }
     }
+    }
+}
+
+/** Where a part lies in the whole episode. */
+private fun DrawScope.framing(v: Span, duration: Double): Pair<Float, Float> {
+    fun x(t: Double) = (t / duration).coerceIn(0.0, 1.0).toFloat() * size.width
+    val more = ((12.dp.toPx() - (x(v.to) - x(v.from))) / 2).coerceAtLeast(1.dp.toPx())
+    // All of it stays in the picture, also at the beginning and at the end.
+    val edge = 1.dp.toPx()
+    val left = (x(v.from) - more).coerceAtLeast(edge)
+    val right = (x(v.to) + more).coerceAtMost(size.width - edge)
+    return left.coerceAtMost(right - 6 * edge) to right.coerceAtLeast(left + 6 * edge)
+}
+
+/** What may be an ad has a broken line. Marked ones are filled, with handles at both ends. */
+private fun DrawScope.ads(k: Marking, top: Float, high: Float, cut: Color, knob: Color, dashes: PathEffect, handles: Boolean, near: Boolean, x: (Double) -> Float) {
+    for (s in k.offers) {
+        val (from, to) = x(s.start) to x(s.end)
+        if (to < 0 || from > size.width) continue
+        val box = Size((to - from).coerceAtLeast(3.dp.toPx()), high)
+        drawRect(cut.copy(alpha = .14f), Offset(from, top), box)
+        drawRect(cut, Offset(from, top), box, style = Stroke(1.5.dp.toPx(), pathEffect = dashes))
+    }
+    k.marks.all.forEachIndexed { i, s ->
+        val chosen = i == k.marks.chosen
+        val (from, to) = x(s.start) to x(s.end)
+        drawRect(cut.copy(alpha = if (near) .2f else if (chosen) .5f else .3f), Offset(from, top), Size((to - from).coerceAtLeast(3.dp.toPx()), high))
+        // Outside of the mark, so that both ends of a short one can be told apart.
+        val (wide, tall) = 7.dp.toPx() to 28.dp.toPx()
+        if (handles) for (left in listOf(from - wide, to))
+            drawRoundRect(if (chosen) knob else cut, Offset(if (near) left.coerceIn(0f, size.width - wide) else left, top + (high - tall) / 2), Size(wide, tall), CornerRadius(wide / 2))
+    }
+}
+
+/** A finger on an end of a mark, on another mark, or on what may be one. False if it is elsewhere. */
+private suspend fun AwaitPointerEventScope.mark(k: Marking, down: PointerInputChange, view: Span, grips: Boolean): Boolean {
+    val long = view.to - view.from
+    fun time(x: Float) = view.from + (x / size.width).coerceIn(0f, 1f) * long
+    fun x(at: Double) = ((at - view.from) / long).toFloat() * size.width
+    fun far(at: Double) = if (at in view.from..view.to) abs(down.position.x - x(at)) else Float.MAX_VALUE
+    // The ends of the chosen mark go first. A finger needs some room.
+    val ends = k.marks.all.flatMapIndexed { i, s -> listOf(Triple(i, true, far(s.start)), Triple(i, false, far(s.end))) }
+    val held = ends.filter { grips && it.third <= 22.dp.toPx() }.minWithOrNull(compareBy({ it.first != k.marks.chosen }, { it.third }))
+    if (held != null) {
+        val (i, first) = held
+        // Taken beside the end, it does not jump under the finger.
+        val off = down.position.x - x(if (first) k.marks.all[i].start else k.marks.all[i].end)
+        horizontalDrag(down.id) { it.consume(); k.drag(i, first, time(it.position.x - off)) }
+        k.drop(i, first, 6.dp.toPx() / size.width * long)
+        return true
+    }
+    val at = time(down.position.x)
+    val more = 6.dp.toPx() / size.width * long
+    val mark = k.marks.all.indexOfFirst { at in it.start - more..it.end + more }
+    if (mark >= 0 && mark != k.marks.chosen) { k.choose(mark); return true }
+    val offer = k.offers.firstOrNull { at in it.start - more..it.end + more } ?: return false
+    k.take(offer)
+    return true
+}
+
+private val CLOSE = 88.dp
+private val FUNNEL = 14.dp
+
+/** The surroundings of the chosen ad, as wide as the whole episode below. */
+@Composable
+private fun CloseUp(k: Marking, view: Span, cover: Cover, at: Double, duration: Double, drag: (Double?) -> Unit, seek: (Double) -> Unit) {
+    val (paint, knob, faint) = Triple(paint(cover), colors.text, colors.text2)
+    val cut = colors.cut
+    val writer = rememberTextMeasurer()
+    val dashes = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 8f)) }
+    val shown by rememberUpdatedState(view)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val picture = picture(k.near, maxWidth, CLOSE)
+        val times = remember(view, maxWidth) { closeTimes(view, 64.0 * (view.to - view.from) / maxWidth.value) }
+        Canvas(Modifier.fillMaxWidth().padding(top = 4.dp).height(CLOSE + TIMES + FUNNEL).semantics { contentDescription = "The ad and what is beside it" }
+            .pointerInput(k, duration) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    val v = shown
+                    if (mark(k, down, v, true)) return@awaitEachGesture
+                    fun time(x: Float) = v.from + (x / size.width).coerceIn(0f, 1f) * (v.to - v.from)
+                    var to = time(down.position.x)
+                    drag(to)
+                    val lifted = horizontalDrag(down.id) { it.consume(); to = time(it.position.x); drag(to) }
+                    if (lifted) seek(to)
+                    drag(null)
+                }
+            }) {
+            val high = CLOSE.toPx()
+            fun x(t: Double) = ((t - view.from) / (view.to - view.from)).toFloat() * size.width
+            val here = x(at)
+            if (picture != null) sound(picture, here.coerceIn(0f, size.width), 0f, paint)
+            else drawRect(paint.rest, Offset(0f, high / 2 - 1.dp.toPx()), Size(size.width, 2.dp.toPx()))
+            clipRect { ads(k, 0f, high, cut, knob, dashes, true, true, ::x) }
+            if (at in view.from..view.to) drawRoundRect(knob, Offset((here - 1.25.dp.toPx()).coerceIn(0f, size.width - 2.5.dp.toPx()), 0f), Size(2.5.dp.toPx(), high), CornerRadius(1.dp.toPx()))
+            for (t in times) {
+                val made = writer.measure(clock(t), TextStyle(faint, 11.dp.toSp()), softWrap = false, maxLines = 1)
+                drawText(made, topLeft = Offset((x(t) - made.size.width / 2f).coerceIn(0f, size.width - made.size.width), high + (TIMES.toPx() - made.size.height) / 2))
+            }
+            // Down to its place in the whole episode.
+            val (left, right) = framing(view, duration)
+            drawPath(Path().apply {
+                moveTo(0f, size.height - FUNNEL.toPx()); lineTo(size.width, size.height - FUNNEL.toPx())
+                lineTo(right, size.height); lineTo(left, size.height); close()
+            }, knob.copy(alpha = .12f))
+        }
     }
 }
 

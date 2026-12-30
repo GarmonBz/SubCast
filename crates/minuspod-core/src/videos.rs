@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::{Client, Episode, EpisodeKey, Error, Result, client::json as ask};
+use crate::{Client, Episode, EpisodeKey, Error, Mode, Result, client::json as ask};
 
 /// The podcast that single videos go to. The server gives it this name when it makes it.
 pub const VIDEOS: &str = "Single videos";
@@ -208,7 +208,7 @@ impl Client {
     }
 
     /// Has the server follow a YouTube channel or playlist like a podcast, and says which it became.
-    pub async fn follow_videos(&self, of: &Video) -> Result<String> {
+    pub async fn follow_videos(&self, of: &Video, mode: Mode) -> Result<String> {
         #[derive(Deserialize)]
         struct Body {
             slug: String,
@@ -224,6 +224,9 @@ impl Client {
         });
         if !of.artwork_url.is_empty() {
             body["artworkUrl"] = of.artwork_url.clone().into();
+        }
+        if mode != Mode::default() {
+            body["processingMode"] = json!(mode);
         }
         let req = self.request(Method::POST, &["feeds"]).json(&body);
         Ok(ask::<Body>(req).await.map_err(plainly)?.slug)

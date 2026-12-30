@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.content.edit
 import app.subcast.core.EpisodeKey
+import app.subcast.core.Sort
 import app.subcast.core.Listed
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -47,8 +48,10 @@ data class Prefs(
     /** Hours after which a played episode is archived, or null for never. */
     val archiveAfter: Int? = null,
     val archiveStarred: Boolean = false,
-    /** Whether a podcast's page starts with its archived episodes shown. */
+    /** Whether the pages of podcasts show archived episodes. */
     val showArchived: Boolean = true,
+    /** How the episodes of every podcast are listed. */
+    val sort: Sort = Sort.NEWEST,
     val queueFiles: Boolean = false,
     val deletePlayedFiles: Boolean = false,
     /** Swiping an episode to the right puts it at the start of Up next, or at its end. */
@@ -148,6 +151,7 @@ class Settings(context: Context) {
                 saved.getBoolean("autoplay", d.autoplay), saved.getBoolean("rewind", d.rewind), saved.getBoolean("chapterKeys", d.chapterKeys),
                 saved.getInt("archiveAfter", -1).takeIf { it >= 0 }, saved.getBoolean("archiveStarred", d.archiveStarred),
                 saved.getBoolean("showArchived", d.showArchived),
+                Sort.entries.find { it.name == saved.getString("sort", null) } ?: d.sort,
                 saved.getBoolean("queueFiles", d.queueFiles), saved.getBoolean("deletePlayedFiles", d.deletePlayedFiles),
                 saved.getBoolean("swipeFirst", d.swipeFirst),
             )
@@ -163,6 +167,7 @@ class Settings(context: Context) {
             putInt("archiveAfter", v.archiveAfter ?: -1)
             putBoolean("archiveStarred", v.archiveStarred)
             putBoolean("showArchived", v.showArchived)
+            putString("sort", v.sort.name)
             putBoolean("queueFiles", v.queueFiles)
             putBoolean("deletePlayedFiles", v.deletePlayedFiles)
             putBoolean("swipeFirst", v.swipeFirst)

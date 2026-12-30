@@ -137,14 +137,17 @@ fn window(app: &App) -> El<'_> {
         (Page::Playing, Some(now)) => player::playing(s, now),
         (Page::Narration, Some(now)) => player::narration(s, now),
         // Nothing plays any more.
-        (Page::Podcasts | Page::Playing | Page::Narration, _) => podcasts(app, s),
+        (Page::Podcasts | Page::Playing | Page::Narration, _) => shelves(app, s),
         (Page::Podcast(slug), _) => {
             let usual = app.effects_of(slug);
-            crate::panel::beside(s, slug, usual, move || podcast(s, slug))
+            crate::panel::beside(
+                move || s.panel.then(|| crate::panel::panel(s, slug, usual)),
+                move || podcast(s, slug),
+            )
         }
         (Page::Folder(_), _) => match &s.folding {
             Some(f) => folders_view::editor(s, f),
-            None => podcasts(app, s),
+            None => shelves(app, s),
         },
         (Page::Episode(key), _) => episode(s, key),
         (Page::NewReleases, _) => new_releases(s),
@@ -361,6 +364,12 @@ type Entry = (
 );
 
 fn sidebar(app: &App) -> El<'_> {
+    // The player bar is high while an ad is marked. In a low window there is only room for the menu then.
+    let all = responsive(move |room| menu(app, room.height >= 450.0));
+    container(all).width(244).height(Fill).into()
+}
+
+fn menu(app: &App, roomy: bool) -> El<'_> {
     let s = app.session.as_ref();
     let item = move |(icon, color, label, count, page): Entry, pad: f32| {
         let on = s.is_some_and(|s| {
@@ -550,8 +559,9 @@ fn sidebar(app: &App) -> El<'_> {
         all.push(item(last.clone()));
         column(all).spacing(2.0 * loose).into()
     });
-    container(column![s.map(pages::search_box), items, server].spacing(8))
-        .width(244)
+    let search = s.filter(|_| roomy).map(pages::search_box);
+    container(column![search, items, roomy.then_some(server)].spacing(8))
+        .width(Fill)
         .height(Fill)
         .padding(12)
         .into()
@@ -744,6 +754,33 @@ pub fn cover<'a>(s: &'a Session, slug: &str, name: &'a str, size: f32) -> El<'a>
     }
 }
 
+/// The podcasts, with the settings of the ticked ones beside them.
+fn shelves<'a>(app: &'a App, s: &'a Session) -> El<'a> {
+    let usual = app.usual_effects();
+    crate::panel::beside(
+        move || crate::bulk::panel(s, usual),
+        move || podcasts(app, s),
+    )
+}
+
+fn settings_btn<'a>(s: &Session) -> El<'a> {
+    button(
+        row![
+            icon!("settings", 16, ACCENT),
+            text("Podcast settings")
+                .size(14)
+                .font(BOLD)
+                .wrapping(Wrapping::None)
+        ]
+        .spacing(8)
+        .align_y(Center),
+    )
+    .padding([8, 14])
+    .style(theme::framed)
+    .on_press(Message::Ui(Event::Panel(!s.panel)))
+    .into()
+}
+
 fn podcasts<'a>(app: &'a App, s: &'a Session) -> El<'a> {
     let layout = app.prefs.layout;
     let as_ = |icon: fn(Color) -> svg::Svg<'static>, tip, to| {
@@ -847,9 +884,11 @@ fn podcasts<'a>(app: &'a App, s: &'a Session) -> El<'a> {
             Some(Message::Ui(remove))
         )),
         (n > 0).then(|| folders_view::put_picked(s)),
+        (n > 0).then(|| settings_btn(s)),
         space().width(Fill),
         (n == 0 && folder.is_none()).then(folders_view::new_folder_btn),
-        order.padding([8, 10]).text_size(14).width(160),
+        // What is ticked needs the room.
+        (n == 0).then(|| order.padding([8, 10]).text_size(14).width(160)),
     ]
     .spacing(12)
     .height(36)
@@ -1050,17 +1089,7 @@ fn podcast<'a>(s: &'a Session, slug: &'a str) -> El<'a> {
                 Kind::Cover(s.paint(&show)),
                 Some(extras::more(More::PlayAll))
             )),
-            button(
-                row![
-                    icon!("settings", 16, ACCENT),
-                    text("Podcast settings").size(14).font(BOLD)
-                ]
-                .spacing(8)
-                .align_y(Center)
-            )
-            .padding([8, 14])
-            .style(theme::framed)
-            .on_press(Message::Ui(Event::Panel(!s.panel))),
+            settings_btn(s),
             (about != Details::default()).then(|| btn(
                 toggle,
                 Kind::Quiet(true),
@@ -1171,6 +1200,7 @@ pub fn section<'a>(name: &'a str, body: impl Into<El<'a>>) -> El<'a> {
 
 /// Everything the publisher says. Tags the app has no place for are listed as they are.
 pub fn facts_of<'a>(d: Details, is_show: bool) -> El<'a> {
+    let said = d.notes();
     let link = |l: &Link| -> El<'a> {
         let name = if l.title.is_empty() { &l.url } else { &l.title };
         button(t(name.clone(), 14, ACCENT))
@@ -1241,12 +1271,8 @@ pub fn facts_of<'a>(d: Details, is_show: bool) -> El<'a> {
         });
         section("Details", column(rows).spacing(6))
     });
-    let text = (!d.description.is_empty()).then(|| {
-        section(
-            if is_show { "About" } else { "Show notes" },
-            notes(&d.description),
-        )
-    });
+    let text = (!said.is_empty())
+        .then(|| section(if is_show { "About" } else { "Show notes" }, notes(&said)));
     column![text, people, funding, facts]
         .spacing(26)
         .max_width(980)
@@ -1288,11 +1314,13 @@ fn episode<'a>(s: &'a Session, key: &'a EpisodeKey) -> El<'a> {
         None => known_row(s, key, vec![play_btn(s, key), played_btn(s, key)]),
     };
     let chapters = (!d.chapters.is_empty()).then(|| {
-        let all = std::mem::take(&mut d.chapters);
-        let ink = s.paint(key).ink;
-        let rows = all.into_iter().map(|c| {
-            let at = t(format::duration(c.start_time), 14, ink).width(70);
-            button(row![at, t(c.title, 14, TEXT).width(Fill)].spacing(8))
+        let all = d.chapters.clone();
+        let paint = s.paint(key);
+        let rows = all.into_iter().enumerate().map(|(i, c)| {
+            let number = player::chapter_number(i, true, &paint);
+            let at = t(format::duration(c.start_time), 14, paint.ink).width(70);
+            let cells = row![number, at, t(c.title, 14, TEXT).width(Fill)];
+            button(cells.spacing(10).align_y(Center))
                 .padding([6, 8])
                 .width(Fill)
                 .style(theme::btn(Kind::Quiet(false)))
@@ -1540,6 +1568,21 @@ pub fn played_btn<'a>(s: &Session, key: &EpisodeKey) -> El<'a> {
     }
 }
 
+/// Puts an episode away, or takes it back out. It is beside every episode, so its picture tells
+/// which of the two it does.
+pub fn archive_btn<'a>(s: &Session, key: &EpisodeKey) -> Option<El<'a>> {
+    if crate::extras::is_file(key) {
+        return None;
+    }
+    let away = s.archived.contains(key);
+    let on = Event::PutAway(key.clone(), !away);
+    Some(if away {
+        icon_btn(icon!("unarchive", 18, ACCENT), "Unarchive", on)
+    } else {
+        icon_btn(icon!("archive", 18, TEXT2), "Archive", on)
+    })
+}
+
 /// One button for each place an episode can be deleted from.
 fn delete_btns<'a>(s: &Session, key: &EpisodeKey, on_server: bool) -> [El<'a>; 2] {
     let saved = s.downloads.iter().any(|d| d.key == *key);
@@ -1603,7 +1646,10 @@ pub fn known_row<'a>(s: &'a Session, key: &EpisodeKey, buttons: Vec<El<'a>>) -> 
         names,
         star_btn(s, key),
         state.width(210).align_y(Center),
-        row(buttons).push(more_btn(key)).spacing(4)
+        row(buttons)
+            .push(archive_btn(s, key))
+            .push(more_btn(key))
+            .spacing(4)
     ];
     let row = container(cells.spacing(12).align_y(Center)).padding([6, 12]);
     Some(with_menu(row, key))
@@ -1712,9 +1758,9 @@ fn saved(s: &Session) -> El<'_> {
     page(head, column![starred, marks].spacing(26))
 }
 
-/// Room for seven icon buttons.
-const BUTTONS_WIDTH: f32 = 7.0 * 34.0 + 6.0 * 2.0;
-const SHORT_WIDTH: f32 = 4.0 * 34.0 + 3.0 * 2.0;
+/// Room for eight icon buttons.
+const BUTTONS_WIDTH: f32 = 8.0 * 34.0 + 7.0 * 2.0;
+const SHORT_WIDTH: f32 = 5.0 * 34.0 + 4.0 * 2.0;
 
 pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> {
     // Rows of the combined recents feed belong to another feed.
@@ -1775,12 +1821,13 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
     };
     let played = played_btn(s, &key);
     let more = more_btn(&key);
+    let away = archive_btn(s, &key);
     let [pc, server] = delete_btns(s, &key, e.is_ready());
     // The settings beside the list take room. Everything that is left out is in the menu.
     let short = s.panel && matches!(s.page, Page::Podcast(_));
     let buttons = if short && playable {
         let [_, last] = queue_btns(s, &key);
-        row![play_btn(s, &key), last, action, more]
+        row![play_btn(s, &key), last, action, away, more]
     } else if short && !here && active.is_none() && !e.is_busy() {
         let (label, go) = if early {
             ("Play now", Event::Play(key.clone()))
@@ -1789,16 +1836,32 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
             (label, Event::Process(key.clone()))
         };
         let go = btn(label, Kind::Secondary, Some(Message::Ui(go)));
-        row![space().width(Fill), go, more]
+        row![space().width(Fill), go, away, more]
     } else if short {
-        row![space().width(Fill), action, more]
+        row![space().width(Fill), action, away, more]
     } else if playable {
         let [_, last] = queue_btns(s, &key);
-        row![play_btn(s, &key), last, action, played, pc, server, more]
+        row![
+            play_btn(s, &key),
+            last,
+            action,
+            played,
+            away,
+            pc,
+            server,
+            more
+        ]
     } else if early && here {
         // Its other buttons are for what is finished.
         let stop = e.is_busy().then_some(action);
-        row![play_btn(s, &key), space().width(Fill), stop, played, more]
+        row![
+            play_btn(s, &key),
+            space().width(Fill),
+            stop,
+            played,
+            away,
+            more
+        ]
     } else if active.is_none() && !e.is_busy() {
         let label = if e.has_failed() { "Retry" } else { "Process" };
         let go = Some(Message::Ui(Event::Process(key.clone())));
@@ -1807,12 +1870,20 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
             let now = Some(Message::Ui(Event::Play(key.clone())));
             let now = btn("Play now", Kind::Primary, now);
             let buttons = row![now, go].spacing(6);
-            row![space().width(Fill), buttons, played, more]
+            row![space().width(Fill), buttons, played, away, more]
         } else {
-            row![space().width(Fill), go, played, gap(), gap(), more]
+            row![space().width(Fill), go, played, away, gap(), gap(), more]
         }
     } else {
-        row![space().width(Fill), action, played, gap(), gap(), more]
+        row![
+            space().width(Fill),
+            action,
+            played,
+            away,
+            gap(),
+            gap(),
+            more
+        ]
     };
     let buttons = buttons.spacing(2).align_y(Center);
     let date = e
@@ -1989,6 +2060,7 @@ fn downloads(s: &Session) -> El<'_> {
             ),
             t(format::size(d.bytes), 13, TEXT2),
             row![play_btn(s, &d.key)]
+                .push(archive_btn(s, &d.key))
                 .extend(delete_btns(s, &d.key, true))
                 .push(more_btn(&d.key))
                 .spacing(2),
@@ -2083,7 +2155,8 @@ fn trouble(s: &Session) -> Option<El<'_>> {
                     ]
                     .spacing(2)
                     .width(Fill),
-                    btn("Try again", Kind::Secondary, Some(again))
+                    btn("Try again", Kind::Secondary, Some(again)),
+                    archive_btn(s, &key)
                 ]
                 .spacing(16)
                 .align_y(Center)

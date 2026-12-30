@@ -29,6 +29,8 @@ const COLUMNS: usize = 2400;
 const PIECES: f64 = 24_000.0;
 /// A file is measured in pieces of a twentieth of a second.
 pub(crate) const PIECES_PER_SECOND: u32 = 20;
+/// How loud a sound is drawn that the server put somewhere.
+pub(crate) const QUIET: f32 = 0.1;
 /// The longest sound that a server puts where an ad was, in seconds.
 pub(crate) const LONGEST_GAP: f64 = 15.0;
 
@@ -47,7 +49,7 @@ pub struct Wave {
 
 impl Wave {
     /// `loud` has the loudest moments of many short pieces in a row.
-    fn new(loud: &[f32], length: f64) -> Option<Self> {
+    pub(crate) fn new(loud: &[f32], length: f64) -> Option<Self> {
         Self::with(loud, loud.len(), length)
     }
 
@@ -198,6 +200,15 @@ impl Cuts {
     }
 }
 
+/// What the server took out of the original, or what it put a beep over.
+pub(crate) fn spans(episode: &Value, beeped: bool) -> Vec<(f64, f64)> {
+    let found = work_done::found(episode);
+    let cut = found.iter().filter(|f| f.cut);
+    cut.filter(|f| (f.fate == work_done::BEEPED) == beeped)
+        .map(|f| (f.start, f.end))
+        .collect()
+}
+
 /// Leaves out what the server cut. None if that does not fit the lengths.
 fn without_cuts(
     loud: &[f32],
@@ -214,14 +225,14 @@ fn without_cuts(
     let at = |t: f64| ((t * per_second).round() as usize).min(loud.len());
     let mut loud = loud.to_vec();
     for (from, to) in beeps {
-        loud[at(from.max(0.0))..at(to.max(*from).max(0.0))].fill(0.1);
+        loud[at(from.max(0.0))..at(to.max(*from).max(0.0))].fill(QUIET);
     }
     let gap = (gap * per_second).round() as usize;
     let mut out = Vec::with_capacity(loud.len());
     let mut next = 0;
     for (from, to) in merged {
         out.extend_from_slice(&loud[next..at(from).max(next)]);
-        out.extend(std::iter::repeat_n(0.1, gap));
+        out.extend(std::iter::repeat_n(QUIET, gap));
         next = at(to).max(next);
     }
     out.extend_from_slice(&loud[next..]);
@@ -312,14 +323,8 @@ impl Client {
             Err(Error::NotFound(_)) => return Ok(None),
             Err(e) => return Err(e),
         };
-        let found = work_done::found(&episode);
-        let spans = |beeped: bool| -> Vec<(f64, f64)> {
-            let cut = found.iter().filter(|f| f.cut);
-            cut.filter(|f| (f.fate == work_done::BEEPED) == beeped)
-                .map(|f| (f.start, f.end))
-                .collect()
-        };
-        let loud = without_cuts(&loud, before, after, &spans(false), &spans(true));
+        let (cuts, beeps) = (spans(&episode, false), spans(&episode, true));
+        let loud = without_cuts(&loud, before, after, &cuts, &beeps);
         Ok(loud.and_then(|l| Wave::new(&l, after)))
     }
 }

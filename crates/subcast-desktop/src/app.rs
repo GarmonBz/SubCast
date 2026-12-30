@@ -15,9 +15,9 @@ pub use minuspod_core::feed_id;
 use minuspod_core::{
     Admission, Bookmark, Checked, Chore, Client, CoverColor, DeleteReport, Details, Directory,
     Download, Early, EarlyRules, Episode, EpisodeInfo, EpisodeKey, EpisodePage, EpisodeQuery,
-    Error, FILES, Feed, Heard, ImportReport, JobState, Listened, Mark, Playlist, ProcessingStatus,
-    Redo, Settled, Show, ShowDetails, Sort, Stats, Store, Token, Trouble, Wave, download_path,
-    youtube_link,
+    Error, Evened, FILES, Feed, Heard, ImportReport, JobState, Listened, Mark, Mode, Playlist,
+    ProcessingStatus, Redo, Settled, Show, ShowDetails, Sort, Stats, Store, Token, Trouble, Wave,
+    download_path, youtube_link,
 };
 use tokio::sync::Semaphore;
 
@@ -26,6 +26,7 @@ use crate::{
     actions::{Each, From, Leaving},
     artwork::{self, Cover},
     audio::Audio,
+    bulk::{Bulk, BulkEvent},
     config::{self, Layout, Prefs},
     discover::{Look, Suggestions},
     extras::{Index, More, Search, more},
@@ -274,6 +275,7 @@ pub struct Session {
     pub selected: BTreeSet<EpisodeKey>,
     /// Podcasts with a tick.
     pub picked: BTreeSet<String>,
+    pub bulk: Bulk,
     /// Episodes that are being deleted right now.
     pub deleting: HashSet<EpisodeKey>,
     /// Podcasts that go as soon as the time to take it back is over.
@@ -311,6 +313,8 @@ pub struct Session {
     pub dropped: Option<i64>,
     /// What was in Up next before it was cleared, to bring it back.
     pub cleared: Vec<EpisodeKey>,
+    /// What was archived last, to take it back.
+    pub put_away: Option<EpisodeKey>,
     /// A chapter name that a podcast no longer skips, to bring it back.
     pub unskipped: Option<(String, String)>,
     /// The names of the chapters that are always skipped, by podcast.
@@ -394,6 +398,7 @@ impl Session {
             popup: None,
             selected: BTreeSet::new(),
             picked: BTreeSet::new(),
+            bulk: Bulk::default(),
             deleting: HashSet::new(),
             leaving: None,
             importing: false,
@@ -423,6 +428,7 @@ impl Session {
             draft: None,
             dropped: None,
             cleared: Vec::new(),
+            put_away: None,
             unskipped: None,
             skipped: HashMap::new(),
             choosing: None,
@@ -449,6 +455,8 @@ impl Session {
         (self.dropped, self.folded) = (None, None);
         self.unskipped = None;
         self.cleared.clear();
+        self.put_away = None;
+        self.bulk.forget();
     }
 
     /// What the open podcast page should list.
@@ -706,6 +714,10 @@ pub enum Event {
     Pick(String, bool),
     PickAll(bool),
     Redo(EpisodeKey, Redo),
+    /// Has the server make a finished episode equally loud all through.
+    EvenOut(EpisodeKey),
+    /// Those that it is done with.
+    Evened(Vec<Evened>),
     /// Puts a waiting episode first, or last.
     MoveInLine(EpisodeKey, bool),
     /// Has the server look for new episodes of one podcast, or of all.
@@ -713,6 +725,7 @@ pub enum Event {
     Checked(Loaded<Checked>),
     /// Takes podcasts off the server, unless it is taken back in time.
     RemoveFeeds(Vec<String>),
+    Bulk(BulkEvent),
     Server(ServerEvent),
     TakeBack,
     TimeIsUp(u64),
@@ -724,6 +737,8 @@ pub enum Event {
     Export,
     Exported(Result<Option<String>, String>),
     SetMark(EpisodeKey, Mark, bool),
+    /// Archives one episode, with a chance to take it back, or takes it out again.
+    PutAway(EpisodeKey, bool),
     CopyLink(EpisodeKey),
     /// The link with the place in the episode that is playing.
     CopyPlace,
@@ -1006,6 +1021,7 @@ impl App {
                 let changes = matches!(
                     event,
                     Event::SetMark(..)
+                        | Event::PutAway(..)
                         | Event::Bookmark
                         | Event::RemoveBookmark(_)
                         | Event::Choose(_)
@@ -1157,7 +1173,7 @@ impl App {
                 match page {
                     Page::Podcast(slug) => {
                         s.filter.clear();
-                        s.sort = Sort::default();
+                        s.sort = self.prefs.sort;
                         return Task::batch([self.load_episodes(0), self.load_show(&slug)]);
                     }
                     Page::Episode(key) => {
@@ -1348,7 +1364,8 @@ impl App {
                 }
             }
             Event::SortBy(sort) => {
-                s.sort = sort;
+                (s.sort, self.prefs.sort) = (sort, sort);
+                self.keep_prefs();
                 return self.load_episodes(0);
             }
             Event::Episodes {
@@ -1410,53 +1427,8 @@ impl App {
                 });
             }
             Event::Status(Ok(status)) => {
-                let ids = |st: &ProcessingStatus| -> BTreeSet<(String, String)> {
-                    let all = st.jobs.iter().chain(&st.queued_episodes);
-                    all.map(|j| (j.slug.clone(), j.episode_id.clone()))
-                        .collect()
-                };
-                // Rows change state when a job starts, ends or is queued.
-                let (before, after) = (ids(&s.status), ids(&status));
-                let changed = before != after;
-                if before.difference(&after).next().is_some() {
-                    s.news.hurry();
-                }
-                s.online = true;
-                s.status = status;
-                let waiting = s.playlists.iter().any(|(p, _)| p.auto_download > 0);
-                if changed && (waiting || matches!(s.page, Page::Playlist(_))) {
-                    // An episode may just have become ready.
-                    s.index.read_at = None;
-                }
-                if !s.feeds_known {
-                    // It was away when the app started.
-                    return self.call(|c| async move { Event::Feeds(c.feeds().await) });
-                }
-                if changed {
-                    let jobs = s.status.jobs.iter().chain(&s.status.queued_episodes);
-                    let covers = jobs.map(|j| Cover::Episode(j.key())).collect();
-                    // It may have been cut again while it plays.
-                    let done = |k: &EpisodeKey| {
-                        let id = (k.slug.clone(), k.episode_id.clone());
-                        before.contains(&id) && !after.contains(&id)
-                    };
-                    let now = s.now.as_ref().filter(|n| !n.local && done(&n.key));
-                    let again = now.map(|n| n.key.clone());
-                    let again = again.map_or(Task::none(), |k| self.load_episode(k));
-                    return Task::batch([
-                        again,
-                        self.fetch_covers(covers),
-                        self.refresh_episodes(),
-                        self.refresh_index(),
-                        self.news_due(),
-                    ]);
-                }
-                let chores = if s.awaits_chores() {
-                    self.load_chores()
-                } else {
-                    Task::none()
-                };
-                return Task::batch([chores, self.refresh_index(), self.news_due()]);
+                let evening = self.look_at_evening();
+                return Task::batch([evening, self.fresh_status(status)]);
             }
             Event::Status(Err(Error::RateLimited { retry_after_secs })) => {
                 // It does answer, so it is not offline.
@@ -1555,6 +1527,8 @@ impl App {
                     }))
                 });
             }
+            Event::EvenOut(key) => return self.even_out(key),
+            Event::Evened(all) => return self.evened(all),
             Event::MoveInLine(key, first) => {
                 return self.call(move |c| async move {
                     let done = c.move_in_line(&key, first).await;
@@ -1704,7 +1678,11 @@ impl App {
                 s.picked = all.into_iter().collect();
             }
             Event::RemoveFeeds(slugs) => return self.remove_feeds(slugs),
+            Event::Bulk(event) => return self.bulk(event),
             Event::TakeBack => {
+                if s.bulk.can_undo() {
+                    return self.undo_bulk();
+                }
                 if let Some(id) = s.dropped.take() {
                     return self.bring_back(id);
                 }
@@ -1716,6 +1694,10 @@ impl App {
                     self.skip_named(&slug, &name, true);
                     self.notice = Some(Notice::done(format!("“{name}” is skipped again.")));
                     return Task::none();
+                }
+                if let Some(key) = s.put_away.take() {
+                    self.notice = Some(Notice::done("It is back."));
+                    return self.event(Event::SetMark(key, Mark::Archived, false));
                 }
                 if !s.cleared.is_empty() {
                     self.restore_up_next();
@@ -1751,6 +1733,13 @@ impl App {
                 match result {
                     Ok(report) => {
                         self.notice = Some(import_notice(report));
+                        if s.feeds_known && self.prefs.new_mode != Mode::default() {
+                            let known = s.feeds.iter().map(|f| f.slug.clone()).collect();
+                            return self.call(|c| async move {
+                                let feeds = c.feeds().await;
+                                Event::Bulk(BulkEvent::Imported(known, feeds))
+                            });
+                        }
                         return self.call(|c| async move { Event::Feeds(c.feeds().await) });
                     }
                     Err(e) => self.problem(e),
@@ -1767,6 +1756,7 @@ impl App {
                 self.show_released();
                 return self.show_playlist();
             }
+            Event::PutAway(key, on) => return self.put_away(key, on),
             Event::CopyLink(key) => return self.copy_link(&key),
             Event::CopyPlace => return self.copy_place(),
             Event::Bookmark => self.bookmark(),
@@ -1900,8 +1890,9 @@ impl App {
                 if !s.adding.insert(url.clone()) {
                     return Task::none();
                 }
-                return self.call(|c| async move {
-                    let done = c.add_feed(&url).await;
+                let mode = self.prefs.new_mode;
+                return self.call(move |c| async move {
+                    let done = c.add_feed(&url, mode).await;
                     Event::Added(url, done)
                 });
             }
@@ -1926,6 +1917,59 @@ impl App {
             Event::Paused(Err(_)) => {}
         }
         Task::none()
+    }
+
+    fn fresh_status(&mut self, status: ProcessingStatus) -> Task<Message> {
+        let Some(s) = &mut self.session else {
+            return Task::none();
+        };
+        let ids = |st: &ProcessingStatus| -> BTreeSet<(String, String)> {
+            let all = st.jobs.iter().chain(&st.queued_episodes);
+            all.map(|j| (j.slug.clone(), j.episode_id.clone()))
+                .collect()
+        };
+        // Rows change state when a job starts, ends or is queued.
+        let (before, after) = (ids(&s.status), ids(&status));
+        let changed = before != after;
+        if before.difference(&after).next().is_some() {
+            s.news.hurry();
+        }
+        s.online = true;
+        s.status = status;
+        let waiting = s.playlists.iter().any(|(p, _)| p.auto_download > 0);
+        if changed && (waiting || matches!(s.page, Page::Playlist(_))) {
+            // An episode may just have become ready.
+            s.index.read_at = None;
+        }
+        if !s.feeds_known {
+            // It was away when the app started.
+            return self.call(|c| async move { Event::Feeds(c.feeds().await) });
+        }
+        if changed {
+            let jobs = s.status.jobs.iter().chain(&s.status.queued_episodes);
+            let covers = jobs.map(|j| Cover::Episode(j.key())).collect();
+            // It may have been cut again while it plays.
+            let done = |k: &EpisodeKey| {
+                let id = (k.slug.clone(), k.episode_id.clone());
+                before.contains(&id) && !after.contains(&id)
+            };
+            let now = s.now.as_ref().filter(|n| !n.local && done(&n.key));
+            let again = now.map(|n| n.key.clone());
+            let again = again.map_or(Task::none(), |k| self.load_episode(k));
+            return Task::batch([
+                again,
+                self.fetch_covers(covers),
+                self.refresh_episodes(),
+                self.refresh_index(),
+                self.news_due(),
+            ]);
+        }
+        let chores = if s.awaits_chores() {
+            self.load_chores()
+        } else {
+            Task::none()
+        };
+        Task::batch([chores, self.refresh_index(), self.news_due()])
     }
 
     pub(crate) fn download(&mut self, key: EpisodeKey) -> Task<Message> {

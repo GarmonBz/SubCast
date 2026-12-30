@@ -135,8 +135,9 @@ impl App {
                 };
                 l.busy = true;
                 let (link, of) = (l.link.clone(), of.clone());
-                return self.call(|c| async move {
-                    let slug = c.follow_videos(&of).await;
+                let mode = self.prefs.new_mode;
+                return self.call(move |c| async move {
+                    let slug = c.follow_videos(&of, mode).await;
                     Event::Video(VideoEvent::Followed(link, slug))
                 });
             }

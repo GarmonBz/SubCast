@@ -62,6 +62,8 @@ private const val FADE = 10.0
 
 /** After this many milliseconds the server may have cut the episode again. */
 private const val LOOK_AGAIN = 120_000L
+/** Between two short looks meanwhile. */
+private const val GLANCE = 15_000L
 
 /** When the sound is to stop by itself. */
 sealed interface Sleep {
@@ -602,13 +604,21 @@ class PlaybackService : MediaLibraryService() {
 
     /** When it was last known to be what the server has. */
     private var looked = 0L
+    private var glanced = 0L
 
     /** Goes over to the same words in the new audio if the server has cut what plays here again. */
     private suspend fun newCut(): Boolean {
         val item = player.currentMediaItem
         val e = item?.listed() ?: return false
         val streams = item.requestMetadata.mediaUri?.scheme.let { it == "http" || it == "https" }
-        if (!streams || away() || SystemClock.elapsedRealtime() - looked < LOOK_AGAIN) return false
+        if (!streams || away()) return false
+        val now = SystemClock.elapsedRealtime()
+        if (now - looked < LOOK_AGAIN) {
+            // Nobody has to wait for this to go on listening.
+            if (!player.isPlaying || now - maxOf(looked, glanced) < GLANCE) return false
+            glanced = now
+            if (!model.cutAgain(e.key) || player.currentMediaItem != item) return false
+        }
         looked = SystemClock.elapsedRealtime()
         val length = player.duration.takeIf { it > 0 }?.div(1000.0) ?: return false
         val playing = player.isPlaying

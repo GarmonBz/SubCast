@@ -5,7 +5,8 @@ use std::{collections::HashSet, time::Duration};
 
 use iced::{Size, Task, keyboard::Key, keyboard::key::Named, window};
 use minuspod_core::{
-    DeleteReport, DeleteTarget, EpisodeKey, EpisodeStatus, Error, Mark, Sound, delete,
+    DeleteReport, DeleteTarget, EpisodeKey, EpisodeStatus, Error, Evened, JobState, Mark, Sound,
+    delete,
 };
 
 use crate::{
@@ -210,6 +211,86 @@ impl App {
         if let Err(e) = done {
             self.problem(e);
         }
+    }
+
+    pub(crate) fn even_out(&mut self, key: EpisodeKey) -> Task<Message> {
+        let Some(db) = self.store.clone() else {
+            return Task::none();
+        };
+        if let Some(e) = self.session.as_mut().and_then(|s| s.episode_mut(&key)) {
+            e.job_state = JobState::Queued;
+        }
+        self.call(move |c| async move {
+            let asked = minuspod_core::even_out(&c, &db, &key).await;
+            Event::Done(asked.map(|()| "The server is evening out how loud it is.".into()))
+        })
+    }
+
+    /// Whether the server is done with any of them.
+    pub(crate) fn look_at_evening(&self) -> Task<Message> {
+        let Some(db) = self.store.clone() else {
+            return Task::none();
+        };
+        let waits = |s: &Session| minuspod_core::is_evening(&s.client, &db).unwrap_or(false);
+        if !self.session.as_ref().is_some_and(waits) {
+            return Task::none();
+        }
+        // Without an answer it is asked again next time.
+        self.call(move |c| async move {
+            let done = minuspod_core::settle_evening(&c, &db).await;
+            Event::Evened(done.unwrap_or_default())
+        })
+    }
+
+    pub(crate) fn evened(&mut self, all: Vec<Evened>) -> Task<Message> {
+        let mut tasks = Vec::new();
+        for Evened { key, done } in all {
+            let title = self.remember(&key).map(|k| k.title).unwrap_or_default();
+            let Some(s) = &self.session else { break };
+            if !done {
+                self.notice = Some(Notice::problem(format!("{title} was not evened out.")));
+                continue;
+            }
+            // The copy on this PC still has the old sound.
+            let here = s.downloads.iter().any(|d| d.key == key);
+            let text = if here {
+                format!("{title} is evened out. The new version replaces the one on this PC.")
+            } else {
+                format!("{title} is evened out.")
+            };
+            self.notice = Some(Notice::done(text));
+            if here {
+                tasks.push(self.download(key));
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    pub(crate) fn put_away(&mut self, key: EpisodeKey, on: bool) -> Task<Message> {
+        let Some(s) = &mut self.session else {
+            return Task::none();
+        };
+        // An older offer may be about this very episode.
+        if !on && s.put_away.as_ref() == Some(&key) {
+            s.put_away = None;
+            self.notice = None;
+        }
+        if !on {
+            return self.event(Event::SetMark(key, Mark::Archived, false));
+        }
+        // Only one thing can be taken back at a time.
+        s.forget_removed();
+        s.put_away = Some(key.clone());
+        let before = Task::batch([self.remove_now(), self.server_now()]);
+        let title = self.remember(&key).map(|k| k.title).unwrap_or_default();
+        self.notice = Some(Notice {
+            undo: true,
+            ..Notice::done(format!("Archived {title}."))
+        });
+        Task::batch([
+            before,
+            self.event(Event::SetMark(key, Mark::Archived, true)),
+        ])
     }
 
     /// Lists the new releases that are neither archived nor deleted.

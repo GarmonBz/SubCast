@@ -11,7 +11,7 @@ use iced::{
         toggler,
     },
 };
-use minuspod_core::{Bookmark, Chapter, Details, EpisodeKey, ListSort, Mark, Passage, Redo};
+use minuspod_core::{Bookmark, Chapter, EpisodeKey, ListSort, Mark, Passage, Redo};
 
 use crate::{
     actions::From,
@@ -21,17 +21,18 @@ use crate::{
     extras::{More, is_file},
     format,
     lists::Place,
-    marking::{self, MarkEvent},
+    marking::{self, MarkEvent, Marking},
     pages,
     playback::{Control, Now, Sleep},
     review::ReviewEvent,
     server::ServerEvent,
+    shape::CloseUp,
     shows::Effects,
     theme::{self, *},
-    timeline::{Marks, timeline},
+    timeline::{CLOSE_HEIGHT, Marks, timeline},
     view::{
-        El, b, btn, cover, empty, episode_cover, facts_of, icon, icon_btn, line, picture, star_btn,
-        t, title,
+        El, archive_btn, b, btn, cover, empty, episode_cover, facts_of, icon, icon_btn, line,
+        picture, star_btn, t, title,
     },
 };
 
@@ -96,13 +97,9 @@ fn seek<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
     )
     .pictures(pictures)
     .skipped((0..now.chapters.len()).filter(|i| !now.plays(*i)).collect());
+    let view = close_up(s).map(|c| c.view);
     let bar = match &s.marking {
-        Some(m) => bar.marks(Marks {
-            marks: m.marks.iter().map(|s| (s.start, s.end)).collect(),
-            chosen: m.chosen,
-            offers: m.offers().map(|(i, s)| (i, s.start, s.end)).collect(),
-            on: Box::new(|e| ui(Event::Marking(e))),
-        }),
+        Some(m) => bar.marks(marks(m)).framed(view),
         None => bar,
     };
     let growing = now.early.as_ref().filter(|e| !e.complete);
@@ -114,14 +111,47 @@ fn seek<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
         Some(_) => (format!("about {:.0} min", now.duration / 60.0), 88),
         None => (format!("-{}", format::duration(now.duration - at)), 64),
     };
-    row![
+    let whole = row![
         t(format::duration(at), 13, TEXT2).width(56).align_x(End),
         bar,
         t(left, 13, TEXT2).width(wide).wrapping(Wrapping::None)
     ]
     .spacing(12)
-    .align_y(Center)
-    .into()
+    .align_y(Center);
+    let Some((m, close)) = s.marking.as_ref().zip(close_up(s)) else {
+        return whole.into();
+    };
+    let near = timeline(
+        (at, now.duration),
+        Vec::new(),
+        bookmarks_of(s, &now.key).map(|b| b.position).collect(),
+        close.pictures(&paint),
+        (paint, bar_color(&paint)),
+        |to| on(Control::Drag(to)),
+        on(Control::Drop),
+    );
+    let near = near.marks(marks(m)).close(close.view);
+    // Right above the same times.
+    let near = row![space().width(56), near, space().width(wide)].spacing(12);
+    column![near, whole].into()
+}
+
+fn marks(m: &Marking) -> Marks<'_, Message> {
+    Marks {
+        marks: m.marks.iter().map(|s| (s.start, s.end)).collect(),
+        chosen: m.chosen,
+        offers: m.offers().map(|(i, s)| (i, s.start, s.end)).collect(),
+        on: Box::new(|e| ui(Event::Marking(e))),
+    }
+}
+
+fn close_up(s: &Session) -> Option<&CloseUp> {
+    s.marking.as_ref()?.close.as_ref()
+}
+
+/// How high the player bar is.
+fn high(s: &Session) -> f32 {
+    BAR + close_up(s).map_or(0.0, |_| CLOSE_HEIGHT)
 }
 
 /// The player bar has a little of the cover's colour too.
@@ -183,7 +213,8 @@ pub fn bar<'a>(app: &'a App, s: &'a Session, now: &'a Now) -> El<'a> {
         line(podcast, 13, TEXT2, FONT),
         third
     ];
-    let left = row![art, names.spacing(1).width(Fill), star_btn(s, &now.key)]
+    let marks = row![star_btn(s, &now.key), archive_btn(s, &now.key)].spacing(2);
+    let left = row![art, names.spacing(1).width(Fill), marks]
         .spacing(12)
         .align_y(Center)
         .width(FillPortion(1));
@@ -195,7 +226,7 @@ pub fn bar<'a>(app: &'a App, s: &'a Session, now: &'a Now) -> El<'a> {
             .into(),
     };
     container(column![seek(s, now), below].spacing(4))
-        .height(BAR)
+        .height(high(s))
         .align_y(Center)
         .padding([0, 20])
         .style(theme::plain(bar_color(&paint), 0.0))
@@ -372,6 +403,7 @@ pub fn playing<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
             if starred { "Remove star" } else { "Star" },
             Event::SetMark(now.key.clone(), Mark::Starred, !starred)
         ),
+        archive_btn(s, &now.key),
         icon_btn(
             icon!("bookmark", 20, TEXT2),
             "Bookmark this moment",
@@ -410,13 +442,7 @@ pub fn playing<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
             "The bookmark button keeps the moment you are hearing.",
         ),
         Side::Bookmarks => column(bookmarks_of(s, &now.key).map(|b| bookmark_row(b, None))).into(),
-        Side::Notes => facts_of(
-            Details {
-                chapters: Vec::new(),
-                ..d
-            },
-            false,
-        ),
+        Side::Notes => facts_of(d, false),
     };
     let side = column![
         tabs,
@@ -555,10 +581,28 @@ fn skipped_always(s: &Session, now: &Now, title: &str) -> bool {
     names.is_some_and(|all| all.iter().any(|n| minuspod_core::same_chapter(n, title)))
 }
 
+/// The number that a chapter has below the waveform too. It is grey there if the chapter is skipped.
+pub fn chapter_number<'a>(chapter: usize, plays: bool, paint: &Paint) -> El<'a> {
+    let (back, ink) = if plays {
+        (paint.mark, paint.on_mark)
+    } else {
+        (look(LINE), look(TEXT2))
+    };
+    let number = iced::widget::text((chapter + 1).to_string())
+        .size(12)
+        .font(BOLD);
+    container(number.color(ink).wrapping(Wrapping::None))
+        .center_x(28)
+        .padding([1, 0])
+        .style(theme::plain(back, 3.0))
+        .into()
+}
+
 fn chapters<'a>(s: &'a Session, now: &'a Now, in_popup: bool) -> El<'a> {
     let choosing = !in_popup && s.choosing.as_ref() == Some(&now.key);
     let current = now.chapter();
-    let own = s.paint(&now.key).ink;
+    let paint = s.paint(&now.key);
+    let own = paint.ink;
     // Without any, the list needs no room for them.
     let pictured = pictured(s, now);
     column(now.chapters.iter().enumerate().map(|(i, c)| {
@@ -589,6 +633,7 @@ fn chapters<'a>(s: &'a Session, now: &'a Now, in_popup: bool) -> El<'a> {
         });
         let cells = row![
             tick,
+            chapter_number(i, plays, &paint),
             art,
             t(
                 format::duration(c.start_time),
@@ -714,6 +759,7 @@ fn queue(s: &Session) -> El<'_> {
                 "Remove",
                 Event::Unqueue(key.clone())
             ),
+            archive_btn(s, key),
         ];
         Some(
             container(cells.spacing(8).align_y(Center))
@@ -747,6 +793,7 @@ pub fn narration<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
             Kind::Cover(paint),
             Some(ui(Event::Read(None)))
         )),
+        archive_btn(s, &now.key),
     ]
     .spacing(12)
     .align_y(Center);
@@ -956,6 +1003,15 @@ fn episode_menu<'a>(
             )
         })
         .flatten();
+    let even = (ready && !busy)
+        .then(|| {
+            item(
+                icon!("volume", 18, TEXT2),
+                "Even out loudness",
+                Event::EvenOut(k()),
+            )
+        })
+        .flatten();
     let server = if active {
         item(
             icon!("close", 18, TEXT2),
@@ -1014,15 +1070,15 @@ fn episode_menu<'a>(
     };
     let archive = if archived {
         item(
-            icon!("archive", 18, ACCENT),
+            icon!("unarchive", 18, ACCENT),
             "Unarchive",
-            mark(Mark::Archived, false),
+            Event::PutAway(k(), false),
         )
     } else {
         item(
             icon!("archive", 18, TEXT2),
             "Archive",
-            mark(Mark::Archived, true),
+            Event::PutAway(k(), true),
         )
     };
     let share = app.link_of(key).and_then(|_| {
@@ -1091,7 +1147,7 @@ fn episode_menu<'a>(
             Some("More actions"),
             vec![
                 vec![open, server],
-                vec![missed, redo, tools],
+                vec![missed, redo, even, tools],
                 mark_as,
                 vec![close],
                 delete,
@@ -1123,7 +1179,13 @@ fn episode_menu<'a>(
     }
     menu(
         None,
-        vec![queue, here, on_server, vec![missed, redo, tools], delete],
+        vec![
+            queue,
+            here,
+            on_server,
+            vec![missed, redo, even, tools],
+            delete,
+        ],
     )
 }
 
@@ -1349,7 +1411,7 @@ pub fn popup<'a>(app: &'a App, s: &'a Session) -> Option<El<'a>> {
                 | Popup::Redo(_)
                 | Popup::Chapter(_)
         );
-        let room = (window.height - BAR - 40.0).max(120.0);
+        let room = (window.height - high(s) - 40.0).max(120.0);
         let list = |body: El<'a>, width: f32, height: f32| {
             let body = container(body)
                 .padding(iced::padding::right(12))
@@ -1386,7 +1448,7 @@ pub fn popup<'a>(app: &'a App, s: &'a Session) -> Option<El<'a>> {
                 list(queue(s), 560.0, rows * 56.0 + 74.0)
             }
         };
-        let place = place(*at, size, window, above);
+        let place = place(*at, size, window, above.then(|| high(s)));
         let card = container(body)
             .width(size.width)
             .height(size.height)
@@ -1402,15 +1464,15 @@ pub fn popup<'a>(app: &'a App, s: &'a Session) -> Option<El<'a>> {
 }
 
 /// Beside the mouse, or above the player bar, but always inside the window.
-fn place(at: Point, size: Size, window: Size, above_bar: bool) -> Point {
+fn place(at: Point, size: Size, window: Size, bar: Option<f32>) -> Point {
     let edge = 8.0;
-    let x = if above_bar {
+    let x = if bar.is_some() {
         at.x - size.width / 2.0
     } else {
         at.x
     };
-    let y = if above_bar {
-        window.height - BAR - size.height - edge
+    let y = if let Some(bar) = bar {
+        window.height - bar - size.height - edge
     } else {
         at.y
     };
@@ -1427,9 +1489,9 @@ mod tests {
     #[test]
     fn popups_stay_inside_the_window() {
         let (window, size) = (Size::new(1000.0, 700.0), Size::new(250.0, 400.0));
-        let menu = place(Point::new(990.0, 690.0), size, window, false);
+        let menu = place(Point::new(990.0, 690.0), size, window, None);
         assert_eq!((menu.x, menu.y), (742.0, 292.0));
-        let above = place(Point::new(5.0, 680.0), size, window, true);
+        let above = place(Point::new(5.0, 680.0), size, window, Some(BAR));
         assert_eq!((above.x, above.y), (8.0, 700.0 - BAR - 408.0));
     }
 }

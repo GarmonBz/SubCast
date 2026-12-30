@@ -221,6 +221,15 @@ fun StarTool(e: Listed) {
     Tool(if (on) Icons.StarFull else Icons.Star, if (on) "Remove the star from ${e.title}" else "Star ${e.title}", colors.star) { m.star(listOf(e), !on) }
 }
 
+/** Beside every episode. The picture tells whether it goes into the archive or comes out. */
+@Composable
+fun ArchiveTool(e: Listed) {
+    val m = model
+    if (e.key.isFile) return
+    val away = e.key in m.lists.archived
+    Tool(if (away) Icons.Unarchive else Icons.Archive, if (away) "Take ${e.title} out of the archive" else "Archive ${e.title}", if (away) colors.accentText else colors.text2) { m.putAway(e, !away) }
+}
+
 /** Everything that can be done with an episode. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -264,10 +273,11 @@ fun EpisodeMenu(e: Listed, episode: Episode? = null, picks: EpisodePicks? = null
             else item(Icons.Star, "Star", colors.star) { m.star(listOf(e), true) }
             if (m.lists.listened[e.key]?.finished == true) item(Icons.Progress, "Mark as not played") { m.setPlayed(e, false) }
             else item(Icons.Check, "Mark as played") { m.setPlayed(e, true) }
-            if (e.key in m.lists.archived) item(Icons.Archive, "Take out of the archive") { m.archive(listOf(e), false) }
-            else item(Icons.Archive, "Archive") { m.archive(listOf(e), true) }
+            if (e.key in m.lists.archived) item(Icons.Unarchive, "Take out of the archive") { m.putAway(e, false) }
+            else item(Icons.Archive, "Archive") { m.putAway(e, true) }
             if (!file && !own && e.key !in m.downloading && e.key !in m.expected) item(Icons.Download, "Download to this phone") { m.fetch(e, ready, busy) }
             if (episode != null && !ready && !busy) item(Icons.Scissors, "Remove ads on the server", colors.cut) { m.process(episode) }
+            if (ready && !busy) item(Icons.Volume, "Even out loudness", colors.cut) { m.evenOut(e.key) }
             // Only the player knows a place that was just heard.
             if (ready && playing) item(Icons.Scissors, "Mark a missed ad", colors.cut) { m.open(Screen.Missed(e, m.player.position)) }
             if (ready && !busy) Row(Modifier.fillMaxWidth().clickable { redoing = true }.heightIn(50.dp).padding(horizontal = 16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
@@ -288,6 +298,11 @@ fun RedoSheet(e: Listed, close: () -> Unit) = ModalBottomSheet(close, sheetState
     val m = model
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
         Heading("Redo the cuts", Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+        @Composable fun way(name: String, about: String, go: () -> Unit) = Column(Modifier.fillMaxWidth().clickable { close(); go() }.padding(16.dp, 10.dp)) {
+            Text(name)
+            Text(about, color = colors.text2, fontSize = 13.sp)
+        }
+        way("Even out loudness", "For quiet or uneven sound. Cuts it again, with the ads that are known") { m.evenOut(e.key) }
         for (how in Redo.entries) {
             val (name, about) = when (how) {
                 Redo.RECUT -> "Cut again" to "Uses the ads that are known, and your decisions"
@@ -295,10 +310,7 @@ fun RedoSheet(e: Listed, close: () -> Unit) = ModalBottomSheet(close, sheetState
                 Redo.AGAIN -> "Start over" to "New transcript, new search for ads"
                 Redo.FRESH -> "Start over without its memory" to "Ignores what it learned from earlier ads"
             }
-            Column(Modifier.fillMaxWidth().clickable { close(); m.redo(e.key, how) }.padding(16.dp, 10.dp)) {
-                Text(name)
-                Text(about, color = colors.text2, fontSize = 13.sp)
-            }
+            way(name, about) { m.redo(e.key, how) }
         }
     }
 }

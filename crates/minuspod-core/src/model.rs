@@ -25,6 +25,47 @@ pub enum FeedType {
     Unknown,
 }
 
+/// What the server does with the episodes of a podcast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    #[default]
+    Standard,
+    KeepContent,
+    /// Needs sounds that were marked in the podcast before.
+    CueOnly,
+    SkipDetection,
+    Passthrough,
+}
+
+impl Mode {
+    pub const ALL: [Self; 5] = [
+        Self::Standard,
+        Self::KeepContent,
+        Self::CueOnly,
+        Self::SkipDetection,
+        Self::Passthrough,
+    ];
+}
+
+impl std::fmt::Display for Mode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Standard => "Remove ads",
+            Self::KeepContent => "Keep only the show",
+            Self::CueOnly => "By sounds only",
+            Self::SkipDetection => "Transcript and chapters only",
+            Self::Passthrough => "Leave as published",
+        })
+    }
+}
+
+/// None for one that this app does not know.
+fn mode<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Mode>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(value.and_then(|v| serde_json::from_value(v).ok()))
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Feed {
@@ -48,6 +89,9 @@ pub struct Feed {
     /// Whether episodes can be played before they are done. None means as set for the server.
     #[serde(default, rename = "streamJitOverride")]
     pub early: Option<bool>,
+    /// None if the server is too old to tell.
+    #[serde(default, rename = "processingMode", deserialize_with = "mode")]
+    pub mode: Option<Mode>,
     /// The publisher's feed. It can hold a private key, so never show or log it.
     #[serde(default, deserialize_with = "or_default")]
     pub source_url: String,
@@ -184,7 +228,7 @@ impl LatestEpisode {
 }
 
 /// Only the orders the server can sort in. It has none for length.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Sort {
     #[default]
     Newest,

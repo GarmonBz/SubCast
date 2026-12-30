@@ -4,7 +4,7 @@ use serde_json::json;
 use subcast_mobile::*;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
-    matchers::{method, path},
+    matchers::{method, path, query_param},
 };
 
 fn key(id: &str) -> EpisodeKey {
@@ -309,4 +309,28 @@ fn own_files_are_kept_with_the_downloads() {
     assert_eq!(std::fs::read(&file.path).unwrap(), b"sound");
     assert_eq!(file.key.slug, "~files");
     assert_eq!(s.lists().unwrap().downloads, [file]);
+}
+
+#[tokio::test]
+async fn each_new_cut_is_told_of_once() {
+    let mock = MockServer::start().await;
+    let (s, _dir) = open(&mock.uri());
+    let done = |id: &str, when: &str| json!({ "episodeId": id, "processedAt": when });
+    let first = [
+        done("2", "2026-12-29T09:00:00Z"),
+        done("1", "2026-12-29T08:00:00Z"),
+    ];
+    let again = [done("1", "2026-12-29T10:00:00Z"), first[0].clone()];
+    for (runs, told) in [(&first, [true, false]), (&again, [true, false])] {
+        mock.reset().await;
+        Mock::given(path("/api/v1/history"))
+            .and(query_param("podcast_slug", "night-freight"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "history": runs })))
+            .mount(&mock)
+            .await;
+        for told in told {
+            assert_eq!(s.cut_again(key("1")).await, told);
+        }
+        assert!(!s.cut_again(key("3")).await);
+    }
 }
