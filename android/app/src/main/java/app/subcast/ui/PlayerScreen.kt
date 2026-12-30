@@ -262,7 +262,9 @@ fun PlayerScreen() {
                 scope.launch { pager.animateScrollToPage(tabs.indexOf(it)) }
                 scope.launch { sheet.bottomSheetState.expand() }
             }) {
-                HorizontalPager(pager, Modifier.fillMaxSize(), key = { tabs[it] }, verticalAlignment = Alignment.Top) { at -> Box(Modifier.fillMaxSize().padding(horizontal = 16.dp)) { when (tabs[at]) {
+                // With other tabs it is another pager. The old one may still ask for a tab that is gone.
+                key(tabs) { HorizontalPager(pager, Modifier.fillMaxSize(), key = { tabs.getOrNull(it) ?: it }, verticalAlignment = Alignment.Top) { at -> Box(Modifier.fillMaxSize().padding(horizontal = 16.dp)) { when (tabs.getOrNull(at)) {
+                    null -> {}
                     Tab.Notes -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { if (details == null) Waiting() else { Notes(details.description); Facts(details) } }
                     Tab.Chapters -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                         ChooseChapters(now.key, now.podcast, chapters, plays, p.position, p.duration) { p.seekTo(it) }
@@ -272,7 +274,7 @@ fun PlayerScreen() {
                         else SelectionContainer(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { Text(details.transcript, color = colors.text2, lineHeight = 24.sp) }
                     }
                     Tab.Bookmarks -> Marks(now)
-                } } }
+                } } } }
             }
         },
         modifier = Modifier.background(fade(art)),
