@@ -1,8 +1,8 @@
 //! Two devices share their progress through the real sync service.
 
 use minuspod_core::{
-    Client, EpisodeInfo, EpisodeKey, Error, FILES, ListSort, Listened, Mark, Playlist, Store,
-    Token, sync,
+    Client, EpisodeInfo, EpisodeKey, Error, FILES, ListSort, Listened, Mark, Playlist, Sound,
+    Store, Token, Version, sync,
 };
 use subcast_sync::{Library, router};
 use tempfile::TempDir;
@@ -286,11 +286,13 @@ async fn stars_and_bookmarks_are_the_same_everywhere() {
     };
     pc.listen("1", 10.0);
     star(&pc, "1", true);
-    pc.store.add_bookmark(POD, &key("1"), 5.5, "Here").unwrap();
+    pc.store
+        .add_bookmark(POD, &key("1"), 5.5, "Here", Sound::Unknown)
+        .unwrap();
     star(&phone, "2", true);
     phone
         .store
-        .add_bookmark(POD, &key("1"), 9.0, "There")
+        .add_bookmark(POD, &key("1"), 9.0, "There", Sound::Unknown)
         .unwrap();
     // Files of the listener's own are nobody else's business.
     let own = EpisodeKey {
@@ -319,6 +321,33 @@ async fn stars_and_bookmarks_are_the_same_everywhere() {
         [key("2"), own]
     );
     assert_eq!(marks(&phone), [(5.5, "Here".into())]);
+}
+
+#[tokio::test]
+async fn a_bookmark_is_at_the_same_words_on_a_device_with_another_cut() {
+    let (address, _dir) = service().await;
+    let (pc, phone) = (Device::new(&address), Device::new(&address));
+    let cut = |length: f64, cuts: &[(f64, f64)]| Version {
+        length,
+        original: 3600.0,
+        cuts: cuts.to_vec(),
+        bytes: None,
+    };
+    let old = cut(3500.0, &[(100.0, 200.0)]);
+    let new = cut(3440.0, &[(100.0, 200.0), (500.0, 560.0)]);
+    let at = |d: &Device| d.store.bookmarks(POD).unwrap()[0].position;
+    pc.store.note_version(POD, &key("1"), &old).unwrap();
+    pc.store
+        .add_bookmark(POD, &key("1"), 1000.0, "Here", Sound::Long(3500.0))
+        .unwrap();
+    phone.store.note_version(POD, &key("1"), &new).unwrap();
+    round(&[&pc, &phone]).await;
+    assert_eq!((at(&pc), at(&phone)), (1000.0, 940.0));
+    // Both say so in their own way, and there is nothing to tell each other.
+    pc.store.note_version(POD, &key("1"), &new).unwrap();
+    assert!(!pc.store.has_unsynced(POD).unwrap());
+    assert_eq!((pc.sync().await, phone.sync().await), (None, None));
+    assert_eq!((at(&pc), at(&phone)), (940.0, 940.0));
 }
 
 #[tokio::test]

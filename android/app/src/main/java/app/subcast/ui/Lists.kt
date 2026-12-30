@@ -526,7 +526,7 @@ fun BookmarksScreen() = Column {
     LazyColumn {
         if (m.lists.bookmarks.isEmpty()) item { Problem("Tap the bookmark in the player to find a place again.") }
         items(m.lists.bookmarks, { it.id }) { b ->
-            Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Play from here") { m.player.play(b.episode, b.position) }.padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Play from here") { m.player.play(b.episode, b.position, b.id) }.padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                 Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 Picture(Cover.OfEpisode(b.episode.key), b.episode.podcast, Modifier.size(56.dp), 6.dp)
                 Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {

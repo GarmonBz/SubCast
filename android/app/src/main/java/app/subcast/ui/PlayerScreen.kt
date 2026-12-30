@@ -192,7 +192,7 @@ fun PlayerScreen() {
     val now = p.now
     if (now == null) { LaunchedEffect(Unit) { m.back() }; return }
     val server = m.server ?: return
-    val found = load(now.key, m.changes, m.feeds != null) { if (now.key.isFile) null else now.key to server.episodeDetails(now.key) }.value?.takeIf { it.first == now.key }?.second
+    val found = load(now.key, m.changes, m.feeds != null) { if (now.key.isFile) null else now.key to server.episodeDetails(now.key).also { m.moveBookmarks(now.key) } }.value?.takeIf { it.first == now.key }?.second
     val details = found?.details
     val early = p.early
     // Those times are for the finished version.

@@ -517,7 +517,8 @@ impl Server {
         let server = self.client.address();
         let begun = |l: &core::Listened| !l.finished && l.position > 0.0;
         let copy = self.store.downloads(server)?.iter().any(|d| d.key == key);
-        if !copy && self.store.listened(server)?.get(&key).is_some_and(begun) {
+        let marked = self.store.has_bookmarks(server, &key)?;
+        if !copy && (marked || self.store.listened(server)?.get(&key).is_some_and(begun)) {
             core::look_at_version(&self.client, &self.store, &key, None).await;
         }
         Ok(self.store.keep_place(server, &key)?.is_some())
@@ -1004,12 +1005,25 @@ impl Server {
     }
 
     /// `title` says what the bookmark is about, for example the words being said.
-    pub fn add_bookmark(&self, episode: Listed, at: f64, title: String) -> Result<()> {
+    /// `length` is that of the audio it is made in, and `early` the preview if it is one.
+    pub fn add_bookmark(
+        &self,
+        episode: Listed,
+        at: f64,
+        title: String,
+        length: f64,
+        early: Option<Arc<Early>>,
+    ) -> Result<()> {
         self.remember(&episode)?;
         let title: String = title.chars().take(120).collect();
         let key = episode.key.into();
         let server = self.client.address();
-        Ok(self.store.add_bookmark(server, &key, at, title.trim())?)
+        let cuts = early.map(|e| e.inner.cuts());
+        let sound = cuts
+            .as_deref()
+            .map_or(core::Sound::Long(length), core::Sound::Preview);
+        let title = title.trim();
+        Ok(self.store.add_bookmark(server, &key, at, title, sound)?)
     }
 
     pub fn remove_bookmark(&self, id: i64) -> Result<()> {

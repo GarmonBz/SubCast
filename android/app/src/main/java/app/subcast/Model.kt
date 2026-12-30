@@ -888,7 +888,9 @@ class Model(val app: Application) {
     fun unarchive(e: Listed) { if (e.key in lists.archived) change { it.setArchived(e, false) } }
 
     fun bookmark(e: Listed, at: Double, title: String) {
-        change { it.addBookmark(e, at, title) }
+        val preview = player.early
+        val length = player.duration
+        change { it.addBookmark(e, at, title, length, preview?.core) }
         tell("Bookmark added at ${clock(at)}")
     }
 
@@ -930,9 +932,12 @@ class Model(val app: Application) {
             changes++
             waves.renew(key)
             syncWanted.trySend(Unit)
-        }
+        } else moveBookmarks(key)
         return moved
     }
+
+    /** Shows the bookmarks of an episode where they are now, after the server was asked how it is cut. */
+    suspend fun moveBookmarks(key: EpisodeKey) { if (lists.bookmarks.any { it.episode.key == key }) reload() }
 
     fun closePreview() { early?.close(); early = null }
 

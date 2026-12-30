@@ -150,7 +150,7 @@ fn stars_archive_and_bookmarks_are_kept() {
     s.set_starred(listed("2"), true).unwrap();
     s.set_starred(listed("1"), false).unwrap();
     s.set_archived(listed("3"), true).unwrap();
-    s.add_bookmark(listed("2"), 61.5, " Good evening. ".into())
+    s.add_bookmark(listed("2"), 61.5, " Good evening. ".into(), 600.0, None)
         .unwrap();
     let lists = s.lists().unwrap();
     assert_eq!(ids(&lists.starred), ["2"]);

@@ -1229,7 +1229,10 @@ impl App {
             Event::EarlyRules(Err(_)) => {}
             Event::Settled(key, play, settled) => return self.settled(key, play, settled),
             Event::Looked(key) => return self.looked(key),
-            Event::HasCopy(key) => return self.follow_cut(&key),
+            Event::HasCopy(key) => {
+                self.reload_bookmarks();
+                return self.follow_cut(&key);
+            }
             Event::Wave(key, Ok(wave)) => s.shapes.insert(key, wave),
             // The usual bar is shown meanwhile.
             Event::Wave(key, Err(_)) => {
@@ -2193,6 +2196,8 @@ impl App {
             Ok(list) => s.downloads = list,
             Err(e) => self.problem(e),
         }
+        // A copy may have other cuts than what the server has.
+        self.reload_bookmarks();
     }
 
     /// Puts the icon beside the clock, or takes it away.

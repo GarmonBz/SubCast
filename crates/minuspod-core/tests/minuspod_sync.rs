@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use minuspod_core::{
-    Client, EpisodeInfo, EpisodeKey, Error, Listened, Mark, Playlist, Store, Token, sync,
+    Client, EpisodeInfo, EpisodeKey, Error, Listened, Mark, Playlist, Sound, Store, Token, sync,
 };
 use serde_json::json;
 use subcast_sync::{Library, router};
@@ -251,7 +251,7 @@ async fn everything_is_shared_through_a_real_minuspod() {
     pc.store.save_known(&pc.server, &info).unwrap();
     let add = |d: &Device, at, name| {
         d.store
-            .add_bookmark(&d.server, &key("1"), at, name)
+            .add_bookmark(&d.server, &key("1"), at, name, Sound::Unknown)
             .unwrap();
     };
     add(&pc, 5.5, "Here");

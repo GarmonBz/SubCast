@@ -4,7 +4,9 @@
 use std::{collections::HashSet, time::Duration};
 
 use iced::{Size, Task, keyboard::Key, keyboard::key::Named, window};
-use minuspod_core::{DeleteReport, DeleteTarget, EpisodeKey, EpisodeStatus, Error, Mark, delete};
+use minuspod_core::{
+    DeleteReport, DeleteTarget, EpisodeKey, EpisodeStatus, Error, Mark, Sound, delete,
+};
 
 use crate::{
     app::{App, Event, Message, Notice, Page, Popup, Session},
@@ -417,8 +419,13 @@ impl App {
         let title = words.or(chapter).unwrap_or_default();
         let title: String = title.chars().take(120).collect();
         let server = s.client.address();
+        let preview = s.early.as_ref().filter(|_| now.early.is_some());
+        let cuts = preview.map(|(_, e)| e.cuts());
+        let sound = cuts
+            .as_deref()
+            .map_or(Sound::Long(now.duration), Sound::Preview);
         let saved = db
-            .add_bookmark(server, &key, at, title.trim())
+            .add_bookmark(server, &key, at, title.trim(), sound)
             .and_then(|()| db.bookmarks(server));
         match saved {
             Ok(all) => {
@@ -427,6 +434,16 @@ impl App {
                 self.notice = Some(Notice::done(format!("Bookmark added at {at}.")));
             }
             Err(e) => self.problem(e),
+        }
+    }
+
+    /// They move when what is played here has other cuts than before.
+    pub(crate) fn reload_bookmarks(&mut self) {
+        if let (Some(s), Some(db)) = (&mut self.session, &self.store) {
+            match db.bookmarks(s.client.address()) {
+                Ok(all) => s.bookmarks = all,
+                Err(e) => self.problem(e),
+            }
         }
     }
 

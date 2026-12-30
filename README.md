@@ -156,7 +156,10 @@ server. Removing a whole podcast can be undone for 8 seconds, and only then is t
 MinusPod may go over an episode again by itself and find more ads. The apps note the length and the cuts of
 every version they come across (`versions.rs` in the core). The length saved with a position tells which
 version it belongs to, so it can be moved to the same words in the new one. They look when an episode is
-played on and while it plays from the server. A downloaded copy keeps its own cuts. Bookmarks are not moved.
+played on and while it plays from the server. A downloaded copy keeps its own cuts.
+
+A bookmark also keeps where it is in the original, and is shared that way. Each device works out from there
+where it is in the version it plays.
 
 ## Cut review
 

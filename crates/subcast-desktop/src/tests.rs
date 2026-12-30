@@ -3415,17 +3415,21 @@ fn the_place_stays_at_the_same_words_when_the_server_cuts_again() {
     }
     app.reload_downloads();
     let first = version(2711.0, &[(100.0, 200.0)]);
+    let mark = |app: &App| app.session.as_ref().unwrap().bookmarks[0].position;
     let player = app.session.as_mut().unwrap().now.as_mut().unwrap();
     (player.position, player.duration, player.local) = (1000.0, 2711.0, false);
     let playing = player.playing;
     app.save_position();
     let _ = app.event(Event::EpisodeDetails(id.clone(), details(&first)));
     assert_eq!(now(&app).position, 1000.0);
+    let _ = app.event(Event::Bookmark);
+    assert_eq!(mark(&app), 1000.0);
 
     // It says so while the first cut is in the player.
     let second = version(2651.0, &[(100.0, 200.0), (300.0, 360.0)]);
     let _ = app.event(Event::EpisodeDetails(id.clone(), details(&second)));
     assert_eq!((now(&app).position, now(&app).duration), (940.0, 2651.0));
+    assert_eq!(mark(&app), 940.0);
     assert_eq!(now(&app).playing, playing);
     let saved = app.session.as_ref().unwrap().listened[&id];
     assert_eq!((saved.position, saved.duration), (940.0, 2651.0));
@@ -3435,6 +3439,7 @@ fn the_place_stays_at_the_same_words_when_the_server_cuts_again() {
     app.session.as_mut().unwrap().now.as_mut().unwrap().playing = false;
     let _ = app.event(Event::Looked(id.clone()));
     assert_eq!((now(&app).position, now(&app).duration), (1000.0, 2711.0));
+    assert_eq!(mark(&app), 1000.0);
     assert!(now(&app).playing);
 
     // Another device was faster. The sound here is still the old one.

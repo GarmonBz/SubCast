@@ -237,6 +237,7 @@ impl App {
 
     /// Plays an episode now that it is known how the server cut it.
     pub(crate) fn looked(&mut self, key: EpisodeKey) -> Task<Message> {
+        self.reload_bookmarks();
         let now = self.session.as_ref().and_then(|s| s.now.as_ref());
         if !now.is_some_and(|n| n.key == key && !n.local && n.early.is_none()) {
             return self.load(key, true);
@@ -304,6 +305,7 @@ impl App {
             self.problem(e);
             return Task::none();
         }
+        self.reload_bookmarks();
         self.follow_cut(key)
     }
 
@@ -345,6 +347,7 @@ impl App {
         play: bool,
         settled: Result<Settled, Error>,
     ) -> Task<Message> {
+        self.reload_bookmarks();
         let Some(s) = &mut self.session else {
             return Task::none();
         };

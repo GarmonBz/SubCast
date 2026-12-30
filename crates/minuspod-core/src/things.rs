@@ -46,6 +46,18 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
             conn.execute(&format!("ALTER TABLE {table} ADD COLUMN uid TEXT"), [])?;
         }
     }
+    // The audio a bookmark was made in, and where that is in the original.
+    for column in ["length", "original"] {
+        let missing = conn
+            .prepare(&format!("SELECT {column} FROM bookmarks"))
+            .is_err();
+        if missing {
+            conn.execute(
+                &format!("ALTER TABLE bookmarks ADD COLUMN {column} REAL"),
+                [],
+            )?;
+        }
+    }
     // Zero until the server has said that it keeps things.
     for column in ["things_cursor", "things_kept"] {
         let missing = conn
@@ -185,7 +197,8 @@ pub(crate) fn compare(tx: &Transaction, server: &str) -> Result<()> {
         tx,
         server,
         &format!(
-            "SELECT e.uid, json_set({NAMED}, '$.position', e.position, '$.name', e.title)
+            "SELECT e.uid, json_set({NAMED}, '$.position', e.position, '$.name', e.title,
+                 '$.length', e.length, '$.original', e.original)
              FROM bookmarks e {NAMES} WHERE e.server = ?1 AND e.slug <> '{FILES}' ORDER BY e.id"
         ),
     )?;
@@ -516,15 +529,17 @@ fn apply(tx: &Transaction, server: &str, t: &Thing) -> Result<()> {
             let sql = "DELETE FROM bookmarks WHERE server = ?1 AND uid = ?2";
             tx.execute(sql, [server, &t.id])?;
             tx.execute(
-                "INSERT INTO bookmarks (server, slug, episode_id, position, title, uid)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO bookmarks (server, slug, episode_id, position, title, uid, length, original)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     server,
                     key.slug,
                     key.episode_id,
                     v["position"].as_f64().unwrap_or_default().max(0.0),
                     v["name"].as_str().unwrap_or_default(),
-                    t.id
+                    t.id,
+                    v["length"].as_f64(),
+                    v["original"].as_f64()
                 ],
             )?;
         }

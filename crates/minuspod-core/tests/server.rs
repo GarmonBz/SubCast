@@ -957,7 +957,9 @@ async fn deleting_waits_when_the_server_limits_calls_and_names_what_is_gone() {
 fn bookmarks_and_marks_are_kept_per_server() {
     let store = Store::in_memory().unwrap();
     for (at, title) in [(90.0, "Later"), (10.0, "Sooner")] {
-        store.add_bookmark("s", &key("a", "1"), at, title).unwrap();
+        store
+            .add_bookmark("s", &key("a", "1"), at, title, Sound::Unknown)
+            .unwrap();
     }
     let all = store.bookmarks("s").unwrap();
     assert_eq!((all[0].title.as_str(), all[0].position), ("Sooner", 10.0));

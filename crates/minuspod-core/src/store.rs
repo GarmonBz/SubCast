@@ -419,36 +419,6 @@ impl Store {
         Ok(change.commit()?)
     }
 
-    /// All bookmarks, episode by episode and in the order they are heard.
-    pub fn bookmarks(&self, server: &str) -> Result<Vec<Bookmark>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT id, slug, episode_id, position, title FROM bookmarks WHERE server = ?1
-             ORDER BY slug, episode_id, position",
-        )?;
-        let rows = stmt.query_map([server], |r| {
-            Ok(Bookmark {
-                id: r.get(0)?,
-                key: EpisodeKey {
-                    slug: r.get(1)?,
-                    episode_id: r.get(2)?,
-                },
-                position: r.get(3)?,
-                title: r.get(4)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    pub fn add_bookmark(&self, server: &str, key: &EpisodeKey, at: f64, title: &str) -> Result<()> {
-        self.conn().execute(
-            "INSERT INTO bookmarks (server, slug, episode_id, position, title)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![server, key.slug, key.episode_id, at, title],
-        )?;
-        Ok(())
-    }
-
     pub fn remove_bookmark(&self, id: i64) -> Result<()> {
         let sql = "DELETE FROM bookmarks WHERE id = ?1";
         self.conn().execute(sql, [id])?;

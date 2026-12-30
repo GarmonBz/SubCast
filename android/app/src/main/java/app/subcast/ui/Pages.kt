@@ -190,7 +190,7 @@ fun Facts(d: Details, more: List<Pair<String, String>> = emptyList(), title: Str
 fun EpisodeScreen(e: Listed) {
     val m = model
     val server = m.server ?: return
-    val found = load(e.key, m.changes, m.removals, m.feeds != null) { server.episodeDetails(e.key) }
+    val found = load(e.key, m.changes, m.removals, m.feeds != null) { server.episodeDetails(e.key).also { m.moveBookmarks(e.key) } }
     val episode = found.value?.episode
     val details = found.value?.details
     val now = episode?.listed() ?: e

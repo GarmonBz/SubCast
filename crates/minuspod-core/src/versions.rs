@@ -1,10 +1,16 @@
-//! Keeps the listener's place when the server cuts an episode again by itself.
+//! Keeps the listener's place and bookmarks when the server cuts an episode again by itself.
 //!
 //! A position only means something together with the audio it was heard in. So this device remembers
 //! what was cut from each version that it came across. The length that is saved with every position
 //! tells which of them it belongs to, also when it comes from another device.
+//!
+//! A bookmark keeps the position it was made at, and where that is in the original as soon as that is
+//! known. Each device works out from there where it is in the version that it plays.
 
-use std::time::Duration;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -12,7 +18,10 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 
 use crate::{
-    Client, EpisodeKey, Listened, Result, Store, early::is_finished, wave::Cuts, work_done,
+    Bookmark, Client, EpisodeKey, Listened, Result, Store,
+    early::{before_cuts, is_finished},
+    wave::Cuts,
+    work_done,
 };
 
 /// The listener waits for this. Without an answer the place stays as it is.
@@ -44,6 +53,22 @@ pub struct Version {
     /// From and to, in seconds of the original.
     pub cuts: Vec<(f64, f64)>,
     pub bytes: Option<u64>,
+}
+
+/// What was heard when a bookmark was made.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Sound<'a> {
+    /// Audio of this length.
+    Long(f64),
+    /// A preview with these cuts.
+    Preview(&'a [(f64, f64)]),
+    Unknown,
+}
+
+/// The one that is that long.
+fn nearest(all: &[Version], length: f64) -> Option<&Version> {
+    let near = all.iter().filter(|v| v.off(length) <= SLACK);
+    near.min_by(|a, b| a.off(length).total_cmp(&b.off(length)))
 }
 
 impl Version {
@@ -86,6 +111,8 @@ pub async fn look_at_version(client: &Client, store: &Store, key: &EpisodeKey, c
 
 impl Store {
     pub fn note_version(&self, server: &str, key: &EpisodeKey, v: &Version) -> Result<()> {
+        // Older bookmarks belong to what was known until now.
+        self.place_bookmarks(server, key)?;
         let conn = self.conn();
         // The row moves to the end.
         conn.execute(
@@ -162,10 +189,7 @@ impl Store {
             return Ok(None);
         };
         let all = self.versions(server, key)?;
-        let near = all.iter().filter(|v| v.off(heard.duration) <= SLACK);
-        let Some(from) =
-            near.min_by(|a, b| a.off(heard.duration).total_cmp(&b.off(heard.duration)))
-        else {
+        let Some(from) = nearest(&all, heard.duration) else {
             return Ok(None);
         };
         // Hardly a difference in length says nothing about which one it was.
@@ -180,6 +204,132 @@ impl Store {
         heard.duration = here.length;
         self.save_listened(server, key, heard)?;
         Ok(Some(heard))
+    }
+
+    /// All bookmarks, episode by episode and in the order they are heard. The positions are those in
+    /// the version that is played here.
+    pub fn bookmarks(&self, server: &str) -> Result<Vec<Bookmark>> {
+        let mut all = self.read_bookmarks(server)?;
+        let open = all.iter().filter(|(_, original)| original.is_none());
+        let open: HashSet<_> = open.map(|(b, _)| b.key.clone()).collect();
+        if !open.is_empty() {
+            for key in &open {
+                self.place_bookmarks(server, key)?;
+            }
+            all = self.read_bookmarks(server)?;
+        }
+        let mut cuts: HashMap<EpisodeKey, Option<(Cuts, f64)>> = HashMap::new();
+        for (b, original) in &mut all {
+            let Some(original) = *original else { continue };
+            if !cuts.contains_key(&b.key) {
+                let here = self.version_here(server, &b.key)?;
+                let fit = here.and_then(|v| Some((v.fit()?, v.length)));
+                cuts.insert(b.key.clone(), fit);
+            }
+            if let Some(Some((cuts, length))) = cuts.get(&b.key) {
+                b.position = cuts.heard(original).clamp(0.0, *length);
+            }
+        }
+        let mut all: Vec<_> = all.into_iter().map(|(b, _)| b).collect();
+        all.sort_by(|a, b| {
+            let keys = a.key.cmp(&b.key);
+            keys.then(a.position.total_cmp(&b.position))
+        });
+        Ok(all)
+    }
+
+    /// As they were made, and where they are in the original.
+    fn read_bookmarks(&self, server: &str) -> Result<Vec<(Bookmark, Option<f64>)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, slug, episode_id, position, title, original FROM bookmarks
+             WHERE server = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map([server], |r| {
+            let bookmark = Bookmark {
+                id: r.get(0)?,
+                key: EpisodeKey {
+                    slug: r.get(1)?,
+                    episode_id: r.get(2)?,
+                },
+                position: r.get(3)?,
+                title: r.get(4)?,
+            };
+            Ok((bookmark, r.get(5)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn add_bookmark(
+        &self,
+        server: &str,
+        key: &EpisodeKey,
+        at: f64,
+        title: &str,
+        sound: Sound,
+    ) -> Result<()> {
+        let (length, original) = match sound {
+            Sound::Long(length) => (Some(length).filter(|l| *l > 0.0), None),
+            Sound::Preview(cuts) => (None, Some(before_cuts(at, cuts))),
+            Sound::Unknown => (None, None),
+        };
+        self.conn().execute(
+            "INSERT INTO bookmarks (server, slug, episode_id, position, title, length, original)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                server,
+                key.slug,
+                key.episode_id,
+                at,
+                title,
+                length,
+                original
+            ],
+        )?;
+        // Before it is shared, as another device may not know this version.
+        self.place_bookmarks(server, key)
+    }
+
+    pub fn has_bookmarks(&self, server: &str, key: &EpisodeKey) -> Result<bool> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM bookmarks
+             WHERE server = ?1 AND slug = ?2 AND episode_id = ?3)",
+            [server, &key.slug, &key.episode_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Finds out where the bookmarks of an episode are in the original, if that is not known yet. One
+    /// that does not say what it was made in is taken to belong to what is played here.
+    fn place_bookmarks(&self, server: &str, key: &EpisodeKey) -> Result<()> {
+        let open: Vec<(i64, f64, Option<f64>)> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT id, position, length FROM bookmarks WHERE server = ?1 AND slug = ?2
+                 AND episode_id = ?3 AND original IS NULL",
+            )?;
+            let rows = stmt.query_map([server, &key.slug, &key.episode_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        if open.is_empty() {
+            return Ok(());
+        }
+        let all = self.versions(server, key)?;
+        let here = self.version_here(server, key)?;
+        for (id, at, length) in open {
+            let version = match length {
+                Some(length) => nearest(&all, length),
+                None => here.as_ref(),
+            };
+            if let Some(cuts) = version.and_then(Version::fit) {
+                let sql = "UPDATE bookmarks SET original = ?2 WHERE id = ?1";
+                self.conn()
+                    .execute(sql, params![id, cuts.original(at, true)])?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -302,6 +452,75 @@ mod tests {
         store.add("s", &other).unwrap();
         hear(&store, 1091.0, 3391.0);
         assert_eq!(place(&store), None);
+    }
+
+    fn marks(store: &Store) -> Vec<(String, f64)> {
+        let all = store.bookmarks("s").unwrap().into_iter();
+        all.map(|b| (b.title, b.position)).collect()
+    }
+
+    #[test]
+    fn bookmarks_stay_at_the_same_words() {
+        let store = Store::in_memory().unwrap();
+        let mark = |title: &str, at, sound| {
+            let added = store.add_bookmark("s", &key(), at, title, sound);
+            added.unwrap();
+        };
+        let is = |want: &[(&str, f64)]| {
+            let want: Vec<_> = want.iter().map(|(n, at)| (n.to_string(), *at)).collect();
+            assert_eq!(marks(&store), want);
+        };
+        // From before versions were remembered, and made in a preview without the ad at 100.
+        mark("old", 1000.0, Sound::Unknown);
+        mark("preview", 1050.0, Sound::Preview(&[]));
+        is(&[("old", 1000.0), ("preview", 1050.0)]);
+        let first = version(3500.0, &[(100.0, 200.0)], 35);
+        store.note_version("s", &key(), &first).unwrap();
+        is(&[("preview", 950.0), ("old", 1000.0)]);
+        mark("start", 50.0, Sound::Long(3500.04));
+        mark("ad", 420.0, Sound::Long(3500.04));
+
+        // The old audio still plays when one is made after the server has cut again.
+        let cuts = [(90.0, 210.0), (500.0, 560.0), (2000.0, 2060.0)];
+        store
+            .note_version("s", &key(), &version(3360.0, &cuts, 33))
+            .unwrap();
+        mark("late", 1010.0, Sound::Long(3500.0));
+        let new = [
+            ("start", 50.0),
+            ("ad", 380.0),
+            ("preview", 870.0),
+            ("old", 920.0),
+            ("late", 930.0),
+        ];
+        is(&new);
+        // However often it changes, they come back to where they were.
+        store.note_version("s", &key(), &first).unwrap();
+        is(&[
+            ("start", 50.0),
+            ("ad", 420.0),
+            ("preview", 950.0),
+            ("old", 1000.0),
+            ("late", 1010.0),
+        ]);
+        store
+            .note_version("s", &key(), &version(3360.0, &cuts, 33))
+            .unwrap();
+        is(&new);
+
+        // Made in audio that nobody here knows the cuts of.
+        mark("other", 1000.0, Sound::Long(3000.0));
+        assert!(marks(&store).contains(&("other".into(), 1000.0)));
+        // A copy from before the new cut has its own places.
+        let copy = Download {
+            key: key(),
+            title: String::new(),
+            podcast: String::new(),
+            path: "x".into(),
+            bytes: 35,
+        };
+        store.add("s", &copy).unwrap();
+        assert!(marks(&store).contains(&("ad".into(), 420.0)));
     }
 
     #[test]

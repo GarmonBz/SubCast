@@ -190,7 +190,8 @@ class PlayerLink(private val model: Model) {
         duration = if (p.duration != C.TIME_UNSET) p.duration / 1000.0 else known
     }
 
-    fun play(e: Listed, at: Double? = null) = use { c ->
+    /** `mark` is the bookmark to play from. It may turn out to be elsewhere, if the server has cut the episode again. */
+    fun play(e: Listed, at: Double? = null, mark: Long? = null) = use { c ->
         if (now?.key == e.key && c.playbackState != Player.STATE_IDLE) {
             at?.let { c.seekTo((it * 1000).toLong()) }
         } else {
@@ -198,7 +199,8 @@ class PlayerLink(private val model: Model) {
                 val (item, from) = model.playable(e)
                 // Leaving the app meanwhile lets go of the player.
                 if (!c.isConnected) return@launch
-                c.setMediaItem(item, at?.let { (it * 1000).toLong() } ?: from)
+                val start = model.lists.bookmarks.find { it.id == mark }?.position ?: at
+                c.setMediaItem(item, start?.let { (it * 1000).toLong() } ?: from)
                 c.prepare()
                 c.play()
             }

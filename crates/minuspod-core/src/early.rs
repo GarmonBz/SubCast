@@ -29,7 +29,8 @@ use symphonia::core::io::ReadOnlySource;
 use tokio::{sync::Notify, time::timeout};
 
 use crate::{
-    Client, EpisodeKey, EpisodeStatus, Error, Feed, FeedType, Listened, Result, Store, Wave,
+    Client, EpisodeKey, EpisodeStatus, Error, Feed, FeedType, Listened, Result, Store, Version,
+    Wave,
     client::{json, send},
     wave, work_done,
 };
@@ -672,15 +673,21 @@ fn keep(shared: &Shared, at: u64, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Where a moment of the preview is in the finished episode, which may have other cuts. `gap` is the
-/// length of the sound that the server puts in the place of each.
-fn moved(at: f64, early: &[Span], finished: &[Span], gap: f64) -> f64 {
+/// Where a moment of the preview is in the original.
+pub(crate) fn before_cuts(at: f64, early: &[Span]) -> f64 {
     let mut original = at;
     for (from, to) in joined(early) {
         if original >= from {
             original += to - from;
         }
     }
+    original
+}
+
+/// Where a moment of the preview is in the finished episode, which may have other cuts. `gap` is the
+/// length of the sound that the server puts in the place of each.
+fn moved(at: f64, early: &[Span], finished: &[Span], gap: f64) -> f64 {
+    let original = before_cuts(at, early);
     let before = joined(finished).into_iter().filter(|c| c.0 < original);
     let gone: f64 = before.map(|(from, to)| to.min(original) - from - gap).sum();
     (original - gone).max(0.0)
@@ -715,6 +722,9 @@ pub async fn settle_early(client: &Client, store: &Store, key: &EpisodeKey) -> R
     let episode = client.episode_json(key).await?;
     if !is_finished(&episode) {
         return Ok(Settled::NotYet);
+    }
+    if let Some(version) = Version::from_api(&episode) {
+        store.note_version(server, key, &version)?;
     }
     let Some((at, early)) = store.early(server, key)? else {
         return Ok(Settled::Finished(None));

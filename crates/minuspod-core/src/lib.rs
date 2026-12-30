@@ -62,7 +62,7 @@ pub use sync::sync;
 pub use tint::{CoverColor, CoverPaint, Rgb, cover_color, cover_paint};
 pub use trouble::{FailedEpisode, StuckFeed, Trouble};
 pub use update::{Kind as UpdateKind, Release, Updates};
-pub use versions::{Version, look_at_version};
+pub use versions::{Sound, Version, look_at_version};
 pub use videos::{SavedVideo, VIDEOS, Video, VideoKind, youtube_link};
 pub use wave::{Wave, wave};
 pub use when::{local_time, local_zone, seconds};
