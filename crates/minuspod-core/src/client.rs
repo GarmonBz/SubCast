@@ -287,8 +287,8 @@ impl Client {
         json(self.get(&["feeds", &key.slug, "episodes", &key.episode_id])).await
     }
 
-    /// What the server wrote down while it went over an episode.
-    pub async fn run_log(&self, key: &EpisodeKey, run: u32) -> Result<RunLog> {
+    /// What the server wrote down while it went over an episode. `id` is that of the run, if known.
+    pub async fn run_log(&self, key: &EpisodeKey, run: u32, id: Option<u64>) -> Result<RunLog> {
         let run = run.to_string();
         let path = [
             "feeds",
@@ -299,7 +299,8 @@ impl Client {
             &run,
             "log",
         ];
-        json(self.get(&path)).await
+        let id = id.map(|id| ("history_id", id));
+        json(self.get(&path).query(&id.as_slice())).await
     }
 
     /// Nothing if the server cannot make the feed right now, for example while the publisher is

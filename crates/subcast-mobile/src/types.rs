@@ -253,6 +253,8 @@ pub struct Details {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Run {
     pub number: u32,
+    /// Several runs can have the same number. Older servers do not give this.
+    pub id: Option<u64>,
     pub title: String,
     pub failed: bool,
     pub facts: Vec<Fact>,
@@ -263,6 +265,7 @@ impl From<core::Run> for Run {
     fn from(r: core::Run) -> Self {
         Self {
             number: r.number,
+            id: r.id,
             title: r.title,
             failed: r.failed,
             facts: r.facts.into_iter().map(Into::into).collect(),
