@@ -51,16 +51,19 @@ fun ServerFacts(all: List<Fact>) = Column(verticalArrangement = Arrangement.spac
     }
 }
 
+/** The number of a run, which another one can have too, and its id if the server gives one. */
+data class RunId(val number: UInt, val id: ULong?)
+
 /** What is unfolded on the page of an episode. */
 class Work(private val server: Server, private val key: EpisodeKey) {
     var open by mutableStateOf(false)
     /** The run whose log is wanted. */
-    var run by mutableStateOf<UInt?>(null)
+    var run by mutableStateOf<RunId?>(null)
     var problemsOnly by mutableStateOf(false)
     var original by mutableStateOf(false)
 
     @Composable
-    fun log(): Loaded<Pair<UInt, RunLog>?> = load(key, run) { run?.let { it to server.runLog(key, it) } }
+    fun log(): Loaded<Pair<RunId, RunLog>?> = load(key, run) { run?.let { it to server.runLog(key, it.number, it.id) } }
 
     @Composable
     fun words(): Loaded<List<Passage>?> = load(key, original) { if (original) server.originalPassages(key) else null }
@@ -74,7 +77,7 @@ fun rememberWork(server: Server, key: EpisodeKey) = remember(server, key) { Work
 private fun Fold(text: String, what: () -> Unit) =
     Text(text, Modifier.clickable(role = Role.Button, onClick = what).heightIn(48.dp).padding(16.dp, 12.dp), color = colors.accentText)
 
-fun LazyListScope.work(w: Work, d: Details, log: Loaded<Pair<UInt, RunLog>?>) {
+fun LazyListScope.work(w: Work, d: Details, log: Loaded<Pair<RunId, RunLog>?>) {
     if (d.server.isNotEmpty()) item { Section("On the server") { ServerFacts(d.server) } }
     if (d.found.isEmpty() && d.runs.isEmpty()) return
     item { Fold(if (w.open) "Hide ads and processing history" else "Show ads and processing history") { w.open = !w.open } }
@@ -93,18 +96,19 @@ fun LazyListScope.work(w: Work, d: Details, log: Loaded<Pair<UInt, RunLog>?>) {
     }
     if (d.runs.isNotEmpty()) item { Heading("Processing history", Modifier.padding(16.dp, 10.dp, 16.dp, 0.dp)) }
     for (r in d.runs) {
+        val id = RunId(r.number, r.id)
         item {
             Column(Modifier.padding(16.dp, 10.dp, 16.dp, 0.dp), Arrangement.spacedBy(8.dp)) {
                 Text(r.title, color = if (r.failed) colors.dangerText else colors.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 ServerFacts(r.facts)
             }
-            if (r.hasLog) Fold(if (w.run == r.number) "Hide log" else "Show log") { w.run = if (w.run == r.number) null else r.number }
+            if (r.hasLog) Fold(if (w.run == id) "Hide log" else "Show log") { w.run = if (w.run == id) null else id }
         }
-        if (w.run == r.number) lines(w, log)
+        if (w.run == id) lines(w, log)
     }
 }
 
-private fun LazyListScope.lines(w: Work, log: Loaded<Pair<UInt, RunLog>?>) {
+private fun LazyListScope.lines(w: Work, log: Loaded<Pair<RunId, RunLog>?>) {
     // Until the new one is here, there may still be that of another run.
     val got = log.value?.takeIf { it.first == w.run }?.second
     if (got == null) return item { log.problem?.let { Problem(it, again = log.again) } ?: Waiting() }

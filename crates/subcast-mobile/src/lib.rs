@@ -718,8 +718,8 @@ impl Server {
     }
 
     /// What the server wrote down while it went over an episode.
-    pub async fn run_log(&self, key: EpisodeKey, run: u32) -> Result<RunLog> {
-        Ok(self.client.run_log(&key.into(), run).await?.into())
+    pub async fn run_log(&self, key: EpisodeKey, run: u32, id: Option<u64>) -> Result<RunLog> {
+        Ok(self.client.run_log(&key.into(), run, id).await?.into())
     }
 
     /// Decisions that are not in the audio yet.

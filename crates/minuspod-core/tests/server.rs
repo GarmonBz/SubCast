@@ -1250,6 +1250,34 @@ async fn what_runs_is_named_even_with_nothing_waiting() {
 }
 
 #[tokio::test]
+async fn the_log_of_a_run_is_asked_for_by_its_id_if_known() {
+    let server = MockServer::start().await;
+    let at = "/api/v1/feeds/a/episodes/1/runs/1/log";
+    let log = |msg: &str| {
+        let line = json!({ "ts": "2026-12-31T05:00:00Z", "level": "INFO", "msg": msg });
+        ResponseTemplate::new(200).set_body_json(json!({ "lines": [line], "truncated": false }))
+    };
+    Mock::given(path(at))
+        .and(query_param("history_id", "8"))
+        .respond_with(log("full run"))
+        .with_priority(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path(at))
+        .and(wiremock::matchers::query_param_is_missing("history_id"))
+        .respond_with(log("some run"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (client, key) = (client(&server), key("a", "1"));
+    let by_id = client.run_log(&key, 1, Some(8)).await.unwrap();
+    assert_eq!(by_id.lines[0].text, "full run");
+    let by_number = client.run_log(&key, 1, None).await.unwrap();
+    assert_eq!(by_number.lines[0].text, "some run");
+}
+
+#[tokio::test]
 async fn the_line_is_read_and_changed() {
     let server = MockServer::start().await;
     let ok = |body| ResponseTemplate::new(200).set_body_json(body);

@@ -692,7 +692,8 @@ impl Ask {
         let mut query: Vec<_> = query
             .iter()
             .map(|(k, v)| (k.clone(), fill(v, values)))
-            .filter(|(_, v)| !v.is_empty())
+            // An older server may not give what belongs in a place.
+            .filter(|(_, v)| !v.is_empty() && !(v.starts_with('{') && v.ends_with('}')))
             .collect();
         query.sort();
         Self {

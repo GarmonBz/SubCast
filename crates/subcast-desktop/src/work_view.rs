@@ -20,13 +20,15 @@ const LOG_LINES: usize = 1000;
 const HIGH: f32 = 90.0;
 
 type Loaded<T> = Result<T, Error>;
+/// The number of a run, which another one can have too, and its id if the server gives one.
+type RunId = (u32, Option<u64>);
 
 /// What is unfolded on the page of an episode.
 #[derive(Debug, Default)]
 pub struct Work {
     pub open: bool,
     /// The run whose log is shown. None in it while the log is on its way.
-    log: Option<(u32, Option<Loaded<RunLog>>)>,
+    log: Option<(RunId, Option<Loaded<RunLog>>)>,
     problems_only: bool,
     original: Option<Option<Loaded<String>>>,
 }
@@ -34,8 +36,8 @@ pub struct Work {
 #[derive(Debug, Clone)]
 pub enum WorkEvent {
     Unfold,
-    ShowLog(u32),
-    Log(EpisodeKey, u32, Loaded<RunLog>),
+    ShowLog(RunId),
+    Log(EpisodeKey, RunId, Loaded<RunLog>),
     ProblemsOnly(bool),
     Original,
     OriginalWords(EpisodeKey, Loaded<Vec<Segment>>),
@@ -63,7 +65,7 @@ impl App {
                 }
                 w.log = Some((run, None));
                 return self.call(move |c| async move {
-                    let log = c.run_log(&key, run).await;
+                    let log = c.run_log(&key, run.0, run.1).await;
                     Event::Work(WorkEvent::Log(key, run, log))
                 });
             }
@@ -164,7 +166,8 @@ fn ads<'a>(all: Vec<FoundAd>) -> El<'a> {
 }
 
 fn run<'a>(s: &'a Session, r: Run) -> El<'a> {
-    let shown = s.work.log.as_ref().filter(|(n, _)| *n == r.number);
+    let id = (r.number, r.id);
+    let shown = s.work.log.as_ref().filter(|(of, _)| *of == id);
     let label = if shown.is_some() {
         "Hide log"
     } else {
@@ -172,7 +175,7 @@ fn run<'a>(s: &'a Session, r: Run) -> El<'a> {
     };
     let log = r
         .has_log
-        .then(|| btn(label, Kind::Quiet(true), go(WorkEvent::ShowLog(r.number))));
+        .then(|| btn(label, Kind::Quiet(true), go(WorkEvent::ShowLog(id))));
     let title = t(r.title, 15, if r.failed { DANGER_TEXT } else { TEXT }).font(BOLD);
     let head = row![title, space().width(Fill), log]
         .height(36)

@@ -74,6 +74,42 @@ fn a_value_cannot_change_the_address() {
 }
 
 #[test]
+fn the_history_names_each_run_and_opens_its_log() {
+    // As MinusPod 2.107.5 sends it.
+    let row = json!({ "id": 41, "podcastSlug": "a", "podcastTitle": "A", "episodeId": "e1",
+        "episodeTitle": "One", "processedAt": "2026-12-31T05:00:00Z", "processingDurationSeconds": 61.5,
+        "status": "failed", "adsDetected": 3, "errorMessage": "No space", "reprocessNumber": 2,
+        "inputTokens": 1, "outputTokens": 1, "llmCost": 0.004, "downloadedDuration": null,
+        "appVersion": "2.107.5", "mode": null, "streamSpeed": null, "streamOutcome": null, "hasLog": true });
+    let table = parts().find(|p| p.read == "history").unwrap();
+    for c in &table.columns {
+        assert!(admin::at(&row, &c.key).is_some(), "{} is not sent", c.key);
+    }
+    let mut row = row.as_object().unwrap().clone();
+    assert_eq!(table.actions.len(), 2);
+    for a in &table.actions {
+        let ask = a.ask(&row, &Map::new());
+        assert_eq!(ask.path.join("/"), "feeds/a/episodes/e1/runs/2/log");
+        assert!(ask.query.contains(&("history_id".into(), "41".into())));
+        // Before 2.107.5 the server did not say whether there is a log.
+        let has = row.remove("hasLog").unwrap();
+        assert!(!a.fits(&row.clone().into()));
+        row.insert("hasLog".into(), has);
+        assert!(a.fits(&row.clone().into()));
+    }
+}
+
+#[test]
+fn what_the_server_does_not_give_is_not_sent() {
+    let query = HashMap::from([
+        ("history_id".to_owned(), "{historyId}".to_owned()),
+        ("format".to_owned(), "json".to_owned()),
+    ]);
+    let ask = Ask::new("things", &query, &Map::new());
+    assert_eq!(ask.query, [("format".to_owned(), "json".to_owned())]);
+}
+
+#[test]
 fn secrets_are_not_shown_and_not_printed() {
     let mut fields = parts().flat_map(|p| &p.fields);
     let secret = fields.find(|f| f.kind == FieldKind::Secret).unwrap();

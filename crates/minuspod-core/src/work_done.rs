@@ -14,6 +14,9 @@ use crate::{
 #[serde(default)]
 pub struct Run {
     pub number: u32,
+    /// Tells it apart from another run with the same number, as a stream and the full run after it
+    /// have. Older servers do not give it.
+    pub id: Option<u64>,
     /// When it was, and how it ended.
     pub title: String,
     pub failed: bool,
@@ -456,6 +459,7 @@ fn run(v: &Value) -> Run {
     let title = [when, how].into_iter().filter(|t| !t.is_empty());
     Run {
         number,
+        id: v["historyId"].as_u64(),
         title: title.collect::<Vec<_>>().join(", "),
         failed,
         facts: f.0,
@@ -698,6 +702,18 @@ mod tests {
             text(&early, "SponsorBlock"),
             "Watching, known ads already cut"
         );
+    }
+
+    #[test]
+    fn runs_with_the_same_number_are_told_apart() {
+        let all = runs(&json!({ "processingRuns": [
+            { "historyId": 7, "runNumber": 1, "status": "completed", "hasLog": true },
+            { "historyId": 8, "runNumber": 1, "status": "completed", "hasLog": true },
+            { "runNumber": 2, "status": "completed" },
+        ]}));
+        let mut ids: Vec<_> = all.iter().map(|r| (r.number, r.id)).collect();
+        ids.sort();
+        assert_eq!(ids, [(1, Some(7)), (1, Some(8)), (2, None)]);
     }
 
     #[test]

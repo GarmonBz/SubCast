@@ -2570,7 +2570,8 @@
         "call": "GET feeds/{slug}/episodes/{episode_id}/runs/{runNumber}/log",
         "query": {
          "format": "json",
-         "level": "info"
+         "level": "info",
+         "history_id": "{historyId}"
         },
         "result": true,
         "when": "hasLog"
@@ -2579,7 +2580,8 @@
         "label": "Save the log",
         "call": "GET feeds/{slug}/episodes/{episode_id}/runs/{runNumber}/log",
         "query": {
-         "format": "raw"
+         "format": "raw",
+         "history_id": "{historyId}"
         },
         "save": "run.log",
         "when": "hasLog"
@@ -10377,15 +10379,15 @@
       "at": "history",
       "columns": [
        {
-        "key": "episode_title",
+        "key": "episodeTitle",
         "label": "Episode"
        },
        {
-        "key": "podcast_title",
+        "key": "podcastTitle",
         "label": "Podcast"
        },
        {
-        "key": "processed_at",
+        "key": "processedAt",
         "label": "When",
         "as": "date"
        },
@@ -10395,11 +10397,11 @@
         "as": "word"
        },
        {
-        "key": "ads_detected",
+        "key": "adsDetected",
         "label": "Ads"
        },
        {
-        "key": "processing_duration_seconds",
+        "key": "processingDurationSeconds",
         "label": "Took",
         "as": "time"
        },
@@ -10409,7 +10411,7 @@
         "as": "money"
        },
        {
-        "key": "error_message",
+        "key": "errorMessage",
         "label": "Problem"
        }
       ],
@@ -10437,7 +10439,30 @@
         "default": "all"
        }
       ],
-      "empty": "Nothing yet."
+      "empty": "Nothing yet.",
+      "actions": [
+       {
+        "label": "Show the log",
+        "call": "GET feeds/{podcastSlug}/episodes/{episodeId}/runs/{reprocessNumber}/log",
+        "query": {
+         "format": "json",
+         "level": "info",
+         "history_id": "{id}"
+        },
+        "result": true,
+        "when": "hasLog"
+       },
+       {
+        "label": "Save the log",
+        "call": "GET feeds/{podcastSlug}/episodes/{episodeId}/runs/{reprocessNumber}/log",
+        "query": {
+         "format": "raw",
+         "history_id": "{id}"
+        },
+        "save": "run.log",
+        "when": "hasLog"
+       }
+      ]
      },
      {
       "kind": "actions",

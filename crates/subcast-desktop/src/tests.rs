@@ -3192,6 +3192,7 @@ fn an_episode_shows_what_the_server_did() {
     };
     let run = |number, title: &str, failed| minuspod_core::Run {
         number,
+        id: None,
         title: title.into(),
         failed,
         facts: vec![
@@ -3236,10 +3237,10 @@ fn an_episode_shows_what_the_server_did() {
     let log = json!({ "lines": [line("INFO", "Downloaded"), line("WARNING", "Slow answer")], "truncated": false });
     let log: minuspod_core::RunLog = serde_json::from_value(log).unwrap();
     // The answer for another run or episode is not this one's.
-    let late = WorkEvent::Log(key("1"), 1, Ok(log.clone()));
+    let late = WorkEvent::Log(key("1"), (1, None), Ok(log.clone()));
     let _ = app.event(Event::Work(late));
     assert!(ui(&app).find("Loading the log").is_ok());
-    let _ = app.event(Event::Work(WorkEvent::Log(key("1"), 2, Ok(log))));
+    let _ = app.event(Event::Work(WorkEvent::Log(key("1"), (2, None), Ok(log))));
     assert!(ui(&app).find("Downloaded").is_ok());
     keep(&app, "work");
     click(&mut app, "Only warnings and errors");
@@ -3254,6 +3255,30 @@ fn an_episode_shows_what_the_server_did() {
     }];
     let _ = app.event(Event::Work(WorkEvent::OriginalWords(key("1"), Ok(words))));
     assert!(ui(&app).find("1:05   Buy anvils").is_ok());
+}
+
+#[test]
+fn only_the_log_of_the_chosen_run_unfolds() {
+    use crate::work_view::WorkEvent;
+    let (mut app, _dir) = app();
+    let _ = app.event(Event::Open(Page::Episode(key("1"))));
+    // A stream and the full run after it have the same number.
+    let run = |id| minuspod_core::Run {
+        number: 1,
+        id: Some(id),
+        has_log: true,
+        ..Default::default()
+    };
+    let details = Details {
+        runs: vec![run(8), run(7)],
+        ..Details::default()
+    };
+    let episode = app.session.as_ref().unwrap().episodes[0].clone();
+    let _ = app.event(Event::EpisodeDetails(key("1"), Ok((episode, details))));
+    let _ = app.event(Event::Work(WorkEvent::Unfold));
+    let _ = app.event(Event::Work(WorkEvent::ShowLog((1, Some(8)))));
+    // With both unfolded there would be no "Show log" left.
+    assert!(ui(&app).find("Hide log").is_ok() && ui(&app).find("Show log").is_ok());
 }
 
 #[test]
