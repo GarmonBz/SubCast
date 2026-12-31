@@ -67,13 +67,20 @@ class Settings(context: Context) {
     var server: String
         get() = saved.getString("server", "")!!
         set(v) = saved.edit { putString("server", v) }
+    /** Where the podcasts come from. Null until the listener has chosen. */
+    var origin: Origin?
+        // Versions before there was a choice only knew the server.
+        get() = if (saved.getString("origin", null) == Origin.Publishers.name) Origin.Publishers else Origin.Server.takeIf { server.isNotEmpty() }
+        set(v) = saved.edit { putString("origin", v?.name) }
+    /** Each origin has its own, or their lists would mix. */
+    private fun sync(name: String) = if (origin == Origin.Publishers) "own $name" else name
     var syncService: String
-        get() = saved.getString("sync", "")!!
-        set(v) = saved.edit { putString("sync", v) }
+        get() = saved.getString(sync("sync"), "")!!
+        set(v) = saved.edit { putString(sync("sync"), v) }
     /** MinusPod's own sync is used instead of the service, which is kept for going back. */
     var syncResting: Boolean
-        get() = saved.getBoolean("syncResting", false)
-        set(v) = saved.edit { putBoolean("syncResting", v) }
+        get() = saved.getBoolean(sync("syncResting"), false)
+        set(v) = saved.edit { putBoolean(sync("syncResting"), v) }
     var speed: Float
         get() = saved.getFloat("speed", 1f)
         set(v) = saved.edit { putFloat("speed", v) }
@@ -186,6 +193,9 @@ class Settings(context: Context) {
     var last: List<String>
         get() = saved.getString("last", "")!!.split('\n').takeIf { it.size == 4 }.orEmpty()
         set(v) = saved.edit { putString("last", v.joinToString("\n") { it.replace('\n', ' ') }) }
+
+    /** An episode of one origin means nothing to the other. */
+    fun forgetLast() { last = emptyList(); handed = "" }
 
     /** Blank if there is none, or if the phone lost the key, for example after a restore. */
     fun token(address: String): String = runCatching {

@@ -242,10 +242,219 @@ fn the_main_screen_comes_first_and_leads_to_the_connection() {
     let (mut app, _dir) = app();
     app.session = None;
     assert!(ui(&app).find("Welcome to SubCast").is_ok());
-    click(&mut app, "Set up the connection");
+    // Nothing is chosen, so nothing at the bottom left says where the podcasts come from.
+    assert!(ui(&app).find("From the publishers").is_err());
+    click(&mut app, "Connect my server");
     assert!(ui(&app).find("Server address").is_ok());
     click(&mut app, "Not now");
     assert!(ui(&app).find("Welcome to SubCast").is_ok());
+}
+
+/// An app without a server that follows two podcasts.
+fn own_app() -> (App, tempfile::TempDir) {
+    let (mut app, dir) = app();
+    let item = |n: u32, title: &str| {
+        format!(
+            "<item><guid>{n}</guid><title>{title}</title>\
+             <pubDate>Wed, {n} Dec 2026 05:00:00 GMT</pubDate><itunes:duration>46:51</itunes:duration>\
+             <enclosure url=\"http://127.0.0.1:9/{n}.mp3\"/></item>"
+        )
+    };
+    let feed = |title: &str, by: &str, items: &[String]| {
+        format!(
+            "<rss xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\"><channel>\
+             <title>{title}</title><itunes:author>{by}</itunes:author>{}</channel></rss>",
+            items.join("")
+        )
+    };
+    let night = [
+        item(23, "The 3 a.m. switchyard"),
+        item(16, "What the dispatcher hears"),
+        item(9, "Yard dogs"),
+    ];
+    let night = feed("Night Freight", "Ona Marsh", &night);
+    let claims = feed("Small Claims", "Docket Nine", &[item(20, "The fence")]);
+    app.session = None;
+    let _ = app.update(Message::Source(Source::Publishers));
+    let client = app.session.as_ref().unwrap().client.clone();
+    let run = tokio::runtime::Runtime::new().unwrap();
+    let feeds = run.block_on(async {
+        let server = wiremock::MockServer::start().await;
+        for (at, text) in [("/night", night), ("/claims", claims)] {
+            let answer = wiremock::ResponseTemplate::new(200).set_body_string(text);
+            let mock = wiremock::Mock::given(wiremock::matchers::path(at)).respond_with(answer);
+            mock.mount(&server).await;
+            let url = format!("{}{at}", server.uri());
+            client.add_feed(&url, Mode::default()).await.unwrap();
+        }
+        client.feeds().await
+    });
+    let _ = app.event(Event::Feeds(feeds));
+    (app, dir)
+}
+
+/// Opens the first podcast with what the client answers.
+fn open_first(app: &mut App) -> EpisodeKey {
+    let s = app.session.as_ref().unwrap();
+    let (client, slug) = (s.client.clone(), s.feeds[0].slug.clone());
+    let _ = app.event(Event::Open(Page::Podcast(slug.clone())));
+    let query = app.session.as_ref().unwrap().episode_query().unwrap();
+    let run = tokio::runtime::Runtime::new().unwrap();
+    let result = run.block_on(client.episodes(&query, 0, 50));
+    let key = result.as_ref().unwrap().episodes[0].key(&slug);
+    let _ = app.event(Event::Episodes {
+        query,
+        offset: 0,
+        result,
+    });
+    key
+}
+
+#[test]
+fn the_first_start_can_do_without_a_server() {
+    let (mut app, dir) = app();
+    app.session = None;
+    click(&mut app, "Start");
+    let feeds = Ok(Vec::new());
+    let _ = app.event(Event::Feeds(feeds));
+    for text in [
+        "No podcasts yet",
+        "From the publishers",
+        "Discover podcasts",
+        "Enter an address",
+    ] {
+        assert!(ui(&app).find(text).is_ok(), "{text}");
+    }
+    for text in ["MinusPod server", "Processing", "Cut review"] {
+        assert!(ui(&app).find(text).is_err(), "{text}");
+    }
+    assert_eq!(config::load_source(dir.path()), Some(Source::Publishers));
+    // It is the same after the next start.
+    drop(app);
+    let mut again = App::new(dir.path().into());
+    let _ = again.choose_source(config::load_source(dir.path()).unwrap());
+    assert!(!again.session.unwrap().served());
+}
+
+#[test]
+fn a_file_from_before_the_choice_means_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(config::load_source(dir.path()), None);
+    let old = r#"{ "server": "http://minuspod.test:8000", "prefs": { "speed": 1.5 } }"#;
+    std::fs::write(dir.path().join("settings.json"), old).unwrap();
+    assert_eq!(config::load_source(dir.path()), Some(Source::Server));
+    config::save_source(dir.path(), Some(Source::Publishers)).unwrap();
+    // The server is kept for the way back.
+    assert_eq!(config::load_source(dir.path()), Some(Source::Publishers));
+    assert!(config::load_server(dir.path()).is_some());
+    assert_eq!(config::load_prefs(dir.path()).speed, 1.5);
+}
+
+#[test]
+fn nothing_without_a_server_talks_about_one() {
+    let (mut app, _dir) = own_app();
+    let key = open_first(&mut app);
+    let podcast = Page::Podcast(key.slug.clone());
+    let server = [
+        "Process",
+        "Ready on server",
+        "Delete from server",
+        "Server tools",
+        "Remove from server",
+        "Even out loudness",
+        "Redo the cuts",
+        "Server settings",
+    ];
+    let none = |app: &App| {
+        let mut ui = ui(app);
+        for text in server {
+            assert!(ui.find(text).is_err(), "{text}");
+        }
+    };
+    assert!(ui(&app).find("The 3 a.m. switchyard").is_ok());
+    none(&app);
+    let _ = app.event(Event::Popup(Popup::Episode(key.clone())));
+    assert!(ui(&app).find("Download").is_ok());
+    none(&app);
+    let _ = app.event(Event::Popup(Popup::Podcast(key.slug.clone())));
+    assert!(ui(&app).find("Unfollow").is_ok());
+    none(&app);
+    let _ = app.event(Event::ClosePopup);
+    let _ = app.event(Event::Select(key.clone(), true));
+    none(&app);
+    for page in [podcast, Page::Podcasts, Page::Settings, Page::Episode(key)] {
+        app.session.as_mut().unwrap().page = page;
+        none(&app);
+    }
+}
+
+#[test]
+fn changing_over_loses_nothing() {
+    let (mut app, _dir) = own_app();
+    let key = open_first(&mut app);
+    let _ = app.event(Event::SetMark(key.clone(), Mark::Starred, true));
+    // No server is known yet, so the change waits for one.
+    let _ = app.event(Event::Open(Page::Settings));
+    assert!(ui(&app).find("Bring my podcasts along").is_err());
+    let _ = app.update(Message::Source(Source::Server));
+    assert!(ui(&app).find("Connect your MinusPod server").is_ok());
+    assert!(!app.session.as_ref().unwrap().served());
+    let client = Client::new("minuspod.test:8000", None).unwrap();
+    let _ = app.open(client, None);
+    assert!(app.session.as_ref().unwrap().starred.is_empty());
+    let _ = app.update(Message::Source(Source::Publishers));
+    let s = app.session.as_ref().unwrap();
+    assert_eq!(s.starred, [key]);
+}
+
+#[test]
+fn a_known_server_offers_its_podcasts() {
+    let (mut app, dir) = own_app();
+    config::save_server(dir.path(), Some("http://minuspod.test:8000")).unwrap();
+    let _ = app.event(Event::Open(Page::Settings));
+    let _ = app.event(Event::Bring(BringEvent::Left(Some(14))));
+    assert!(ui(&app).find("Bring 14 podcasts").is_ok());
+    click(&mut app, "Bring 14 podcasts");
+    assert!(ui(&app).find("Bringing them").is_ok());
+    let done = minuspod_core::Brought {
+        podcasts: 13,
+        failed: 1,
+        episodes: 2,
+    };
+    let _ = app.event(Event::Bring(BringEvent::Done(Ok(done))));
+    let text = &app.notice.as_ref().unwrap().text;
+    assert_eq!(
+        text,
+        "Brought 13 podcasts. Stars and progress came along for 2 episodes. 1 podcast could not be brought."
+    );
+}
+
+#[test]
+fn the_pages_without_a_server_can_be_drawn() {
+    let shot = |app: &App, name: &str| {
+        let picture = ui(app).snapshot(&theme::theme(app)).unwrap();
+        if let Some(dir) = std::env::var_os("SUBCAST_SHOTS") {
+            let path = PathBuf::from(dir).join(name);
+            assert!(picture.matches_image(path).unwrap(), "{name} changed");
+        }
+    };
+    let (mut app, dir) = own_app();
+    let feeds = std::mem::take(&mut app.session.as_mut().unwrap().feeds);
+    shot(&app, "own-empty");
+    app.session.as_mut().unwrap().feeds = feeds;
+    shot(&app, "own-podcasts");
+    let key = open_first(&mut app);
+    shot(&app, "own-podcast");
+    let _ = app.event(Event::Popup(Popup::Episode(key)));
+    shot(&app, "own-menu");
+    config::save_server(dir.path(), Some("http://minuspod.test:8000")).unwrap();
+    let _ = app.event(Event::Open(Page::Settings));
+    let _ = app.event(Event::Bring(BringEvent::Left(Some(14))));
+    shot(&app, "own-settings");
+    let _ = app.event(Event::Open(Page::Sync));
+    shot(&app, "own-sync");
+    app.session = None;
+    shot(&app, "own-welcome");
 }
 
 #[test]
@@ -1346,6 +1555,7 @@ fn a_podcast_can_be_looked_at_before_it_is_added() {
             description: format!("About case {n}"),
             ..Details::default()
         },
+        ..Default::default()
     };
     let found = Preview {
         details: Details {

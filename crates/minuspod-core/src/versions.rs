@@ -100,6 +100,10 @@ impl Version {
 /// Asks how the server cut an episode, and remembers it. `copy` is the size of the file if it has
 /// just been downloaded, as the server does not always tell.
 pub async fn look_at_version(client: &Client, store: &Store, key: &EpisodeKey, copy: Option<u64>) {
+    // Only a server knows what was cut.
+    if !client.has_server() {
+        return;
+    }
     // Playing goes on without it, and tells what is wrong.
     if let Ok(Ok(episode)) = timeout(PATIENCE, client.episode_json(key)).await
         && let Some(mut version) = Version::from_api(&episode)

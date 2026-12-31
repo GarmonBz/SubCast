@@ -80,7 +80,7 @@ sealed interface Sleep {
 fun Model.item(e: Listed, extras: android.os.Bundle = android.os.Bundle()): MediaItem {
     val file = downloadOf(e.key)?.path
     val uri = if (file != null || e.key.isFile) File(file.orEmpty()).toUri()
-        else if (early?.key == e.key) earlyUri(e.key) else server?.streamUrl(e.key).orEmpty().toUri()
+        else if (early?.key == e.key) earlyUri(e.key) else if (!served) publishedUri(e.key) else server?.streamUrl(e.key).orEmpty().toUri()
     val about = MediaMetadata.Builder()
         .setTitle(e.title)
         .setArtist(e.podcast)
@@ -710,9 +710,9 @@ class PlaybackService : MediaLibraryService() {
             val early = generateSequence<Throwable>(error) { it.cause }.firstOrNull { it is EarlyException }
             if (early != null) return model.tell(early.message.orEmpty())
             model.tell(when (error.errorCode) {
-                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "The server has no ad-free audio for ${e?.title}. Open the episode to process it."
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> if (!model.served) "The publisher did not hand out ${e?.title}. Try again later." else "The server has no ad-free audio for ${e?.title}. Open the episode to process it."
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Could not reach the server."
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> if (model.served) "Could not reach the server." else "Could not reach the publisher."
                 PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
                     if (e?.key?.isFile == true) "This file is no longer on the phone." else "The downloaded file is gone. Download it again."
                 else -> "This episode could not be played (${error.errorCodeName})."

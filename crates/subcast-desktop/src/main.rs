@@ -31,6 +31,7 @@ mod server;
 mod server_view;
 mod shape;
 mod shows;
+mod source;
 mod status_view;
 mod stretch;
 mod sync;

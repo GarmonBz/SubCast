@@ -40,7 +40,7 @@ val Accent.paint get() = when (this) {
 
 /** Every place in the app has its own colour, as in the Windows app's menu. */
 class Places(val podcasts: Color, val discover: Color, val new: Color, val upNext: Color, val progress: Color, val server: Color, val sync: Color,
-    val playlists: Color, val history: Color, val stats: Color, val files: Color)
+    val playlists: Color, val history: Color, val stats: Color, val files: Color, val publishers: Color)
 
 private fun dark(a: Accent) = Palette(
     dark = true, bg = Color(0xFF15181D), surface = Color(0xFF1C2026), raised = Color(0xFF272C34), line = Color(0xFF434B57),
@@ -49,7 +49,7 @@ private fun dark(a: Accent) = Palette(
     // Cuts are violet, which nobody could tell from a purple accent.
     cut = if (a == Accent.Purple) Accent.Blue.paint.fill else Color(0xFFA97FE6), ok = Color(0xFF45B068), danger = Color(0xFFD8433B), dangerText = Color(0xFFF2685F), star = Color(0xFFF2BF30), bookmark = Color(0xFFD9568F),
     place = Places(podcasts = Color(0xFF4A9AEB), discover = Color(0xFF2BA898), new = Color(0xFF9A6BDB), upNext = Color(0xFF35A5CF), progress = Color(0xFFE0823A), server = Color(0xFF6A80E6), sync = Color(0xFF2FA876),
-        playlists = Color(0xFFD9568F), history = Color(0xFF9A6BDB), stats = Color(0xFFE0823A), files = Color(0xFF7DAF3E)),
+        playlists = Color(0xFFD9568F), history = Color(0xFF9A6BDB), stats = Color(0xFFE0823A), files = Color(0xFF7DAF3E), publishers = Color(0xFFE0823A)),
 )
 private fun light(a: Accent) = Palette(
     dark = false, bg = Color(0xFFF4F5F8), surface = Color.White, raised = Color(0xFFE6E9EF), line = Color(0xFFBCC3CE),
@@ -57,7 +57,7 @@ private fun light(a: Accent) = Palette(
     accent = a.paint.fill, onAccent = a.paint.on, accentText = a.paint.onLight,
     cut = if (a == Accent.Purple) Accent.Blue.paint.onLight else Color(0xFF6440C0), ok = Color(0xFF256B36), danger = Color(0xFFC2352E), dangerText = Color(0xFFB3261E), star = Color(0xFF8A6500), bookmark = Color(0xFFB0286E),
     place = Places(podcasts = Color(0xFF1459B0), discover = Color(0xFF006B60), new = Color(0xFF6440C0), upNext = Color(0xFF00658A), progress = Color(0xFF9A4500), server = Color(0xFF3F52C4), sync = Color(0xFF006C48),
-        playlists = Color(0xFFA3195B), history = Color(0xFF6440C0), stats = Color(0xFF9A4500), files = Color(0xFF3E6612)),
+        playlists = Color(0xFFA3195B), history = Color(0xFF6440C0), stats = Color(0xFF9A4500), files = Color(0xFF3E6612), publishers = Color(0xFF9A4500)),
 )
 
 private val type = Typography().let { t ->

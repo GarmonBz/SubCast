@@ -57,7 +57,8 @@ import app.subcast.core.Suggestion
 import app.subcast.core.genres
 import app.subcast.core.youtubeLink
 
-private const val SOURCE = "Charts come from Apple's public podcast directory. Adding a podcast makes your MinusPod server follow it."
+@Composable
+private fun source() = "Charts come from Apple's public podcast directory." + if (model.served) " Adding a podcast makes your MinusPod server follow it." else ""
 
 /** So many categories are on the first page. */
 private val few = listOf("Comedy", "True Crime", "History", "Science", "Technology", "News")
@@ -69,7 +70,7 @@ fun DiscoverScreen() {
     var typed by rememberSaveable { mutableStateOf("") }
     var searched by rememberSaveable { mutableStateOf("") }
     val adding = rememberAdding()
-    val link = remember(searched) { youtubeLink(searched) }
+    val link = remember(searched, m.served) { if (m.served) youtubeLink(searched) else null }
     val found = load(searched) { if (searched.isEmpty() || link != null) null else server.search(searched) }
     val top = load(server) { m.discover.chart(country(), null) }
     LaunchedEffect(server, m.feeds == null) {
@@ -93,7 +94,7 @@ fun DiscoverScreen() {
             if (shows == null && found.problem == null) item { Waiting() }
             if (shows?.isEmpty() == true) item { Problem("No podcasts found.") }
             items(shows.orEmpty()) { ShowRow(it, adding) }
-            item { Text("Your MinusPod server did this search.", Modifier.padding(16.dp), color = colors.text3, fontSize = 13.sp) }
+            item { Text(if (m.served) "Your MinusPod server did this search." else "Found in a public podcast directory.", Modifier.padding(16.dp), color = colors.text3, fontSize = 13.sp) }
         } else LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
             val alike = m.discover.suggestions
             alike.firstOrNull()?.let { item { Because(it, adding) } }
@@ -107,7 +108,7 @@ fun DiscoverScreen() {
                 val all = remember { genres() }
                 Tiles(few.mapNotNull { name -> all.find { it.name == name } })
             }
-            item { Text(SOURCE, Modifier.padding(16.dp), color = colors.text3, fontSize = 13.sp) }
+            item { Text(source(), Modifier.padding(16.dp), color = colors.text3, fontSize = 13.sp) }
         }
     }
 }
@@ -126,7 +127,7 @@ fun ChartScreen(genre: UInt?) {
             else {
                 if (chart.isEmpty()) item { Problem("There is no chart for this category.") }
                 itemsIndexed(chart) { i, show -> Ranked(i, show, adding) }
-                item { Text(SOURCE, Modifier.padding(16.dp), color = colors.text3, fontSize = 13.sp) }
+                item { Text(source(), Modifier.padding(16.dp), color = colors.text3, fontSize = 13.sp) }
             }
         }
     }
@@ -157,7 +158,7 @@ private fun Modifier.leadsTo(show: Show, adding: Adding): Modifier {
 /** Adds a podcast, or says that it is there or on its way. */
 @Composable
 private fun Plus(show: Show, adding: Adding) = when {
-    adding.slug(show.feedUrl) != null -> Box(Modifier.size(48.dp), Alignment.Center) { Icon(Icons.Tick, "On your server", Modifier.size(22.dp), tint = colors.ok) }
+    adding.slug(show.feedUrl) != null -> Box(Modifier.size(48.dp), Alignment.Center) { Icon(Icons.Tick, if (model.served) "On your server" else "You follow it", Modifier.size(22.dp), tint = colors.ok) }
     show.feedUrl in adding.now -> Box(Modifier.size(48.dp), Alignment.Center) { androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), color = colors.accentText, strokeWidth = 2.dp) }
     else -> Press(Icons.Add, "Add ${show.title}", tint = colors.text2) { adding.add(show.feedUrl, show.title) }
 }

@@ -56,10 +56,12 @@ class BytesSource(override val type: String, private val load: () -> ByteArray?)
     }
 }
 
-/** Audio on the MinusPod server. Only this phone sees the token. */
-class WebSource(private val url: String, override val type: String, private val token: () -> String) : Source {
-    override fun open(range: String?): Answer {
-        val c = URL(url).openConnection() as HttpURLConnection
+/** Audio on the MinusPod server or at a publisher. Only this phone sees the token. `follow` goes where the address leads, without one. */
+class WebSource(private val url: String, override val type: String, private val follow: Boolean = false, private val token: () -> String) : Source {
+    override fun open(range: String?): Answer = open(URL(url), range, if (follow) 10 else 0)
+
+    private fun open(at: URL, range: String?, leads: Int): Answer {
+        val c = at.openConnection() as HttpURLConnection
         c.connectTimeout = 15_000
         c.readTimeout = 30_000
         // Or the token could go to wherever it leads.
@@ -68,6 +70,11 @@ class WebSource(private val url: String, override val type: String, private val 
         c.setRequestProperty("Accept-Encoding", "identity")
         if (range != null) c.setRequestProperty("Range", range)
         val status = c.responseCode
+        val on = c.getHeaderField("Location")?.takeIf { leads > 0 && status in listOf(301, 302, 303, 307, 308) }?.let { URL(at, it) }
+        if (on != null && (on.protocol == "http" || on.protocol == "https")) {
+            c.disconnect()
+            return open(on, range, leads - 1)
+        }
         if (status != 200 && status != 206) {
             c.disconnect()
             return Answer(if (status in 400..599) status else 502, ByteArrayInputStream(ByteArray(0)), 0, c.getHeaderField("Content-Range"))

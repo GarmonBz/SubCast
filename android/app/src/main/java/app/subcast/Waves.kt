@@ -32,6 +32,9 @@ class Waves(private val model: Model) {
         }
     }
 
+    /** The podcasts come from somewhere else now. */
+    fun forget() { known.clear(); asked.clear() }
+
     /** The episode has another audio now. */
     fun renew(key: EpisodeKey) { known.remove(key); asked.remove(key); want(key, true) }
 

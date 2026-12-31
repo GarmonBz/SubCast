@@ -238,6 +238,8 @@ fun EpisodeMenu(e: Listed, episode: Episode? = null, picks: EpisodePicks? = null
     val own = e.key.isFile
     val ready = !own && (episode == null || episode.state is EpisodeState.Ready)
     val busy = episode?.state is EpisodeState.Queued || episode?.state is EpisodeState.Processing
+    // What only a server can do.
+    val cuts = ready && m.served
     val file = m.lists.downloads.any { it.key == e.key }
     val playing = m.player.now?.key == e.key
     val play = player(e)
@@ -277,16 +279,16 @@ fun EpisodeMenu(e: Listed, episode: Episode? = null, picks: EpisodePicks? = null
             else item(Icons.Archive, "Archive") { m.putAway(e, true) }
             if (!file && !own && e.key !in m.downloading && e.key !in m.expected) item(Icons.Download, "Download to this phone") { m.fetch(e, ready, busy) }
             if (episode != null && !ready && !busy) item(Icons.Scissors, "Remove ads on the server", colors.cut) { m.process(episode) }
-            if (ready && !busy) item(Icons.Volume, "Even out loudness", colors.cut) { m.evenOut(e.key) }
+            if (cuts && !busy) item(Icons.Volume, "Even out loudness", colors.cut) { m.evenOut(e.key) }
             // Only the player knows a place that was just heard.
-            if (ready && playing) item(Icons.Scissors, "Mark a missed ad", colors.cut) { m.open(Screen.Missed(e, m.player.position)) }
-            if (ready && !busy) Row(Modifier.fillMaxWidth().clickable { redoing = true }.heightIn(50.dp).padding(horizontal = 16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+            if (cuts && playing) item(Icons.Scissors, "Mark a missed ad", colors.cut) { m.open(Screen.Missed(e, m.player.position)) }
+            if (cuts && !busy) Row(Modifier.fillMaxWidth().clickable { redoing = true }.heightIn(50.dp).padding(horizontal = 16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
                 Icon(Icons.Sync, null, tint = colors.cut); Text("Redo the cuts")
             }
             if (!own) item(Icons.Link, "Share link") { m.shareLink(e.key) }
             if (picks != null) item(Icons.Select, "Select several") { picks.toggle(e.key, Pick(e, ready)) }
             if (file) item(Icons.Trash, "Delete from this phone", colors.dangerText) { m.delete(listOf(e.key), fromServer = false) }
-            if (ready) item(Icons.TrashServer, "Delete from the server", colors.dangerText) { m.delete(listOf(e.key), fromServer = true) }
+            if (cuts) item(Icons.TrashServer, "Delete from the server", colors.dangerText) { m.delete(listOf(e.key), fromServer = true) }
         }
     }
 }

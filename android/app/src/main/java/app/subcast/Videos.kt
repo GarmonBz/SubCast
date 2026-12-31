@@ -81,6 +81,7 @@ fun Model.receive(text: String) = scope.launch {
     val link = youtubeLink(text)
     start.await()
     if (link == null) return@launch tell("SubCast can only save YouTube links.")
+    if (server != null && !served) return@launch tell("Saving YouTube videos needs a MinusPod server.")
     shared = link
     if (server == null) tell("Connect to your MinusPod server first, then you can save the video.")
 }

@@ -23,7 +23,7 @@ use symphonia::core::{
 };
 use tokio::sync::Semaphore;
 
-use crate::{Client, EpisodeKey, FILES, Result, Store};
+use crate::{Client, EpisodeKey, FILES, Result, Store, only_sound::only_sound};
 
 /// As wide as fits into one piece of the graphics memory of the Windows app.
 const COLUMNS: usize = 2000;
@@ -305,7 +305,7 @@ pub(crate) fn play(
 ) -> Option<()> {
     let mut hint = Hint::new();
     hint.with_extension(kind);
-    let source = MediaSourceStream::new(source, Default::default());
+    let source = MediaSourceStream::new(only_sound(source)?, Default::default());
     let found = symphonia::default::get_probe()
         .format(&hint, source, &Default::default(), &Default::default())
         .ok()?;

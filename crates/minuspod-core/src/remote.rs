@@ -81,6 +81,7 @@ impl Remote {
         std::thread::spawn(move || {
             while let Some(index) = next(&inner) {
                 let result = runtime.block_on(fetch(&client, &key, file, index, &inner));
+                let result = result.map_err(|e| client.in_words(e));
                 store(&inner, index, result);
             }
         });

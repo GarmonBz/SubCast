@@ -47,9 +47,12 @@ class CastItems(private val model: Model) : MediaItemConverter {
         known[item.mediaId] = item
         val uri = item.localConfiguration?.uri ?: item.requestMetadata.mediaUri ?: Uri.EMPTY
         val file = uri.takeIf { it.scheme == "file" }?.path?.let(::File)
-        val type = file?.extension?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.lowercase()) } ?: "audio/mpeg"
+        // Publishers have other kinds of audio too.
+        val from = if (file == null) model.published(uri) ?: Uri.EMPTY else uri
+        val ending = if (model.served) "mp3" else from.lastPathSegment.orEmpty().substringAfterLast('.', "").lowercase()
+        val type = (file?.extension?.lowercase() ?: ending).let(MimeTypeMap.getSingleton()::getMimeTypeFromExtension)?.takeIf { it.startsWith("audio/") } ?: "audio/mpeg"
         val server = model.settings.server
-        val source = if (file != null) FileSource(file, type) else WebSource(uri.toString(), type) {
+        val source = if (file != null) FileSource(file, type) else if (!model.served) WebSource(from.toString(), type, follow = true) { "" } else WebSource(uri.toString(), type) {
             if (server.isNotEmpty() && uri.toString().startsWith("$server/")) model.settings.token(server) else ""
         }
         val early = uri.scheme == EARLY
@@ -64,7 +67,7 @@ class CastItems(private val model: Model) : MediaItemConverter {
             })?.let { addImage(WebImage(Uri.parse(it))) }
         }
         val media = MediaInfo.Builder(item.mediaId)
-            .setContentUrl(address ?: uri.toString().takeIf { file == null && !early }.orEmpty())
+            .setContentUrl(address ?: uri.toString().takeIf { file == null && !early && model.served }.orEmpty())
             .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
             .setContentType(type)
             .setMetadata(about)

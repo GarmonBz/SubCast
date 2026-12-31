@@ -1,6 +1,9 @@
 //! A look at a podcast that the server does not follow yet, from the publisher's own feed.
 
-use reqwest::Client;
+use reqwest::{
+    Client,
+    header::{ETAG, HeaderName, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED},
+};
 use roxmltree::{Document, Node};
 
 use crate::{
@@ -28,6 +31,20 @@ pub struct PreviewEpisode {
     /// In ISO 8601.
     pub published: Option<String>,
     pub details: Details,
+    /// The publisher's own name for it, which stays when the rest changes.
+    pub guid: String,
+    /// Can hold a personal key, so never show or log it.
+    pub audio_url: String,
+    /// Empty if it has no cover of its own.
+    pub artwork_url: String,
+    pub chapters_url: String,
+}
+
+/// What a feed said about its version, so that it is only sent again after a change.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Seen {
+    pub etag: String,
+    pub modified: String,
 }
 
 impl Preview {
@@ -37,25 +54,62 @@ impl Preview {
     }
 }
 
-pub(crate) async fn fetch(http: &Client, feed_url: &str) -> Result<Preview> {
-    let publisher = |e| match e {
-        // The usual messages talk about the MinusPod server.
+/// The usual messages talk about the MinusPod server.
+pub(crate) fn publisher(e: Error) -> Error {
+    match e {
         Error::Network(why) => Error::Publisher(why),
-        Error::NotFound(_) => Error::Publisher("The feed is no longer there.".into()),
-        Error::Unauthorized(_) => Error::Publisher("The feed is private.".into()),
+        Error::NotFound(_) => Error::Publisher("It is no longer there.".into()),
+        Error::Unauthorized(_) => Error::Publisher("It is private.".into()),
         Error::Server { status, .. } => Error::Publisher(format!("It sent error {status}.")),
         Error::RateLimited { .. } => Error::Publisher("Too many requests. Try again later.".into()),
         other => other,
-    };
+    }
+}
+
+pub(crate) async fn fetch(http: &Client, feed_url: &str) -> Result<Preview> {
+    let found = fetch_newer(http, feed_url, &Seen::default()).await?;
+    found
+        .map(|(preview, _)| preview)
+        .ok_or_else(|| Error::Publisher("It sent nothing.".into()))
+}
+
+/// None if the feed has not changed since.
+pub(crate) async fn fetch_newer(
+    http: &Client,
+    feed_url: &str,
+    since: &Seen,
+) -> Result<Option<(Preview, Seen)>> {
     let url = url::Url::parse(feed_url)
         .ok()
         .filter(|u| matches!(u.scheme(), "http" | "https"))
         .ok_or_else(|| Error::Publisher("That is not the address of a feed.".into()))?;
-    let mut res = send(http.get(url).timeout(REQUEST_TIMEOUT))
-        .await
-        .map_err(publisher)?;
+    let mut req = http.get(url).timeout(REQUEST_TIMEOUT);
+    for (name, value) in [
+        (IF_NONE_MATCH, &since.etag),
+        (IF_MODIFIED_SINCE, &since.modified),
+    ] {
+        if !value.is_empty() {
+            req = req.header(name, value);
+        }
+    }
+    let mut res = match send(req).await {
+        Err(Error::Server { status: 304, .. }) => return Ok(None),
+        other => other.map_err(publisher)?,
+    };
+    let said = |name: HeaderName| {
+        let value = res.headers().get(name).and_then(|v| v.to_str().ok());
+        value.unwrap_or_default().to_owned()
+    };
+    let seen = Seen {
+        etag: said(ETAG),
+        modified: said(LAST_MODIFIED),
+    };
     let mut xml = Vec::new();
-    while let Some(piece) = res.chunk().await.map_err(|e| publisher(e.into()))? {
+    while let Some(piece) = res
+        .chunk()
+        .await
+        .map_err(|e| publisher(Error::broken_off(e)))?
+    {
         if xml.len() + piece.len() > LIMIT {
             return Err(Error::Publisher("The feed is too big to show.".into()));
         }
@@ -64,6 +118,7 @@ pub(crate) async fn fetch(http: &Client, feed_url: &str) -> Result<Preview> {
     // A big feed takes long enough to read that it would hold up other work.
     let read = tokio::task::spawn_blocking(move || read(&String::from_utf8_lossy(&xml)));
     let found = read.await.ok().flatten();
+    let found = found.map(|preview| Some((preview, seen)));
     found.ok_or_else(|| Error::Publisher("What it sent is not a podcast feed.".into()))
 }
 
@@ -71,23 +126,32 @@ fn read(xml: &str) -> Option<Preview> {
     let doc = Document::parse(xml.trim_start_matches('\u{feff}').trim_start()).ok()?;
     let channel = doc.descendants().find(|n| n.has_tag_name("channel"))?;
     let items = channel.children().filter(|n| n.has_tag_name("item"));
-    let audio = |n: &Node| n.children().any(|c| c.has_tag_name("enclosure"));
-    let episodes = items.filter(audio).map(|item| PreviewEpisode {
-        title: child(item, "title").unwrap_or_default(),
-        published: child(item, "pubDate").and_then(|d| iso(&d)),
-        details: Details::from_tags(item),
-    });
-    let itunes = channel.children().find(|n| {
-        n.tag_name().name() == "image"
-            && n.tag_name().namespace().is_some()
-            && n.has_attribute("href")
+    // The address in a tag that has another name in front of it, such as `itunes:image`.
+    let address = |of: Node, name: &str, attribute: &str| {
+        let tag = of.children().find(|n| {
+            n.tag_name().name() == name
+                && n.tag_name().namespace().is_some()
+                && n.has_attribute(attribute)
+        });
+        tag.and_then(|n| n.attribute(attribute))
+            .map(|a| a.trim().to_owned())
+    };
+    let episodes = items.filter_map(|item| {
+        let audio = item.children().find(|c| c.has_tag_name("enclosure"))?;
+        Some(PreviewEpisode {
+            title: child(item, "title").unwrap_or_default(),
+            published: child(item, "pubDate").and_then(|d| iso(&d)),
+            details: Details::from_tags(item),
+            guid: child(item, "guid").unwrap_or_default(),
+            audio_url: audio.attribute("url").unwrap_or_default().trim().to_owned(),
+            artwork_url: address(item, "image", "href").unwrap_or_default(),
+            chapters_url: address(item, "chapters", "url").unwrap_or_default(),
+        })
     });
     let plain = || child(channel.children().find(|n| n.has_tag_name("image"))?, "url");
     Some(Preview {
         title: child(channel, "title").unwrap_or_default(),
-        artwork_url: itunes
-            .and_then(|n| n.attribute("href"))
-            .map(str::to_owned)
+        artwork_url: address(channel, "image", "href")
             .or_else(plain)
             .unwrap_or_default(),
         details: Details::from_tags(channel),

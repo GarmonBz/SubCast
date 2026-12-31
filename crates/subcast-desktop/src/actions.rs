@@ -324,8 +324,10 @@ impl App {
         let names: Vec<_> = slugs.iter().map(|slug| s.podcast_name(slug)).collect();
         let text = match names.as_slice() {
             [] => return before,
-            [one] => format!("Removing {one} from the server."),
-            many => format!("Removing {} podcasts from the server.", many.len()),
+            [one] if s.served() => format!("Removing {one} from the server."),
+            [one] => format!("Removing {one}."),
+            many if s.served() => format!("Removing {} podcasts from the server.", many.len()),
+            many => format!("Removing {} podcasts.", many.len()),
         };
         self.notice = Some(Notice {
             undo: true,
@@ -398,11 +400,16 @@ impl App {
             list.retain(|k| kept.contains(k) || !slugs.contains(&k.slug));
         });
         self.show_released();
+        let served = self.session.as_ref().is_some_and(Session::served);
         match result {
             Err(e) => self.problem(e),
             Ok(()) => {
                 let n = format::count(slugs.len(), "podcast");
-                let mut text = format!("Removed {n} from the server.");
+                let mut text = if served {
+                    format!("Removed {n} from the server.")
+                } else {
+                    format!("Removed {n}.")
+                };
                 if kept.iter().any(|k| slugs.contains(&k.slug)) {
                     text += " Episodes you downloaded stay on this PC.";
                 }

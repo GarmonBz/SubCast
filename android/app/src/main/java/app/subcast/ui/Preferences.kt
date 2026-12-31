@@ -75,6 +75,7 @@ fun PreferencesScreen() = Column {
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { m.saveOpml(it) }
     Top("Settings")
     Column(Modifier.verticalScroll(rememberScrollState()).padding(top = 4.dp, bottom = 24.dp), Arrangement.spacedBy(12.dp)) {
+        OriginCard()
         Card("Appearance") {
             Group("Theme") { for (l in Look.entries) Chip(l.title, m.look == l) { m.setAppearance(l) } }
             Group("Accent color") { for (a in Accent.entries) Chip(a.name, m.accent == a, a.paint.fill) { m.paint(a) } }
@@ -118,7 +119,7 @@ fun PreferencesScreen() = Column {
         }
         Card("Downloads") { Toggle("Download on Wi-Fi only", "Streaming still works on mobile data", wifi) { wifi = it; m.settings.wifiOnly = it } }
         Card("Archive") {
-            Group("Archive played episodes", "They stay on the server and in their podcast. Only the lists leave them out.") {
+            Group("Archive played episodes", "They stay ${if (m.served) "on the server and " else ""}in their podcast. Only the lists leave them out.") {
                 for ((h, name) in listOf(null to "Never", 0 to "At once", 24 to "After 1 day", 48 to "After 2 days", 168 to "After 1 week")) Chip(name, p.archiveAfter == h) { set { copy(archiveAfter = h) } }
             }
             Toggle("Starred episodes too", null, p.archiveStarred) { set { copy(archiveStarred = it) } }
@@ -135,7 +136,7 @@ fun PreferencesScreen() = Column {
                 Quiet("Export", icon = Icons.Export) { m.prepareOpml { export.launch("SubCast podcasts.opml") } }
             }
         }
-        Card("Server") {
+        if (m.served) Card("Server") {
             Text("Connected to ${m.server?.address().orEmpty()}", color = colors.text2)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Quiet("Sync", icon = Icons.Sync) { m.open(Screen.Sync) }

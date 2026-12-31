@@ -118,6 +118,9 @@ impl Client {
     /// What the server took for ads in all podcasts, the newest episodes first. `page` counts
     /// from 1. `NotFound` means that this version of the server has no such list.
     pub async fn cuts(&self, kind: CutKind, page: u32) -> Result<CutPage> {
+        if !self.has_server() {
+            return Ok(CutPage::default());
+        }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Row {

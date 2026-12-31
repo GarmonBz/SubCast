@@ -19,7 +19,7 @@ keyring = { version = "3", features = ["windows-native"] }
 minuspod-core = { path = "../minuspod-core" }
 open = "5.4.5"
 rfd = { version = "0.15", default-features = false }
-rodio = { version = "0.23", default-features = false, features = ["mp3", "playback"] }
+rodio = { version = "0.23", default-features = false, features = ["mp3", "mp4", "symphonia-aac", "playback"] }
 serde.workspace = true
 serde_json.workspace = true
 souvlaki = "0.9"

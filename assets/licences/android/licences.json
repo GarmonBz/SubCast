@@ -2859,6 +2859,15 @@
 ]
 },
 {
+"name": "symphonia-codec-aac",
+"version": "0.5.5",
+"licence": "MPL-2.0",
+"url": "https://github.com/pdeljanov/Symphonia",
+"texts": [
+0
+]
+},
+{
 "name": "symphonia-core",
 "version": "0.5.5",
 "licence": "MPL-2.0",
@@ -2868,7 +2877,25 @@
 ]
 },
 {
+"name": "symphonia-format-isomp4",
+"version": "0.5.5",
+"licence": "MPL-2.0",
+"url": "https://github.com/pdeljanov/Symphonia",
+"texts": [
+0
+]
+},
+{
 "name": "symphonia-metadata",
+"version": "0.5.5",
+"licence": "MPL-2.0",
+"url": "https://github.com/pdeljanov/Symphonia",
+"texts": [
+0
+]
+},
+{
+"name": "symphonia-utils-xiph",
 "version": "0.5.5",
 "licence": "MPL-2.0",
 "url": "https://github.com/pdeljanov/Symphonia",

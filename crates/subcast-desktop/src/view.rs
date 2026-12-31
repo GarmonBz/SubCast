@@ -131,7 +131,11 @@ pub fn root(app: &App) -> El<'_> {
 
 fn window(app: &App) -> El<'_> {
     let Some(s) = &app.session else {
-        let page = if app.setup { connect(app) } else { welcome() };
+        let page = if app.setup {
+            connect(app)
+        } else {
+            crate::source::welcome()
+        };
         let main = container(stack![page, notice(app)])
             .width(Fill)
             .height(Fill)
@@ -233,45 +237,11 @@ fn notice(app: &App) -> Option<El<'_>> {
     )
 }
 
-/// The main screen while there is no server.
-fn welcome<'a>() -> El<'a> {
-    let steps = [
-        ("podcasts", "Your podcasts, without their ads"),
-        ("queue", "Pick up where you left off, streaming or offline"),
-        ("compass", "Discover new shows and add them to your server"),
-    ];
-    let steps = steps.map(|(name, text)| {
-        let icon = match name {
-            "podcasts" => icon!("podcasts", 20, place::PODCASTS),
-            "queue" => icon!("queue", 20, place::UP_NEXT),
-            _ => icon!("compass", 20, place::DISCOVER),
-        };
-        row![icon, t(text, 15, TEXT2)]
-            .spacing(14)
-            .align_y(Center)
-            .into()
-    });
-    let body = column![
-        b("Welcome to SubCast", 30),
-        t(
-            "Your podcasts live on your own MinusPod server. Connect it to see them here.",
-            16,
-            TEXT2
-        ),
-        column(steps).spacing(12),
-        btn(
-            "Set up the connection",
-            Kind::Primary,
-            Some(Message::Setup(true))
-        ),
-    ];
-    let page = column![b("Podcasts", 28), center(body.spacing(22).max_width(520))];
-    page.padding([24, 36]).into()
-}
-
 fn connect(app: &App) -> El<'_> {
     let f = &app.form;
-    let s = app.session.as_ref();
+    // Without a server this page is for changing over to one.
+    let s = app.session.as_ref().filter(|s| s.served());
+    let settings = || Message::Ui(Event::Open(Page::Settings));
     let field = |label, hint, value, on: fn(String) -> Message, secure| {
         let input = text_input(hint, value)
             .secure(secure)
@@ -281,6 +251,7 @@ fn connect(app: &App) -> El<'_> {
     };
     let (title, back) = match s {
         Some(_) => ("Your MinusPod server", None),
+        None if app.session.is_some() => ("Connect your MinusPod server", Some(settings())),
         None => ("Connect your MinusPod server", Some(Message::Setup(false))),
     };
     let state = s.map(|s| {
@@ -407,38 +378,42 @@ fn menu(app: &App, roomy: bool) -> El<'_> {
             .on_press(go)
     };
     let n = |count: fn(&Session) -> usize| s.map_or(0, count);
-    let (name, state, color, go) = match s {
+    let here = app.setup || s.is_some_and(|s| s.page == Page::Connection);
+    let source = match s {
+        // The first screen asks.
+        None => None,
+        Some(s) if !s.served() => Some((
+            icon!("feed", 20, place::PUBLISHERS),
+            "From the publishers",
+            s.checked_text(),
+            TEXT3,
+            Message::Ui(Event::Open(Page::Settings)),
+        )),
         Some(s) => {
             let host = s.client.address().split("://").last().unwrap_or_default();
             let (state, color) = connection(s);
-            (
+            Some((
+                icon!("server", 20, color),
                 host,
-                state,
+                state.to_owned(),
                 color,
                 Message::Ui(Event::Open(Page::Connection)),
-            )
+            ))
         }
-        None => (
-            "No server yet",
-            "Set up the connection",
-            ACCENT,
-            Message::Setup(true),
-        ),
     };
-    let here = app.setup || s.is_some_and(|s| s.page == Page::Connection);
-    let server = row![
-        icon!("server", 20, color),
-        column![line(name, 13, TEXT, BOLD), t(state, 12, color)].width(Fill),
-    ];
-    let server = button(server.spacing(12).align_y(Center))
-        .width(Fill)
-        .padding(12)
-        .style(theme::btn(if here {
-            Kind::Quiet(true)
-        } else {
-            Kind::Secondary
-        }))
-        .on_press(go);
+    let source = source.map(|(icon, name, state, color, go)| {
+        let names = column![line(name, 13, TEXT, BOLD), t(state, 12, color)].width(Fill);
+        button(row![icon, names].spacing(12).align_y(Center))
+            .width(Fill)
+            .padding(12)
+            .style(theme::btn(if here {
+                Kind::Quiet(true)
+            } else {
+                Kind::Secondary
+            }))
+            .on_press(go)
+    });
+    let served = s.is_some_and(Session::served);
     let first: [Entry; 2] = [
         (
             |c| icon!("podcasts", 18, c),
@@ -559,14 +534,19 @@ fn menu(app: &App, roomy: bool) -> El<'_> {
         let mut all: Vec<El> = first.clone().map(item).into();
         all.push(gap());
         all.extend(lists.clone().map(item));
-        all.push(title.into());
-        all.extend(server_places.clone().map(item));
-        all.push(gap());
+        if served {
+            all.push(title.into());
+            all.extend(server_places.clone().map(item));
+            all.push(gap());
+        } else {
+            all.push(gap());
+            all.extend(server_places.last().cloned().map(item));
+        }
         all.push(item(last.clone()));
         column(all).spacing(2.0 * loose).into()
     });
     let search = s.filter(|_| roomy).map(pages::search_box);
-    container(column![search, items, roomy.then_some(server)].spacing(8))
+    container(column![search, items, source.filter(|_| roomy)].spacing(8))
         .width(Fill)
         .height(Fill)
         .padding(12)
@@ -579,6 +559,13 @@ fn sync(s: &Session) -> El<'_> {
     let service = f.service.as_ref();
     let (title, text) = match (&f.state, service) {
         (State::Unknown, _) => ("Checking", "Asking who keeps your progress.".to_owned()),
+        (State::Unavailable, _) if !s.served() => (
+            "Only on this PC",
+            "To sync without a MinusPod server, run the SubCast sync service somewhere and enter its \
+             address and token below. The podcasts you follow do not sync yet, so follow them on \
+             each device."
+                .into(),
+        ),
         (State::Unavailable, _) => (
             "Only on this PC",
             "Your MinusPod server does not keep listening progress yet. Update it to version 2.107.1 \
@@ -617,6 +604,14 @@ fn sync(s: &Session) -> El<'_> {
     ]
     .spacing(8);
     let free = |e| on(e).filter(|_| !f.busy);
+    if service.is_some() && !s.served() {
+        let off = btn(
+            "Stop using this service",
+            Kind::Secondary,
+            free(SyncEvent::TurnOff),
+        );
+        return page(head, column![status, off].spacing(28).max_width(560));
+    }
     if service.is_some() {
         let switch = column![
             b("Sync without this service", 15),
@@ -845,6 +840,13 @@ fn podcasts<'a>(app: &'a App, s: &'a Session) -> El<'a> {
         );
     }
     if shelves.is_empty() || s.staying().is_empty() && folder.is_none() {
+        if !s.served() && s.feeds_known {
+            return column![
+                container(crate::update::offer(app)).padding(24),
+                crate::source::first_podcast()
+            ]
+            .into();
+        }
         let (title, hint) = if s.refused {
             (
                 "The server needs you to sign in again",
@@ -879,16 +881,20 @@ fn podcasts<'a>(app: &'a App, s: &'a Session) -> El<'a> {
         .text_size(14)
         .on_toggle(|on| Message::Ui(Event::PickAll(on)));
     let remove = Event::RemoveFeeds(s.picked.iter().cloned().collect());
-    let order = pick_list(Order::ALL, Some(app.prefs.order), |by| {
+    // Without a server they come by name.
+    let orders = Order::ALL
+        .into_iter()
+        .filter(|o| s.served() || *o != Order::Server);
+    let by = match app.prefs.order {
+        Order::Server if !s.served() => Order::Name,
+        by => by,
+    };
+    let order = pick_list(orders.collect::<Vec<_>>(), Some(by), |by| {
         Message::Ui(Event::Folder(FolderEvent::Order(by)))
     });
     let bar = row![
         tick,
-        (n > 0).then(|| btn(
-            "Remove from server",
-            Kind::Danger,
-            Some(Message::Ui(remove))
-        )),
+        (n > 0).then(|| btn(s.remove_label(), Kind::Danger, Some(Message::Ui(remove)))),
         (n > 0).then(|| folders_view::put_picked(s)),
         (n > 0).then(|| settings_btn(s)),
         space().width(Fill),
@@ -933,7 +939,7 @@ fn podcasts<'a>(app: &'a App, s: &'a Session) -> El<'a> {
                 t("Podcast", 12, TEXT3).font(BOLD).width(Fill),
                 name("Author", 170.0),
                 name("Episodes", 70.0),
-                name("Ready", 60.0),
+                name(if s.served() { "Ready" } else { "" }, 60.0),
                 name("Latest", 100.0),
                 space().width(38),
             ];
@@ -968,7 +974,7 @@ fn podcast_tile<'a>(s: &'a Session, f: &'a Feed, size: f32) -> El<'a> {
         None => line(
             match s.unplayed.get(&f.slug) {
                 Some(n @ 1..) => format!("{n} new"),
-                _ => format!("{} of {} ready", f.processed_count, f.episode_count),
+                _ => ready_text(s, f),
             },
             13,
             TEXT3,
@@ -995,8 +1001,17 @@ fn podcast_tile<'a>(s: &'a Session, f: &'a Feed, size: f32) -> El<'a> {
         .into()
 }
 
+/// Without a server every episode can be played.
+fn ready_text(s: &Session, f: &Feed) -> String {
+    if s.served() {
+        format!("{} of {} ready", f.processed_count, f.episode_count)
+    } else {
+        format::count(f.episode_count as usize, "episode")
+    }
+}
+
 fn podcast_line<'a>(s: &'a Session, f: &'a Feed, details: bool) -> El<'a> {
-    let ready = format!("{} of {} ready", f.processed_count, f.episode_count);
+    let ready = ready_text(s, f);
     let failed = f.last_refresh_error.is_some();
     let author = f.author.as_deref().unwrap_or_default();
     let name = mouse_area(line(f.name(), 14, TEXT, BOLD))
@@ -1018,7 +1033,11 @@ fn podcast_line<'a>(s: &'a Session, f: &'a Feed, details: bool) -> El<'a> {
                 .width(170)
                 .clip(true),
             number(f.episode_count, 70.0),
-            number(f.processed_count, 60.0),
+            if s.served() {
+                number(f.processed_count, 60.0)
+            } else {
+                t("", 13, TEXT2).width(60)
+            },
             latest.width(100),
         ]
     } else {
@@ -1038,8 +1057,8 @@ fn podcast_line<'a>(s: &'a Session, f: &'a Feed, details: bool) -> El<'a> {
         ]
     };
     let remove = icon_btn(
-        icon!("trash-server", 22, TEXT2),
-        "Remove from server",
+        s.remove_icon(22, TEXT2),
+        s.remove_label(),
         Event::RemoveFeeds(vec![f.slug.clone()]),
     );
     let menu = Message::Ui(Event::Popup(Popup::Podcast(f.slug.clone())));
@@ -1154,7 +1173,7 @@ fn podcast<'a>(s: &'a Session, slug: &'a str) -> El<'a> {
         } else if !s.filter.trim().is_empty() {
             ("No matches", "No episode title contains that.")
         } else {
-            ("No episodes", "The server has none for this podcast yet.")
+            ("No episodes", "There are none for this podcast yet.")
         };
         return page(head, empty(title, hint));
     }
@@ -1499,8 +1518,10 @@ pub fn select_bar(s: &Session, listed: usize) -> El<'_> {
             let from = Each::Delete(From::ThisPc);
             all.push(act("Delete from this PC", Kind::Danger, from));
         }
-        let from = Each::Delete(From::Server);
-        all.push(act("Delete from server", Kind::Danger, from));
+        if s.served() {
+            let from = Each::Delete(From::Server);
+            all.push(act("Delete from server", Kind::Danger, from));
+        }
     }
     row(all)
         .spacing(8)
@@ -1812,6 +1833,7 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
         (_, Some(j)) => (format!("{} {:.0}%", j.stage_name(), j.progress), CUT),
         _ if e.is_busy() => ("Queued".into(), CUT),
         _ if saved => ("On this PC".into(), OK),
+        _ if e.is_ready() && !s.served() => (String::new(), TEXT2),
         _ if e.is_ready() => ("Ready on server".into(), TEXT2),
         _ if e.status == EpisodeStatus::Streamed => ("Preview".into(), CUT),
         _ if e.has_failed() => ("Failed".into(), DANGER_TEXT),
@@ -1850,7 +1872,7 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
     let played = played_btn(s, &key);
     let more = more_btn(&key);
     let away = archive_btn(s, &key);
-    let [pc, server] = delete_btns(s, &key, e.is_ready());
+    let [pc, server] = delete_btns(s, &key, e.is_ready() && s.served());
     // The settings beside the list take room. Everything that is left out is in the menu.
     let short = s.panel && matches!(s.page, Page::Podcast(_));
     let buttons = if short && playable {
@@ -1870,13 +1892,14 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
     } else if playable {
         let [_, last] = queue_btns(s, &key);
         row![
+            (!s.served()).then(gap),
             play_btn(s, &key),
             last,
             action,
             played,
             away,
             pc,
-            server,
+            s.served().then_some(server),
             more
         ]
     } else if early && here {

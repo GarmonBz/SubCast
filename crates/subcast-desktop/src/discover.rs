@@ -92,10 +92,17 @@ impl App {
     }
 }
 
+/// What can be entered to follow a podcast that no search finds.
+pub const ADDRESS_HINT: &str = "The feed address of a podcast, also a private one";
+
 pub fn discover(s: &Session) -> El<'_> {
     let input = finder(
         DISCOVER,
-        "Podcast name, feed address or YouTube link",
+        if s.served() {
+            "Podcast name, feed address or YouTube link"
+        } else {
+            "Podcast name or feed address"
+        },
         &s.query,
         12.0,
         |q| on(Event::Query(q)),
@@ -222,7 +229,7 @@ fn add<'a>(s: &Session, show: &Show) -> El<'a> {
     }
     icon_btn(
         icon!("add", 18, TEXT2),
-        "Add to server",
+        s.add_label(),
         Event::AddFeed(show.feed_url.clone()),
     )
 }

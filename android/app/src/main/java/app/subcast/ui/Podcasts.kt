@@ -57,6 +57,7 @@ import app.subcast.View
 import app.subcast.core.Feed
 import app.subcast.day
 import app.subcast.episodes
+import app.subcast.here
 import app.subcast.podcasts
 import app.subcast.shelves
 import kotlinx.coroutines.launch
@@ -73,7 +74,7 @@ fun PodcastsScreen() {
     val m = model
     val picks = rememberPicks<String, String>()
     val played = played()
-    val all = remember(m.feeds, m.folders, m.order, played) { m.feeds?.let { shelves(it, m.folders, m.order, played) } }
+    val all = remember(m.feeds, m.folders, m.order, m.served, played) { m.feeds?.let { shelves(it, m.folders, m.order.here(m.served), played) } }
     var menu by remember { mutableStateOf(false) }
     Column {
         UpdateBar()
@@ -83,7 +84,7 @@ fun PodcastsScreen() {
             SelectButton(picks)
             Press(Icons.More, "Layout, folders, import and export") { menu = true }
         }
-        Podcasts(all, picks, Modifier.weight(1f)) { Problem("No podcasts yet. Find some in Discover.") }
+        Podcasts(all, picks, Modifier.weight(1f)) { if (m.served) Problem("No podcasts yet. Find some in Discover.") else FirstPodcast() }
         PodcastsBar(picks, m.feeds.orEmpty().associate { it.slug to it.name })
     }
     PodcastsMenu(menu) { menu = false }
@@ -182,7 +183,7 @@ private fun PodcastEntry(feed: Feed, picks: Picks<String, String>) {
     Row(feed.name, badge, press, ticked, { Picture(Cover.OfFeed(feed.slug), feed.name, it, 6.dp) }) {
         if (m.view == View.Details) {
             if (feed.author.isNotEmpty()) Text(feed.author, color = colors.text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${episodes(feed.episodeCount.toInt())}, ${feed.processedCount} without ads", color = colors.text3, fontSize = 13.sp)
+            Text(episodes(feed.episodeCount.toInt()) + if (m.served) ", ${feed.processedCount} without ads" else "", color = colors.text3, fontSize = 13.sp)
             val latest = day(feed.latest)
             if (latest.isNotEmpty()) Text("Newest: $latest", color = colors.text3, fontSize = 13.sp)
             if (feed.problem != null) Text("Could not be refreshed", color = colors.dangerText, fontSize = 13.sp)
@@ -231,7 +232,7 @@ private fun PodcastsMenu(open: Boolean, close: () -> Unit) {
             Group("Tiles") { for (v in View.entries) if (v.tiles) Chip(v.title, m.view == v) { m.showAs(v) } }
             Group("Rows") { for (v in View.entries) if (!v.tiles) Chip(v.title, m.view == v) { m.showAs(v) } }
             Group("On the covers") { for (b in Badges.entries) Chip(b.title, m.badges == b) { m.badge(b) } }
-            Group("Sort by") { for (o in Order.entries) Chip(o.title, m.order == o) { m.arrange(o) } }
+            Group("Sort by") { for (o in Order.entries) if (m.served || o != Order.Server) Chip(o.title, m.order.here(m.served) == o) { m.arrange(o) } }
             Quiet(if (m.checking) "Checking for new episodes" else "Check for new episodes", Modifier.fillMaxWidth(), Icons.Sync, !m.checking) { close(); m.check() }
             Quiet("New folder", Modifier.fillMaxWidth(), Icons.Folder) { close(); m.open(Screen.EditFolder(Folder.new())) }
             Group("Your podcasts as a file (OPML)") {

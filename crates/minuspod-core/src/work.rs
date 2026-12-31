@@ -76,6 +76,9 @@ impl Client {
 
     /// Has the server look for new episodes of one podcast.
     pub async fn check_feed(&self, slug: &str) -> Result<Checked> {
+        if let Some(own) = self.own() {
+            return own.check(&self.http, Some(slug), Duration::ZERO).await;
+        }
         #[derive(Deserialize)]
         struct Body {
             #[serde(default)]
@@ -93,6 +96,9 @@ impl Client {
 
     /// The same for all of them.
     pub async fn check_feeds(&self) -> Result<Checked> {
+        if let Some(own) = self.own() {
+            return own.check(&self.http, None, Duration::ZERO).await;
+        }
         #[derive(Deserialize)]
         struct Body {
             #[serde(default)]
@@ -113,10 +119,23 @@ impl Client {
         })
     }
 
+    /// Without a server the app has to look for new episodes itself, so call this now and then. It
+    /// asks only for feeds that were last looked at longer ago than `age`. A server does all that
+    /// on its own, so with one this does nothing.
+    pub async fn check_when_due(&self, age: Duration) -> Result<Checked> {
+        match self.own() {
+            Some(own) => own.check(&self.http, None, age).await,
+            None => Ok(Checked::default()),
+        }
+    }
+
     /// What the server does, with all that waits in the order it is taken. Plain `status` names
     /// only some of those, but asks less of the server. It can also miss an episode that is being
     /// processed, which the server's own list still has.
     pub async fn status_in_order(&self) -> Result<ProcessingStatus> {
+        if !self.has_server() {
+            return self.status().await;
+        }
         let mut status = self.status().await?;
         if let Ok((running, waiting)) = self.at_work().await {
             for job in running {

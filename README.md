@@ -1,6 +1,7 @@
 # SubCast
 
 A Windows and Android podcast client for a [MinusPod](https://github.com/ttlequals0/MinusPod) server.
+It also works without one, straight from the publishers.
 
 ### Windows
 
@@ -120,6 +121,20 @@ Outside its own screens:
 - Chromecast (`Casting.kt`, `Relay.kt`): a Chromecast cannot sign in to the server, so the phone hands it the
   audio and the cover over the Wi-Fi, each at a random address. The token stays on the phone.
   Trim silence and volume boost do not work there. Not tried with a real Chromecast yet.
+
+## Without a server
+
+"Where podcasts come from" in the settings of both apps chooses between a MinusPod server and the publishers
+themselves. Each has its own podcasts, lists and downloads, so changing over loses nothing. "Bring my podcasts
+along" copies the podcasts of the server, with stars and progress where the episodes match.
+
+- The app reads the feeds itself (`publishers.rs` in the core) about once an hour. Whatever only a server can
+  do is left out, and the ads stay in.
+- Publishers see the address of each device. The address of a private feed can hold a personal key, so the
+  apps never show or log it.
+- The podcasts followed this way do not sync between devices. Progress does with the SubCast sync service.
+- Both apps play MP3, AAC and M4A. On Windows, HE-AAC (a kind for very low bit rates) sounds duller than it should,
+  and xHE-AAC, Opus and surround sound do not play.
 
 ## Play before processing is done
 

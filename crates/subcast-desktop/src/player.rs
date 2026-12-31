@@ -203,7 +203,11 @@ pub fn bar<'a>(app: &'a App, s: &'a Session, now: &'a Now) -> El<'a> {
         .interaction(iced::mouse::Interaction::Pointer)
         .on_press(open);
     let source = if now.waiting && now.playing {
-        "Loading from the server"
+        if s.served() {
+            "Loading from the server"
+        } else {
+            "Loading"
+        }
     } else if now.local {
         "On this PC"
     } else {
@@ -464,9 +468,7 @@ pub fn playing<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
         Side::Chapters if now.early.is_some() => {
             empty("No chapters yet", "They come with the finished version.")
         }
-        Side::Chapters if now.chapters.is_empty() => {
-            empty("No chapters", "The server has none for this episode.")
-        }
+        Side::Chapters if now.chapters.is_empty() => empty("No chapters", "This episode has none."),
         Side::Chapters => column![chapters_head(s, now), chapters(s, now, false)]
             .spacing(6)
             .into(),
@@ -837,7 +839,11 @@ pub fn narration<'a>(s: &'a Session, now: &'a Now) -> El<'a> {
         let body: El = if words.is_empty() {
             empty(
                 "No transcript",
-                "The server makes one when it processes the episode.",
+                if s.served() {
+                    "The server makes one when it processes the episode."
+                } else {
+                    "Transcripts need a MinusPod server."
+                },
             )
         } else {
             let hint = "The server has no times for this transcript, so it cannot follow along.";
@@ -985,6 +991,7 @@ fn episode_menu<'a>(
     let active = s.active.contains_key(key);
     // Lists on this PC do not know the state on the server, so offer what is likely.
     let ready = !is_file(key) && listed.is_none_or(|e| e.is_ready());
+    let on_server = ready && s.served();
     let busy = listed.is_some_and(|e| e.is_busy());
     let playing = s.now.as_ref().is_some_and(|n| n.key == *key && n.playing);
     let queued = s.up_next.contains(key);
@@ -1020,7 +1027,7 @@ fn episode_menu<'a>(
     let missed = s
         .now
         .as_ref()
-        .filter(|n| n.key == *key && ready)
+        .filter(|n| n.key == *key && on_server)
         .and_then(|n| {
             item(
                 icon!("scissors", 18, CUT),
@@ -1028,7 +1035,7 @@ fn episode_menu<'a>(
                 Event::Review(ReviewEvent::Miss(k(), n.position)),
             )
         });
-    let redo = (ready && !busy)
+    let redo = (on_server && !busy)
         .then(|| {
             item(
                 icon!("sync", 18, TEXT2),
@@ -1037,7 +1044,7 @@ fn episode_menu<'a>(
             )
         })
         .flatten();
-    let even = (ready && !busy)
+    let even = (on_server && !busy)
         .then(|| {
             item(
                 icon!("volume", 18, TEXT2),
@@ -1145,7 +1152,7 @@ fn episode_menu<'a>(
                 )
             })
             .flatten(),
-        ready
+        on_server
             .then(|| {
                 gone(
                     icon!("trash-server", 18, DANGER_TEXT),
@@ -1160,7 +1167,7 @@ fn episode_menu<'a>(
         "Add to playlist",
         pages::popup_for(key),
     );
-    let tools = if is_file(key) {
+    let tools = if is_file(key) || !s.served() {
         None
     } else {
         item(
@@ -1280,17 +1287,18 @@ fn podcast_menu<'a>(s: &'a Session, slug: &str) -> (El<'a>, Size) {
         "Podcast settings",
         Event::PodcastSettings(slug.to_owned()),
     );
-    let settings = item(
-        icon!("server", 18, TEXT2),
-        "Server settings",
-        Event::Server(ServerEvent::OfFeed(slug.to_owned())),
-    );
+    let settings = s
+        .served()
+        .then(|| {
+            item(
+                icon!("server", 18, TEXT2),
+                "Server settings",
+                Event::Server(ServerEvent::OfFeed(slug.to_owned())),
+            )
+        })
+        .flatten();
     let remove = Event::RemoveFeeds(vec![slug.to_owned()]);
-    let remove = item(
-        icon!("trash-server", 18, DANGER_TEXT),
-        "Remove from server",
-        remove,
-    );
+    let remove = item(s.remove_icon(18, DANGER_TEXT), s.remove_label(), remove);
     let remove = remove.map(|i| Item { danger: true, ..i });
     menu(None, vec![first, vec![own, settings], vec![remove]])
 }

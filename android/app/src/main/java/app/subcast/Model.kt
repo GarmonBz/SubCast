@@ -117,6 +117,15 @@ class Model(val app: Application) {
 
     var server by mutableStateOf<Server?>(null)
         private set
+    /** A MinusPod server does the work. Without one, all that is about it is left out. */
+    var served by mutableStateOf(true)
+        private set
+    /** How many podcasts of the server are not followed without it. Null if that is not known. */
+    var toBring by mutableStateOf<Int?>(null)
+        private set
+    var bringing by mutableStateOf(false)
+        private set
+    private var changing = false
     private var loaded by mutableStateOf<List<Feed>?>(null)
     /** Without those that are about to be removed. */
     val feeds get() = loaded?.filter { it.slug !in leaving }
@@ -159,8 +168,9 @@ class Model(val app: Application) {
         private set
     var badges by mutableStateOf(settings.badges)
         private set
-    var actions by mutableStateOf(settings.actions)
-        private set
+    private var arranged by mutableStateOf(settings.actions)
+    /** Only a server can cut what it missed. */
+    val actions get() = if (served) arranged else arranged - Action.Missed
     val review = Review(this)
     /** Set while the listener marks missed ads in the player. */
     var marking by mutableStateOf<Marking?>(null)
@@ -216,16 +226,16 @@ class Model(val app: Application) {
 
     /** Done once the library is open and the last server is set. */
     val start = scope.async {
-        val address = settings.server
+        val origin = settings.origin
         val last = withContext(Dispatchers.IO) {
             trustCertificates(trustedByPhone())
             val episodes = (app.getExternalFilesDir(null) ?: app.filesDir).resolve("episodes")
             library = PhoneStore.open(app.filesDir.path, episodes.path)
-            if (address.isEmpty()) null else runCatching {
-                library.server(address, settings.token(address)).also(::setSyncService)
-            }.getOrNull()
+            if (origin == null) null else runCatching { library(origin).also(::setSyncService) }.getOrNull()
         }
+        val address = last?.address() ?: settings.server
         server = last
+        served = last?.hasServer() != false
         shows = settings.shows(address)
         expected = settings.expected(address).associateBy { it.episode.key }
         if (last != null) { archiveOld(); reload() }
@@ -246,7 +256,7 @@ class Model(val app: Application) {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 visible = true
-                scope.launch { start.await(); updater.look(); syncNow().join(); if (SystemClock.elapsedRealtime() - lookedForNews > FRESH || lookedForNews == 0L) lookForNews() }
+                scope.launch { start.await(); updater.look(); syncNow().join(); askPublishers(); if (SystemClock.elapsedRealtime() - lookedForNews > FRESH || lookedForNews == 0L) lookForNews() }
             }
             override fun onStop(owner: LifecycleOwner) {
                 visible = false
@@ -286,7 +296,13 @@ class Model(val app: Application) {
     fun arrange(new: Order) { settings.order = new; order = new }
     fun showAs(new: View) { settings.view = new; view = new }
     fun badge(new: Badges) { settings.badges = new; badges = new }
-    fun arrange(new: List<Action>) { settings.actions = new; actions = new }
+    fun arrange(new: List<Action>) {
+        // One that is out of sight keeps its place.
+        val all = new.toMutableList()
+        for (a in arranged) if (a !in all) all.add(arranged.indexOf(a).coerceAtMost(all.size), a)
+        settings.actions = all
+        arranged = all
+    }
 
     fun show(slug: String?) = shows[slug] ?: Show()
 
@@ -397,19 +413,11 @@ class Model(val app: Application) {
         // Before anything can fail, or the server keeps a token that nobody knows.
         if (password && secret.isNotBlank()) settings.saveToken(new.address(), new.token())
         val found = new.feeds()
+        if (server != null && !served) leaveOrigin()
         settings.server = new.address()
         settings.saveToken(new.address(), new.token())
-        setSyncService(new)
-        server = new
-        shows = settings.shows(new.address())
-        expected = settings.expected(new.address()).associateBy { it.episode.key }
-        loaded = found
-        feedsProblem = null
-        refused = false
-        sync = SyncState.Unknown
-        review.forget()
-        indexed = 0
-        playingFrom = emptyList()
+        settings.origin = Origin.Server
+        enter(new, found)
         open(Screen.Podcasts)
         reload()
         syncNow()
@@ -418,6 +426,114 @@ class Model(val app: Application) {
         throw e
     } catch (e: Exception) {
         e.text()
+    }
+
+    private fun library(origin: Origin): Server = when (origin) {
+        Origin.Publishers -> library.publishers()
+        Origin.Server -> settings.server.let { library.server(it, settings.token(it)) }
+    }
+
+    private fun enter(new: Server, found: List<Feed>?) {
+        setSyncService(new)
+        server = new
+        served = new.hasServer()
+        shows = settings.shows(new.address())
+        expected = settings.expected(new.address()).associateBy { it.episode.key }
+        loaded = found
+        feedsProblem = null
+        refused = false
+        status = null
+        statusProblem = null
+        sync = SyncState.Unknown
+        quietUntil = 0
+        toBring = null
+        offline = false
+        review.forget()
+        art.forget()
+        waves.forget()
+        indexed = 0
+        playingFrom = emptyList()
+    }
+
+    /** Ends what goes on with the podcasts so far. Their place is saved before others take over. */
+    private suspend fun leaveOrigin() {
+        removeNow()
+        forget?.cancel()
+        dropped = null
+        player.now?.let { if (player.duration > 0 && player.position > 0) savePosition(it, player.position, player.duration).join() }
+        player.stop()
+        // The player tells once more where it was.
+        delay(400)
+        settings.forgetLast()
+    }
+
+    /** Changes where the podcasts come from. What belongs to the other origin stays as it is. */
+    fun choose(to: Origin) = scope.launch {
+        start.await()
+        if (changing || server != null && served == (to == Origin.Server)) return@launch
+        // The change comes once the server has answered.
+        if (to == Origin.Server && settings.server.isEmpty()) return@launch open(Screen.SignIn)
+        changing = true
+        try {
+            val new = withContext(Dispatchers.IO) { library(to) }
+            leaveOrigin()
+            settings.origin = to
+            enter(new, null)
+            if (stack.lastOrNull() != Screen.Preferences) tab(Screen.Podcasts)
+        } catch (e: SubCastException) {
+            return@launch tell(e.text())
+        } finally {
+            changing = false
+        }
+        archiveOld()
+        reload()
+        loadFeeds()
+        changes++
+        syncNow()
+        statusWanted.trySend(Unit)
+    }
+
+    /** Whether there is a server whose podcasts could come along. */
+    val canBring get() = !served && settings.server.isNotEmpty()
+
+    /** Finds out how many podcasts the server has that are not followed here. */
+    suspend fun countToBring() {
+        val s = server ?: return
+        if (!canBring) return
+        val n = try { s.stillToBring(withContext(Dispatchers.IO) { library(Origin.Server) }).toInt() } catch (_: SubCastException) { null }
+        if (s === server) toBring = n
+    }
+
+    /** Follows what the server follows, with stars and progress where the episodes match. */
+    fun bring() {
+        if (bringing || !canBring) return
+        bringing = true
+        ask { s ->
+            try {
+                val b = s.bringAlong(withContext(Dispatchers.IO) { library(Origin.Server) })
+                tell(brought(b.podcasts.toInt(), b.episodes.toInt(), b.failed.toInt()))
+            } finally {
+                bringing = false
+            }
+            if (s !== server) return@ask
+            reload()
+            loadFeeds()
+            changes++
+            indexed = 0
+            countToBring()
+        }
+    }
+
+    /** Without a server the app looks for new episodes itself, once an hour. */
+    suspend fun askPublishers() {
+        val s = server ?: return
+        if (served) return
+        val found = try { s.checkWhenDue(60u) } catch (_: SubCastException) { return }
+        if (s !== server || found.newEpisodes == 0uL) return
+        loadFeeds()
+        changes++
+        indexed = 0
+        lookForNews()
     }
 
     /** Downloads and lists stay on the phone for the next time. */
@@ -430,7 +546,10 @@ class Model(val app: Application) {
         settings.server = ""
         settings.syncService = ""
         settings.syncResting = false
+        settings.origin = null
+        settings.forgetLast()
         server = null
+        served = true
         expected = emptyMap()
         loaded = null
         refused = false
@@ -445,6 +564,8 @@ class Model(val app: Application) {
         try {
             val new = s.feeds()
             if (s === server) loaded = new
+            // New episodes are counted as soon as the feeds are read.
+            if (s === server && !served) reload()
             feedsProblem = null
             refused = false
         } catch (e: SubCastException) {
@@ -519,7 +640,7 @@ class Model(val app: Application) {
                 val found = s.check(slug)
                 val new = found.newEpisodes.toInt()
                 tell((if (new == 0) "No new episodes." else if (new == 1) "Found 1 new episode." else "Found $new new episodes.") +
-                    if (found.failed > 0u) " The server could not read ${podcasts(found.failed.toInt())}." else "")
+                    if (found.failed > 0u) " The ${if (served) "server" else "app"} could not read ${podcasts(found.failed.toInt())}." else "")
                 loadFeeds()
                 refreshStatus()
                 changes++
@@ -561,7 +682,7 @@ class Model(val app: Application) {
             putInFolder(gone, null)
             problem?.let { throw it }
             val kept = if (lists.downloads.any { it.key.slug in gone }) " Episodes you downloaded stay on this phone." else ""
-            tell("Removed ${podcasts(gone.size)} from the server.$kept")
+            tell("Removed ${podcasts(gone.size)}${if (s.hasServer()) " from the server" else ""}.$kept")
         }
     }
 
@@ -603,7 +724,7 @@ class Model(val app: Application) {
         val found = s.episodeDetails(key)
         val link = found.details.link
         if (!link.startsWith("http://") && !link.startsWith("https://")) return@ask tell("The publisher gives no link for this episode.")
-        share(if (at == null) link else shared(found.episode?.title ?: player.now?.title.orEmpty(), at, link))
+        share(if (at == null) link else shared(found.episode?.title ?: player.now?.title.orEmpty(), at, link, served))
     }
 
     fun share(text: String) {
@@ -640,7 +761,12 @@ class Model(val app: Application) {
     private suspend fun statusLoop() {
         while (true) {
             var wait = 30_000L
-            if (visible && server != null) {
+            if (visible && server != null && !served) {
+                // Nothing is at work anywhere, so there is only the hourly look.
+                wait = 5 * 60_000L
+                askPublishers()
+                refreshIndex()
+            } else if (visible && server != null) {
                 try {
                     refreshStatus()
                     server?.let { settleEvening(it) }
@@ -1127,6 +1253,8 @@ class Model(val app: Application) {
         val s = server
         return scope.launch {
             if (s == null || System.currentTimeMillis() < quietUntil) return@launch
+            // Publishers keep no progress.
+            if (!served && (settings.syncService.isEmpty() || settings.syncResting)) { sync = SyncState.Unavailable; return@launch }
             try {
                 val changed = s.sync()
                 if (s !== server) return@launch

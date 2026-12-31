@@ -3,6 +3,7 @@
 pub mod admin;
 #[cfg(target_os = "android")]
 pub mod android;
+mod bring;
 mod chapter_choice;
 mod chapter_marks;
 mod chores;
@@ -20,8 +21,10 @@ mod missed;
 mod model;
 mod narration;
 mod notes;
+mod only_sound;
 mod preview;
 mod progress;
+mod publishers;
 mod remote;
 mod review;
 mod sign_in;
@@ -40,6 +43,7 @@ mod when;
 mod work;
 mod work_done;
 
+pub use bring::{Brought, bring_along, still_to_bring};
 pub use chapter_choice::{chapter_at, chapter_jump, chapters_length, same_chapter};
 pub use chapter_marks::{Marks, Tab, TabStyle, Time, chapter_marks};
 pub use chores::Chore;
@@ -58,8 +62,10 @@ pub use library::{
 pub use missed::{LONGEST_AD, SHORTEST_AD, Spot, Spots, ad_spots, wait_until_cut};
 pub use model::*;
 pub use narration::{Passage, passages};
+pub use only_sound::OnlySound;
 pub use preview::{Preview, PreviewEpisode};
 pub use progress::{Fact, Step, StepState};
+pub use publishers::PUBLISHERS;
 pub use remote::{Remote, RemoteReader};
 pub use review::{Cut, CutKind, CutPage, Recuts};
 pub use spectrum::{Spectrum, spectrum, spectrum_near};

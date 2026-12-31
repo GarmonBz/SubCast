@@ -109,6 +109,9 @@ impl Row {
 
 impl Client {
     pub async fn trouble(&self) -> Result<Trouble> {
+        if !self.has_server() {
+            return Ok(Trouble::default());
+        }
         #[derive(Deserialize)]
         struct Body {
             feeds: Vec<Row>,

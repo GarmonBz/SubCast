@@ -40,6 +40,7 @@ use crate::{
     server::{Server, ServerEvent},
     shape::Shapes,
     shows::{Effects, OnThisPc, Own},
+    source::{BringEvent, Source},
     sync::{Sync, SyncEvent},
     tray::{Tray, TrayClick},
     update::{LOOK_EVERY, Update, UpdateEvent},
@@ -156,7 +157,7 @@ pub struct ConnectForm {
 
 impl ConnectForm {
     /// Keeps the token of a client that works, or that has just signed in.
-    fn keep(&mut self, client: &Client) {
+    pub(crate) fn keep(&mut self, client: &Client) {
         let token = client.token().map(|t| t.expose().to_owned());
         self.token = token.unwrap_or_default();
         self.token_for = client.address().to_owned();
@@ -283,6 +284,13 @@ pub struct Session {
     /// Podcasts that go as soon as the time to take it back is over.
     pub leaving: Option<Leaving>,
     pub importing: bool,
+    /// When the app last looked for new episodes, if it does that itself.
+    pub checked_at: Option<i64>,
+    pub rechecking: bool,
+    /// Whether there is a server to bring podcasts from, and how many are left there.
+    pub can_bring: bool,
+    pub to_bring: Option<usize>,
+    pub bringing: bool,
     pub starred: Vec<EpisodeKey>,
     pub archived: HashSet<EpisodeKey>,
     pub bookmarks: Vec<Bookmark>,
@@ -405,6 +413,11 @@ impl Session {
             deleting: HashSet::new(),
             leaving: None,
             importing: false,
+            checked_at: None,
+            rechecking: false,
+            can_bring: false,
+            to_bring: None,
+            bringing: false,
             starred: Vec::new(),
             archived: HashSet::new(),
             bookmarks: Vec::new(),
@@ -623,6 +636,8 @@ pub struct App {
 pub enum Message {
     /// Opens or closes the connection form while there is no server.
     Setup(bool),
+    /// Where the podcasts come from.
+    Source(Source),
     Pointer(Point),
     Monitor(iced::window::Id, Option<Size>),
     Resized(iced::window::Id, Size),
@@ -728,6 +743,11 @@ pub enum Event {
     /// Has the server look for new episodes of one podcast, or of all.
     CheckFeeds(Option<String>),
     Checked(Loaded<Checked>),
+    /// The same, but the app did it by itself, and when.
+    Rechecked(Checked, Option<i64>),
+    Bring(BringEvent),
+    /// Goes to where a feed address can be typed.
+    EnterAddress,
     /// Takes podcasts off the server, unless it is taken back in time.
     RemoveFeeds(Vec<String>),
     Bulk(BulkEvent),
@@ -815,6 +835,11 @@ impl App {
             ])
         });
         let window = Task::batch([look, window]);
+        let source = config::load_source(&app.dir);
+        if source == Some(Source::Publishers) {
+            let open = app.choose_source(Source::Publishers);
+            return (app, Task::batch([window, open]));
+        }
         let Some(address) = config::load_server(&app.dir) else {
             return (app, window);
         };
@@ -933,6 +958,7 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Setup(open) => self.setup = open,
+            Message::Source(to) => return self.choose_source(to),
             Message::Pointer(at) => self.pointer = at,
             Message::Monitor(id, size) => return self.fit_window(id, size),
             Message::Resized(id, size) => {
@@ -955,6 +981,7 @@ impl App {
                 self.setup = false;
                 self.close_player();
                 let saved = config::save_server(&self.dir, Some(client.address()))
+                    .and_then(|()| config::save_source(&self.dir, Some(Source::Server)))
                     .and_then(|()| config::save_token(client.address(), client.token()));
                 self.notice = saved.err().map(Notice::problem);
                 return self.open(client, Some(feeds));
@@ -1008,7 +1035,8 @@ impl App {
                 if let Some(session) = self.session.take() {
                     self.generation += 1;
                     let forgot = config::save_token(session.client.address(), None)
-                        .and_then(|()| config::save_server(&self.dir, None));
+                        .and_then(|()| config::save_server(&self.dir, None))
+                        .and_then(|()| config::save_source(&self.dir, None));
                     self.form.token.clear();
                     self.form.password.clear();
                     self.setup = false;
@@ -1082,7 +1110,7 @@ impl App {
     }
 
     /// Shows the main screen for a server, which may still have to answer.
-    fn open(&mut self, client: Client, feeds: Option<Vec<Feed>>) -> Task<Message> {
+    pub(crate) fn open(&mut self, client: Client, feeds: Option<Vec<Feed>>) -> Task<Message> {
         self.generation += 1;
         self.session = Some(Session::new(client));
         self.reload_downloads();
@@ -1228,6 +1256,7 @@ impl App {
                         return self.fetch_listed_covers();
                     }
                     Page::Connection => self.form.error = None,
+                    Page::Settings => return self.count_to_bring(),
                     Page::Review => return self.review(ReviewEvent::Reload),
                     Page::Processing => {
                         s.all_trouble = false;
@@ -1243,11 +1272,13 @@ impl App {
             }
             Event::Back => return self.go_back(),
             Event::Feeds(Ok(feeds)) => {
+                s.checked_at = s.client.last_checked();
                 let covers = feeds.iter().filter(|f| f.has_artwork);
                 let covers = covers.map(|f| Cover::Feed(f.slug.clone())).collect();
                 s.feeds = feeds;
                 (s.online, s.refused) = (true, false);
                 let first = !std::mem::replace(&mut s.feeds_known, true);
+                self.count_unplayed();
                 let covers = Task::batch([self.fetch_covers(covers), self.load_early_rules()]);
                 if !first {
                     return covers;
@@ -1427,13 +1458,15 @@ impl App {
                 // Only where the whole line matters, as it asks more of the server.
                 let waits = |k| s.status.job(k).is_none();
                 let whole = s.page == Page::Processing || s.followed_work().is_some_and(waits);
-                return self.call(move |c| async move {
+                let due = self.check_when_due();
+                let status = self.call(move |c| async move {
                     Event::Status(if whole {
                         c.status_in_order().await
                     } else {
                         c.status().await
                     })
                 });
+                return Task::batch([due, status]);
             }
             Event::Status(Ok(status)) => {
                 let evening = self.look_at_evening();
@@ -1569,8 +1602,16 @@ impl App {
                     })
                 });
             }
+            Event::Rechecked(found, at) => return self.rechecked(found, at),
+            Event::Bring(event) => return self.bring(event),
+            Event::EnterAddress => {
+                return self
+                    .event(Event::Open(Page::Discover))
+                    .chain(focus(DISCOVER));
+            }
             Event::Checked(result) => {
                 s.checking = false;
+                s.checked_at = s.client.last_checked();
                 let found = match result {
                     Ok(found) => found,
                     Err(e) => {
@@ -1578,7 +1619,7 @@ impl App {
                         return self.refresh_episodes();
                     }
                 };
-                self.notice = Some(checked_notice(found));
+                self.notice = Some(checked_notice(found, s.served()));
                 let feeds = self.call(|c| async move { Event::Feeds(c.feeds().await) });
                 return Task::batch([feeds, self.refresh_episodes(), self.event(Event::Poll)]);
             }
@@ -1742,14 +1783,18 @@ impl App {
             Event::ImportFile(None) => {}
             Event::ImportFile(Some(file)) => {
                 s.importing = true;
-                self.notice = Some(Notice::done("Adding the podcasts to your server."));
+                self.notice = Some(Notice::done(if s.served() {
+                    "Adding the podcasts to your server."
+                } else {
+                    "Adding the podcasts."
+                }));
                 return self.call(|c| async move { Event::Imported(c.import_opml(&file).await) });
             }
             Event::Imported(result) => {
                 s.importing = false;
                 match result {
                     Ok(report) => {
-                        self.notice = Some(import_notice(report));
+                        self.notice = Some(import_notice(report, s.served()));
                         if s.feeds_known && self.prefs.new_mode != Mode::default() {
                             let known = s.feeds.iter().map(|f| f.slug.clone()).collect();
                             return self.call(|c| async move {
@@ -1917,8 +1962,13 @@ impl App {
                 s.adding.remove(&url);
                 match result {
                     Ok(()) => {
+                        let served = s.served();
                         self.podcasts_changed();
-                        self.notice = Some(Notice::done("Podcast added to your server."));
+                        self.notice = Some(Notice::done(if served {
+                            "Podcast added to your server."
+                        } else {
+                            "You follow this podcast now."
+                        }));
                         return self.call(|c| async move { Event::Feeds(c.feeds().await) });
                     }
                     Err(e) => self.problem(e),
@@ -2331,7 +2381,7 @@ fn system_look(mode: iced::theme::Mode) -> Message {
     more(More::SystemLight(mode == iced::theme::Mode::Light))
 }
 
-fn checked_notice(found: Checked) -> Notice {
+fn checked_notice(found: Checked, served: bool) -> Notice {
     let new = match found.new {
         0 => "No new episodes.".to_owned(),
         n => format!("Found {}.", crate::format::count(n as usize, "new episode")),
@@ -2340,16 +2390,18 @@ fn checked_notice(found: Checked) -> Notice {
         return Notice::done(new);
     }
     let failed = crate::format::count(found.failed as usize, "podcast");
-    Notice::problem(format!("{new} The server could not read {failed}."))
+    let who = if served { "The server" } else { "The app" };
+    Notice::problem(format!("{new} {who} could not read {failed}."))
 }
 
-fn import_notice(r: ImportReport) -> Notice {
+fn import_notice(r: ImportReport, served: bool) -> Notice {
     let mut text = match r.imported {
         0 => "No podcast was added.".to_owned(),
         n => format!("Added {}.", crate::format::count(n as usize, "podcast")),
     };
     if r.skipped > 0 {
-        text += &format!(" {} already on your server.", r.skipped);
+        let there = if served { "on your server" } else { "there" };
+        text += &format!(" {} already {there}.", r.skipped);
     }
     if r.failed > 0 {
         text += &format!(" {} could not be added.", r.failed);
