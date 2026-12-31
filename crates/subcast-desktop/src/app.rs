@@ -202,6 +202,8 @@ pub struct Session {
     pub client: Client,
     /// Whether the latest status poll was answered.
     pub online: bool,
+    /// Why what is known of the server's work may be old.
+    pub status_problem: Option<String>,
     /// The server turned the token down.
     pub refused: bool,
     pub page: Page,
@@ -348,6 +350,7 @@ impl Session {
         Self {
             client,
             online: true,
+            status_problem: None,
             refused: false,
             page: Page::Podcasts,
             feeds: Vec::new(),
@@ -494,7 +497,7 @@ impl Session {
         let busy = busy || self.awaits_chores();
         let watching = busy && self.page == Page::Processing || self.followed_work().is_some();
         Duration::from_secs(match (watching, busy) {
-            (true, _) => 5,
+            (true, _) => 8,
             (_, true) => 10,
             _ => 30,
         })
@@ -1436,14 +1439,21 @@ impl App {
                 let evening = self.look_at_evening();
                 return Task::batch([evening, self.fresh_status(status)]);
             }
-            Event::Status(Err(Error::RateLimited { retry_after_secs })) => {
+            Event::Status(Err(e @ Error::RateLimited { retry_after_secs })) => {
+                s.status_problem = Some(e.to_string());
                 // It does answer, so it is not offline.
                 let wait = Duration::from_secs(retry_after_secs.unwrap_or(60));
                 s.quiet_until = Instant::now().checked_add(wait);
             }
-            Event::Status(Err(Error::Unauthorized(_))) => (s.online, s.refused) = (true, true),
-            // The sidebar shows this. A message each time would be noise.
-            Event::Status(Err(_)) => s.online = false,
+            Event::Status(Err(e @ Error::Unauthorized(_))) => {
+                s.status_problem = Some(e.to_string());
+                (s.online, s.refused) = (true, true);
+            }
+            // The sidebar and the page of the jobs show this. A message each time would be noise.
+            Event::Status(Err(e)) => {
+                s.status_problem = Some(e.to_string());
+                s.online = false;
+            }
             Event::Paused(Ok(a)) => s.paused = a.paused,
             Event::SetPaused(paused) => {
                 return self
@@ -1942,6 +1952,7 @@ impl App {
             s.news.hurry();
         }
         s.online = true;
+        s.status_problem = None;
         s.status = status;
         let waiting = s.playlists.iter().any(|(p, _)| p.auto_download > 0);
         if changed && (waiting || matches!(s.page, Page::Playlist(_))) {

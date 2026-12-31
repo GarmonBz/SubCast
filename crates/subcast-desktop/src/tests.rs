@@ -1549,6 +1549,12 @@ fn status_requests_stay_within_what_the_server_allows() {
     let _ = app.event(Event::Status(Err(limited)));
     assert!(app.session.as_ref().unwrap().online);
     assert!(!asks(&mut app));
+    // It is not taken for idle meanwhile.
+    assert!(ui(&app).find("The server is idle").is_err());
+    let unknown = "What the server is doing is not known right now";
+    assert!(ui(&app).find(unknown).is_ok());
+    let _ = app.event(Event::Status(Ok(ProcessingStatus::default())));
+    assert!(ui(&app).find("The server is idle").is_ok());
 }
 
 #[test]

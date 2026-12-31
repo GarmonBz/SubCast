@@ -17,8 +17,8 @@ android {
         applicationId = "app.subcast"
         minSdk = oldestAndroid
         targetSdk = 36
-        versionCode = 20
-        versionName = "0.1.19"
+        versionCode = 21
+        versionName = "0.1.20"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     buildTypes {
