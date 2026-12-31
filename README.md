@@ -38,9 +38,13 @@ An episode's page shows what the server is doing to it:
 
 <img src="docs/screenshots/windows-steps.webp" width="840" alt="SubCast on Windows: the steps the server takes to remove the ads from an episode">
 
-The Processing page starts with what went wrong, and ends with the server's background jobs:
+The Processing page starts with what went wrong, then shows what the server is working on and its background jobs:
 
-<img src="docs/screenshots/windows-processing.webp" width="840" alt="SubCast on Windows: failed episodes, a podcast that doesn't update and the background jobs of the server">
+<img src="docs/screenshots/windows-processing.webp" width="840" alt="SubCast on Windows: failed episodes, a podcast that doesn't update, two episodes being processed and the background jobs of the server">
+
+The server history lists every run, with its log:
+
+<img src="docs/screenshots/windows-server-history.webp" width="840" alt="SubCast on Windows: the episodes the server processed, with ads, duration, cost and problems, and buttons to show or save the log">
 
 A YouTube link pasted into Discover shows the video, which can be saved as an episode:
 
