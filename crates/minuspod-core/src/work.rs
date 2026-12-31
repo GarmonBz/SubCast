@@ -114,18 +114,29 @@ impl Client {
     }
 
     /// What the server does, with all that waits in the order it is taken. Plain `status` names
-    /// only some of those, but asks less of the server.
+    /// only some of those, but asks less of the server. It can also miss an episode that is being
+    /// processed, which the server's own list still has.
     pub async fn status_in_order(&self) -> Result<ProcessingStatus> {
         let mut status = self.status().await?;
-        if status.queue_length > 0
-            && let Ok(line) = self.line().await
-        {
-            status.queued_episodes = line;
+        if let Ok((running, waiting)) = self.at_work().await {
+            for job in running {
+                if status.job(&job.key()).is_none() {
+                    status.jobs.push(job);
+                }
+            }
+            if status.queue_length > 0 {
+                status.queued_episodes = waiting;
+            }
         }
         Ok(status)
     }
 
     async fn line(&self) -> Result<Vec<Job>> {
+        Ok(self.at_work().await?.1)
+    }
+
+    /// What is processed now, and what waits.
+    async fn at_work(&self) -> Result<(Vec<Job>, Vec<Job>)> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Row {
@@ -142,25 +153,30 @@ impl Client {
             #[serde(default)]
             queued_at: Option<String>,
             #[serde(default)]
+            started_at: Option<String>,
+            #[serde(default)]
             admission: serde_json::Value,
         }
         let req = self.request(Method::GET, &["episodes", "processing"]);
         let rows: Vec<Row> = ask(req.query(&[("limit", LINE)])).await?;
-        let waiting = rows
+        let (waiting, running): (Vec<_>, Vec<_>) = rows
             .into_iter()
-            .filter(|r| r.stage.as_deref() == Some("queued"));
-        Ok(waiting
-            .map(|r| Job {
-                slug: r.slug,
-                episode_id: r.episode_id,
-                title: r.title.unwrap_or_default(),
-                podcast_name: r.podcast.unwrap_or_default(),
-                priority: r.priority,
-                queued_at: r.queued_at.as_deref().and_then(crate::when::seconds),
-                held: crate::progress::held(&r.admission),
-                ..Default::default()
-            })
-            .collect())
+            .partition(|r| r.stage.as_deref() == Some("queued"));
+        let job = |r: Row| Job {
+            slug: r.slug,
+            episode_id: r.episode_id,
+            title: r.title.unwrap_or_default(),
+            podcast_name: r.podcast.unwrap_or_default(),
+            // Of one that waits it says only that.
+            stage: r.stage.filter(|s| s != "queued").unwrap_or_default(),
+            priority: r.priority,
+            started_at: r.started_at.as_deref().and_then(crate::when::seconds),
+            queued_at: r.queued_at.as_deref().and_then(crate::when::seconds),
+            held: crate::progress::held(&r.admission),
+            ..Default::default()
+        };
+        let jobs = |rows: Vec<Row>| rows.into_iter().map(job).collect();
+        Ok((jobs(running), jobs(waiting)))
     }
 
     /// Puts a waiting episode before or behind all the others.

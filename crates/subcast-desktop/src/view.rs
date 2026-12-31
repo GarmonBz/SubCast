@@ -2368,7 +2368,12 @@ fn processing(s: &Session) -> El<'_> {
             Some(Message::Ui(Event::SetPaused(next))),
         ),
     );
+    let old = s.status_problem.as_ref();
     if s.status.jobs.is_empty() && s.status.queued_episodes.is_empty() {
+        if let Some(why) = old {
+            let none = empty("What the server is doing is not known right now", why);
+            return page(head, column![trouble(s), none, chores(s)].spacing(18));
+        }
         let hint = if s.paused {
             "New jobs are paused."
         } else {
@@ -2463,6 +2468,7 @@ fn processing(s: &Session) -> El<'_> {
     page(
         head,
         column![
+            old.map(|why| t(format!("This may be out of date. {why}"), 14, DANGER_TEXT)),
             trouble,
             now,
             column(running).spacing(10),

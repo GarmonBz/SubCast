@@ -171,6 +171,9 @@ class Model(val app: Application) {
         private set
     var status by mutableStateOf<ServerStatus?>(null)
         private set
+    /** Why [status] may be old. */
+    var statusProblem by mutableStateOf<String?>(null)
+        private set
     /** Goes up when episodes on the server may look different now. */
     var changes by mutableIntStateOf(0)
     /** Like [changes], after something was deleted. New releases knows that already, and asking for all of it is a lot of work for the server. */
@@ -432,6 +435,7 @@ class Model(val app: Application) {
         loaded = null
         refused = false
         status = null
+        statusProblem = null
         sync = SyncState.Unknown
         open(Screen.Podcasts)
     }
@@ -612,10 +616,16 @@ class Model(val app: Application) {
         val before = status?.running?.map { it.key }.orEmpty()
         // Only asked for where the whole line matters, as it asks more of the server.
         val waits = following?.let { it !in before } ?: false
-        val new = s.status(watchingServer || waits)
+        val new = try {
+            s.status(watchingServer || waits)
+        } catch (e: SubCastException) {
+            if (s === server) statusProblem = e.text()
+            throw e
+        }
         if (s !== server) return
         val known = following?.takeIf { k -> status?.let { it.running + it.waiting }.orEmpty().any { it.key == k } }
         status = new
+        statusProblem = null
         // Its page shows what came of it, even if it was done between two looks.
         if (known != null && known !in before && (new.running + new.waiting).none { it.key == known }) changes++
         if (expected.isNotEmpty()) scope.launch { checkExpected() }
@@ -640,8 +650,8 @@ class Model(val app: Application) {
                         changes++
                     }
                     refreshIndex()
-                    // MinusPod allows 1000 of these an hour.
-                    if (watchingServer || following != null || status?.running?.isNotEmpty() == true) wait = 6_000
+                    // MinusPod allows 1000 of these an hour for everyone at one address, so also for a PC.
+                    if (watchingServer || following != null || status?.running?.isNotEmpty() == true) wait = 10_000
                 } catch (e: SubCastException) {
                     offline = offline || e is SubCastException.Other
                     if (e is SubCastException.RateLimited) wait = e.waitSecs.toLong().coerceIn(30, 3600) * 1000

@@ -1222,6 +1222,34 @@ async fn waveforms_words_and_recuts_are_read() {
 }
 
 #[tokio::test]
+async fn what_runs_is_named_even_with_nothing_waiting() {
+    let server = MockServer::start().await;
+    let ok = |body| ResponseTemplate::new(200).set_body_json(body);
+    let known = json!({ "slug": "a", "episodeId": "1", "title": "One", "podcastName": "A",
+        "stage": "pass1:transcribing", "progress": 20, "startedAt": 1798675200.5, "elapsed": 60.2,
+        "runId": "r", "lane": "main", "stageDetail": { "processed": 894.2, "total": 2706, "unit": "seconds" } });
+    let status =
+        json!({ "currentJob": known, "jobs": [known], "queueLength": 0, "queuedEpisodes": [] });
+    mount(&server, "GET", "/api/v1/status", ok(status)).await;
+    let rows = json!([
+        { "episodeId": "1", "slug": "a", "title": "One", "podcast": "A", "stage": "pass1:transcribing",
+          "startedAt": "2026-12-31T00:00:00Z", "lane": "main", "queueTotal": 0 },
+        { "episodeId": "2", "slug": "a", "title": "Two", "podcast": "A", "stage": null,
+          "startedAt": null, "lane": "main", "queueTotal": 0 },
+    ]);
+    mount(&server, "GET", "/api/v1/episodes/processing", ok(rows)).await;
+    let status = client(&server).status_in_order().await.unwrap();
+    let jobs: Vec<_> = status
+        .jobs
+        .iter()
+        .map(|j| (&*j.title, j.progress))
+        .collect();
+    // The one that both name keeps how far it is.
+    assert_eq!(jobs, [("One", 20.0), ("Two", 0.0)]);
+    assert!(status.queued_episodes.is_empty());
+}
+
+#[tokio::test]
 async fn the_line_is_read_and_changed() {
     let server = MockServer::start().await;
     let ok = |body| ResponseTemplate::new(200).set_body_json(body);
@@ -1257,6 +1285,9 @@ async fn the_line_is_read_and_changed() {
         .map(|j| (&*j.episode_id, j.priority));
     let ids: Vec<_> = ids.collect();
     assert_eq!(ids, [("1", Some(20)), ("2", Some(5)), ("3", None)]);
+    // The plain status did not name the one that runs.
+    let running: Vec<_> = status.jobs.iter().map(|j| &*j.title).collect();
+    assert_eq!(running, ["Runs"]);
     client.move_in_line(&key("a", "2"), true).await.unwrap();
     client.move_in_line(&key("a", "1"), false).await.unwrap();
 }

@@ -568,9 +568,11 @@ fun ServerScreen() {
             }
         }
         val s = m.status
-        if (s == null) item { Waiting() }
+        val old = m.statusProblem
+        if (old != null) item { Problem(if (s == null) old else "This may be out of date. $old") }
+        if (s == null) { if (old == null) item { Waiting() } }
         else {
-            if (s.running.isEmpty() && s.waiting.isEmpty()) item { Problem("The server has nothing to do.") }
+            if (old == null && s.running.isEmpty() && s.waiting.isEmpty()) item { Problem("The server has nothing to do.") }
             items(s.running) { j ->
                 Column(Modifier.padding(16.dp, 8.dp).clip(RoundedCornerShape(12.dp)).background(colors.surface).padding(14.dp), Arrangement.spacedBy(10.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
