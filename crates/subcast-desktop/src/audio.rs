@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use minuspod_core::{Client, Early, EpisodeKey, Remote};
+use minuspod_core::{Client, Early, EpisodeKey, OnlySound, Remote};
 use rodio::{ChannelCount, Decoder, DeviceSinkBuilder, MixerDeviceSink, SampleRate, Source, cpal};
 
 use crate::{boost::Boost, stretch::Stretch, trim::Trim};
@@ -566,10 +566,17 @@ fn length<R: Read + Seek + Send + Sync + 'static>(sound: &Decoder<R>) -> Option<
     sound.total_duration().map(|d| d.as_secs_f64())
 }
 
-fn open_file(path: &PathBuf) -> Result<Decoder<BufReader<File>>, String> {
-    let file =
-        File::open(path).map_err(|e| format!("The downloaded file could not be opened. {e}"))?;
-    Decoder::try_from(file).map_err(|_| "This file is not audio the app can play.".into())
+fn open_file(path: &PathBuf) -> Result<Decoder<OnlySound<BufReader<File>>>, String> {
+    let unopened = |e| format!("The downloaded file could not be opened. {e}");
+    let file = File::open(path).map_err(unopened)?;
+    let size = file.metadata().map_err(unopened)?.len();
+    let file = OnlySound::new(BufReader::new(file)).map_err(unopened)?;
+    Decoder::builder()
+        .with_data(file)
+        .with_byte_len(size)
+        .with_seekable(true)
+        .build()
+        .map_err(|_| "This file is not audio the app can play.".into())
 }
 
 fn open_remote(
@@ -578,15 +585,16 @@ fn open_remote(
 ) -> Result<Decoder<impl Read + Seek + Send + Sync + use<>>, String> {
     let reader = remote.reader(stop);
     let size = reader.len().map_err(|e| e.to_string())?;
+    let reader = OnlySound::new(BufReader::new(reader)).map_err(|e| e.to_string())?;
     Decoder::builder()
-        .with_data(BufReader::new(reader))
+        .with_data(reader)
         .with_byte_len(size)
         .with_seekable(true)
         .with_hint("mp3")
         // The accurate way reads everything up to the place, which means fetching it.
         .with_coarse_seek(true)
         .build()
-        .map_err(|_| "The server sent something that is not audio.".into())
+        .map_err(|_| "This episode is not audio the app can play.".into())
 }
 
 fn open_device(lost: Arc<AtomicBool>) -> Result<MixerDeviceSink, rodio::DeviceSinkError> {
@@ -611,6 +619,9 @@ mod tests {
     /// 8 seconds: a 440 Hz tone, then silence from the 4th second on.
     const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tone-then-silence.mp3");
 
+    /// The same sound as `FIXTURE` in the other kinds that podcasts come in.
+    const OTHERS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sounds");
+
     fn deck() -> Deck {
         let one = || AtomicU32::new(1_f32.to_bits());
         Deck::new(Arc::new(Dials {
@@ -630,10 +641,12 @@ mod tests {
         let deck = deck();
         deck.dials.speed.store(speed.to_bits(), Relaxed);
         let (tx, rx) = mpsc::sync_channel(10_000);
-        feed(sound, from, &Flow::default(), &deck.dials, &tx).unwrap();
+        if let Err(e) = feed(sound, from, &Flow::default(), &deck.dials, &tx) {
+            println!("{e}");
+        }
         drop(tx);
         let blocks: Vec<Block> = rx.iter().collect();
-        let end = blocks.last().unwrap().end;
+        let end = blocks.last().map_or(from, |b| b.end);
         (blocks.into_iter().flat_map(|b| b.samples).collect(), end)
     }
 
@@ -719,10 +732,9 @@ mod tests {
         assert!(boosted > plain * 1.3 && boosted < 1.0, "{plain} {boosted}");
     }
 
-    #[test]
-    fn the_server_and_the_file_sound_the_same_from_any_place() {
+    /// Sends `audio` whole, whatever is asked for.
+    fn serve(audio: Vec<u8>) -> Remote {
         use std::io::{BufRead, Write};
-        let audio = std::fs::read(FIXTURE).unwrap();
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", server.local_addr().unwrap());
         std::thread::spawn(move || {
@@ -743,9 +755,16 @@ mod tests {
             slug: "a".into(),
             episode_id: "1".into(),
         };
-        let remote = Remote::open(&client, &key).unwrap();
-        let loud =
-            |samples: &[f32]| samples.iter().map(|s| s.abs()).sum::<f32>() / samples.len() as f32;
+        Remote::open(&client, &key).unwrap()
+    }
+
+    fn loud(samples: &[f32]) -> f32 {
+        samples.iter().map(|s| s.abs()).sum::<f32>() / samples.len() as f32
+    }
+
+    #[test]
+    fn the_server_and_the_file_sound_the_same_from_any_place() {
+        let remote = serve(std::fs::read(FIXTURE).unwrap());
         // The tone stops at the 4th second.
         for (from, sounds) in [(3.5, true), (4.5, false)] {
             let sound = open_remote(&remote, Default::default()).unwrap();
@@ -753,6 +772,45 @@ mod tests {
             let (samples, _) = heard(sound, from, 1.0);
             assert_eq!(loud(&samples[..4000]) > 0.01, sounds, "from {from}");
         }
+    }
+
+    #[test]
+    fn aac_plays_like_mp3_from_a_file_and_from_a_publisher() {
+        let mut wrong = Vec::new();
+        for entry in std::fs::read_dir(OTHERS).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let remote = serve(std::fs::read(&path).unwrap());
+            // Where it starts, and how many seconds of tone are left from there.
+            for (from, tone) in [(0.0, 4.0), (1.0, 3.0), (3.5, 0.5), (4.5, 0.0), (7.5, 0.0)] {
+                let check = |how: &str, told: Option<f64>, rate: f64, played: (Vec<f32>, f64)| {
+                    let (samples, end) = played;
+                    let pieces = samples.chunks((rate / 100.0) as usize);
+                    let sounds = pieces.filter(|p| loud(p) > 0.01).count() as f64 / 100.0;
+                    let length_fits = match told {
+                        // Raw AAC does not say, so this is worked out from its size.
+                        Some(l) if name == "raw.aac" => (l - 8.0).abs() < 2.0,
+                        Some(l) => (l - 8.0).abs() < 0.2,
+                        // A file that was written in pieces has no length for the whole.
+                        None => name == "pieces.m4a",
+                    };
+                    let fits = (sounds - tone).abs() < 0.15 && (end - 8.0).abs() < 0.2;
+                    (!fits || !length_fits).then(|| {
+                        format!("{name} {how} from {from}: tone {sounds}, end {end}, told {told:?}")
+                    })
+                };
+                let Ok(sound) = open_file(&path) else {
+                    wrong.push(format!("{name} does not open"));
+                    break;
+                };
+                let (told, rate) = (length(&sound), f64::from(sound.sample_rate().get()));
+                wrong.extend(check("file", told, rate, heard(sound, from, 1.0)));
+                let sound = open_remote(&remote, Default::default()).unwrap();
+                let (told, rate) = (length(&sound), f64::from(sound.sample_rate().get()));
+                wrong.extend(check("remote", told, rate, heard(sound, from, 1.0)));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]

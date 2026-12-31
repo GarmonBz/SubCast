@@ -20,7 +20,7 @@ fun actions(saved: String): List<Action> =
     (saved.split(',').mapNotNull { name -> Action.entries.find { it.name == name } } + Action.entries).distinct()
 
 /** What is sent when the listener shares a place. The times are those without ads, which the publisher's page does not know. */
-fun shared(title: String, at: Double, link: String) = "$title, at ${clock(at)} in the version without ads\n$link"
+fun shared(title: String, at: Double, link: String, cut: Boolean = true) = "$title, at ${clock(at)}${if (cut) " in the version without ads" else ""}\n$link"
 
 /** The next time it is this late, in milliseconds since 1970. */
 fun next(hour: Int, minute: Int, now: ZonedDateTime = ZonedDateTime.now()): Long {

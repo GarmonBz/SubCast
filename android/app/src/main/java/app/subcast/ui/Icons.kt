@@ -45,6 +45,8 @@ object Icons {
     val Progress by lazy { icon("M12 4 A8 8 0 1 1 4 12 M12 8 V12 L15 14") }
     val Queue by lazy { icon("M4 6 H20 M4 12 H20 M4 18 H13") }
     val Server by lazy { icon("M4 4.5 H20 V10.5 H4 Z M4 13.5 H20 V19.5 H4 Z M7.5 7.5 H8 M7.5 16.5 H8") }
+    /** Podcasts straight from the publishers. */
+    val Feed by lazy { icon("M5.5 18.5 H5.6 M5 12 A7 7 0 0 1 12 19 M5 5.5 A13.5 13.5 0 0 1 18.5 19") }
     val Sync by lazy { icon("M19.5 10 A8 8 0 0 0 5.6 7.2 L4 9 M4 4.5 V9 H8.5 M4.5 14 A8 8 0 0 0 18.4 16.8 L20 15 M20 19.5 V15 H15.5") }
     val Trash by lazy { icon("M4 6.5 H20 M9 6.5 V4 H15 V6.5 M6 6.5 L7 20 H17 L18 6.5 M10 10.5 V16.5 M14 10.5 V16.5") }
     val Up by lazy { icon("M6 14.5 L12 8.5 L18 14.5") }

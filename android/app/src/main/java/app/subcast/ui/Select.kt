@@ -117,7 +117,7 @@ fun EpisodesBar(picks: EpisodePicks, every: List<Pick>) {
         Action(Icons.Check, "Mark played") { act { m.setPlayed(it, true) } }
         if (!m.lists.archived.containsAll(keys)) Action(Icons.Archive, "Archive") { act { m.archive(it, true) } }
         if (keys.any { it in here }) Action(Icons.Trash, "Delete from phone", colors.dangerText) { act { all -> m.delete(all.map { it.key }.filter { it in here }, fromServer = false) } }
-        if (keys.any { !it.isFile }) Action(Icons.TrashServer, "Delete from server", colors.dangerText) { act { all -> m.delete(all.map { it.key }.filter { !it.isFile }, fromServer = true) } }
+        if (m.served && keys.any { !it.isFile }) Action(Icons.TrashServer, "Delete from server", colors.dangerText) { act { all -> m.delete(all.map { it.key }.filter { !it.isFile }, fromServer = true) } }
     }
 }
 
@@ -129,6 +129,6 @@ fun PodcastsBar(picks: Picks<String, String>, every: Map<String, String>) {
     if (choosing) FolderSheet(picks.all.keys.toList()) { choosing = false; picks.close() }
     Bar(picks, every) {
         Action(Icons.Folder, "Put in folder", colors.place.playlists) { choosing = true }
-        Action(Icons.TrashServer, "Remove from server", colors.dangerText) { m.removeFeeds(picks.all.keys.toSet()); picks.close() }
+        Action(if (m.served) Icons.TrashServer else Icons.Trash, if (m.served) "Remove from server" else "Unfollow", colors.dangerText) { m.removeFeeds(picks.all.keys.toSet()); picks.close() }
     }
 }

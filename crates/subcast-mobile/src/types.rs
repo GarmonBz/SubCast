@@ -1102,6 +1102,16 @@ pub enum SubCastError {
     Other { reason: String },
 }
 
+/// What came along from a MinusPod server.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Brought {
+    pub podcasts: u32,
+    /// Podcasts that could not be brought.
+    pub failed: u32,
+    /// Episodes that got a star, their place or a played mark.
+    pub episodes: u32,
+}
+
 impl From<core::Error> for SubCastError {
     fn from(e: core::Error) -> Self {
         let reason = e.to_string().trim_end().to_owned();

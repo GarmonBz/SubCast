@@ -763,6 +763,9 @@ impl Client {
     /// Which episodes can be played before the server is done with them. An older server has no
     /// such thing.
     pub async fn early_rules(&self) -> Result<EarlyRules> {
+        if !self.has_server() {
+            return Ok(EarlyRules::default());
+        }
         let all: Value = json(self.request(Method::GET, &["settings"])).await?;
         Ok(EarlyRules::read(&all))
     }

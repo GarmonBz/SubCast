@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.net.toUri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -20,19 +21,39 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import app.subcast.core.Cut
 import app.subcast.core.CutKind
+import app.subcast.core.EpisodeKey
 import app.subcast.core.Recuts
 import app.subcast.core.Redo
 import app.subcast.core.SubCastException
+import java.io.IOException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Reads from the web. The token goes to the MinusPod server and nowhere else. */
 @OptIn(UnstableApi::class)
-fun Model.http(): DataSource.Factory = ResolvingDataSource.Factory(DefaultHttpDataSource.Factory().setUserAgent("SubCast")) { spec ->
-    val server = settings.server
-    val token = if (server.isNotEmpty() && spec.uri.toString().startsWith("$server/")) settings.token(server) else ""
-    if (token.isEmpty()) spec else spec.withAdditionalHeaders(mapOf("Authorization" to "Bearer $token"))
+fun Model.http(): DataSource.Factory {
+    val home = ResolvingDataSource.Factory(DefaultHttpDataSource.Factory().setUserAgent("SubCast")) { spec ->
+        val server = settings.server
+        val token = if (server.isNotEmpty() && spec.uri.toString().startsWith("$server/")) settings.token(server) else ""
+        if (token.isEmpty()) spec else spec.withAdditionalHeaders(mapOf("Authorization" to "Bearer $token"))
+    }
+    // Publishers often lead on through several addresses, with and without https. No token is sent there.
+    val publishers = ResolvingDataSource.Factory(DefaultHttpDataSource.Factory().setUserAgent("SubCast").setAllowCrossProtocolRedirects(true)) { spec ->
+        spec.withUri(published(spec.uri) ?: throw IOException("This episode has no audio."))
+    }
+    return DataSource.Factory { (if (served) home else publishers).createDataSource() }
+}
+
+private const val PUBLISHED = "published"
+
+/** Stands for the audio at its publisher. The real address can hold a personal key, which other apps are not to see. */
+fun publishedUri(key: EpisodeKey): Uri = Uri.Builder().scheme(PUBLISHED).authority(key.slug).appendPath(key.episodeId).build()
+
+/** The real address of such a stand-in, any other address as it is, and null if there is none. */
+fun Model.published(uri: Uri): Uri? {
+    if (uri.scheme != PUBLISHED) return uri
+    return server?.streamUrl(EpisodeKey(uri.authority.orEmpty(), uri.lastPathSegment.orEmpty()))?.takeIf { it.isNotEmpty() }?.toUri()
 }
 
 val Cut.id get() = "${key.slug}/${key.episodeId}/$start/$end"

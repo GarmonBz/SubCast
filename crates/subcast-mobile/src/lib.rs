@@ -330,6 +330,11 @@ impl PhoneStore {
     pub fn server(&self, address: String, token: String) -> Result<Arc<Server>> {
         self.with(Client::new(&address, Token::new(&token))?)
     }
+
+    /// Podcasts straight from their publishers, with lists of their own.
+    pub fn publishers(&self) -> Result<Arc<Server>> {
+        self.with(Client::publishers(self.store.clone())?)
+    }
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -366,7 +371,8 @@ impl PhoneStore {
 
 const RELEASES_PER_FEED: u32 = 5;
 
-/// One MinusPod server and the lists that belong to it.
+/// Where the podcasts come from, and the lists that belong to it: one MinusPod server, or the
+/// publishers themselves.
 #[derive(uniffi::Object)]
 pub struct Server {
     client: Client,
@@ -384,9 +390,37 @@ pub struct Server {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl Server {
-    /// The address in its normal form.
+    /// The address in its normal form, or a fixed word without a server.
     pub fn address(&self) -> String {
         self.client.address().into()
+    }
+
+    /// Whether a MinusPod server does the work. Without one, all that is about it is left out.
+    pub fn has_server(&self) -> bool {
+        self.client.has_server()
+    }
+
+    /// Without a server the app looks for new episodes itself, so call this now and then. Only
+    /// podcasts that were last looked at longer ago than this are asked for.
+    pub async fn check_when_due(&self, minutes: u32) -> Result<Checked> {
+        let age = std::time::Duration::from_secs(u64::from(minutes) * 60);
+        Ok(self.client.check_when_due(age).await?.into())
+    }
+
+    /// How many podcasts of a MinusPod server are not followed here.
+    pub async fn still_to_bring(&self, from: Arc<Server>) -> Result<u32> {
+        let (there, here) = tokio::join!(from.client.feeds(), self.client.feeds());
+        Ok(core::still_to_bring(&there?, &here?) as u32)
+    }
+
+    /// Follows what a MinusPod server follows, with stars and progress where the episodes match.
+    pub async fn bring_along(&self, from: Arc<Server>) -> Result<Brought> {
+        let b = core::bring_along(&from.client, &self.store).await?;
+        Ok(Brought {
+            podcasts: b.podcasts,
+            failed: b.failed,
+            episodes: b.episodes,
+        })
     }
 
     /// Blank if the server has no password. Keep it encrypted, and never show or log it.
@@ -979,7 +1013,8 @@ impl Server {
         })
     }
 
-    /// Where the player streams an episode that is not on the phone. It needs the API token.
+    /// Where the player streams an episode that is not on the phone. A server needs the API token.
+    /// A publisher's address can hold a personal key, so never show or log it.
     pub fn stream_url(&self, key: EpisodeKey) -> String {
         self.client.stream_url(&key.slug, &key.episode_id)
     }

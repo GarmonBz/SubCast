@@ -334,3 +334,51 @@ async fn each_new_cut_is_told_of_once() {
         assert!(!s.cut_again(key("3")).await);
     }
 }
+
+#[tokio::test]
+async fn publishers_have_lists_of_their_own_and_podcasts_come_along() {
+    let web = MockServer::start().await;
+    let audio = format!("{}/a.mp3", web.uri());
+    let feed = format!(
+        "<rss><channel><title>Night Freight</title><item><title>The switchyard</title>\
+         <guid>g1</guid><pubDate>Thu, 24 Dec 2026 06:00:00 GMT</pubDate>\
+         <enclosure url=\"{audio}\" type=\"audio/mpeg\" length=\"3\"/></item></channel></rss>"
+    );
+    Mock::given(path("/feed"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(feed))
+        .mount(&web)
+        .await;
+    Mock::given(path("/a.mp3"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("abc", "audio/mpeg"))
+        .mount(&web)
+        .await;
+    Mock::given(path("/api/v1/feeds"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "feeds": [{
+            "slug": "night-freight", "title": "Night Freight",
+            "sourceUrl": format!("{}/feed", web.uri()),
+        }] })))
+        .mount(&web)
+        .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let at = |sub: &str| dir.path().join(sub).to_string_lossy().into_owned();
+    let library = PhoneStore::open(at("db"), at("episodes")).unwrap();
+    let server = library.server(web.uri(), "mp_x".into()).unwrap();
+    let own = library.publishers().unwrap();
+    assert!(server.has_server() && !own.has_server());
+    server.queue(listed("1"), false).unwrap();
+    assert!(own.lists().unwrap().up_next.is_empty());
+
+    assert_eq!(own.still_to_bring(server.clone()).await.unwrap(), 1);
+    let brought = own.bring_along(server.clone()).await.unwrap();
+    assert_eq!((brought.podcasts, brought.failed), (1, 0));
+    assert_eq!(own.still_to_bring(server.clone()).await.unwrap(), 0);
+
+    own.feeds().await.unwrap();
+    let new = own.new_releases().await.unwrap();
+    assert_eq!(new[0].state, EpisodeState::Ready);
+    assert_eq!(own.stream_url(new[0].key.clone()), audio);
+    // It was looked at just now.
+    assert_eq!(own.check_when_due(60).await.unwrap().new_episodes, 0);
+    assert_eq!(ids(&server.lists().unwrap().up_next), ["1"]);
+}

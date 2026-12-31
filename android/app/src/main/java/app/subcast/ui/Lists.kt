@@ -175,7 +175,7 @@ fun PodcastScreen(slug: String) {
                 Text(feed?.name ?: slug, Modifier.padding(top = 8.dp), fontSize = 22.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 val author = details.value?.author?.ifEmpty { null } ?: feed?.author.orEmpty()
                 if (author.isNotEmpty()) Text(author, color = colors.text2, textAlign = TextAlign.Center)
-                feed?.let { Text("${it.episodeCount} episodes, ${it.processedCount} without ads", color = colors.text3, fontSize = 13.sp) }
+                feed?.let { Text(if (m.served) "${it.episodeCount} episodes, ${it.processedCount} without ads" else episodes(it.episodeCount.toInt()), color = colors.text3, fontSize = 13.sp) }
             }
         }
         item {
@@ -209,12 +209,13 @@ fun PodcastScreen(slug: String) {
                     when {
                         current != null -> m.player.toggle()
                         newest != null -> m.player.play(newest.listed())
+                        !m.served -> m.tell("Nothing is left to play here.")
                         else -> m.tell("No episode without ads yet. Download one to have its ads removed.")
                     }
                 }
             }
         }
-        feed?.problem?.let { item { Text("The server could not refresh this podcast. $it", Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp), color = colors.dangerText, fontSize = 13.sp) } }
+        feed?.problem?.let { item { Text(if (m.served) "The server could not refresh this podcast. $it" else "This podcast could not be refreshed. $it", Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp), color = colors.dangerText, fontSize = 13.sp) } }
         details.value?.let { d ->
             item {
                 Column(Modifier.clickable { about = !about }.padding(16.dp, 12.dp)) {
@@ -264,7 +265,7 @@ private fun DownloadSheet(slug: String, close: () -> Unit) = ModalBottomSheet(cl
     }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
         Heading("Download to this phone", Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-        Text("Episodes that still have ads go through the server first and then download by themselves.", Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp), color = colors.text2, fontSize = 14.sp)
+        if (m.served) Text("Episodes that still have ads go through the server first and then download by themselves.", Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp), color = colors.text2, fontSize = 14.sp)
         for (n in listOf(1, 3, 5, 10)) Row(Modifier.fillMaxWidth().clickable { get(n) }.heightIn(50.dp).padding(horizontal = 16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
             Icon(Icons.Download, null, tint = colors.ok); Text(if (n == 1) "The newest episode" else "The newest $n episodes")
         }
@@ -348,7 +349,7 @@ fun EpisodeRow(e: Episode, picks: EpisodePicks, inPodcast: Boolean = false) {
             else Tool(Icons.Download, "Download ${e.title}", colors.ok) { m.fetch(e.listed(), ready, busy) }
             if (here && busy) Tool(Icons.Close, "Stop processing", colors.cut) { m.cancel(e.key) }
             else if (early && !busy) Tool(Icons.Scissors, if (e.state is EpisodeState.Failed) "Try to remove ads again" else "Remove ads on the server", colors.cut) { m.process(e) }
-            if (ready) Tool(Icons.TrashServer, "Delete from the server") { m.delete(listOf(e.key), fromServer = true) }
+            if (ready && m.served) Tool(Icons.TrashServer, "Delete from the server") { m.delete(listOf(e.key), fromServer = true) }
         }) {
         when {
             here -> PlayButton(e.listed(), art)

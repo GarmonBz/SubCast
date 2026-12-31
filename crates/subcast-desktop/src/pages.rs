@@ -67,7 +67,7 @@ fn choice<'a, T: PartialEq + Copy>(
 pub fn search(s: &Session) -> El<'_> {
     let f = &s.search;
     let words = f.text.trim();
-    let state = f.busy.then(|| t("Asking the server", 14, TEXT3));
+    let state = f.busy.then(|| t("Searching", 14, TEXT3));
     let head = header("Search", row![state]);
     if words.is_empty() {
         if f.before.is_empty() {
@@ -91,7 +91,7 @@ pub fn search(s: &Session) -> El<'_> {
         });
         return page(head, column![title, column(rows)].spacing(8).max_width(720));
     }
-    if youtube_link(words).is_some() {
+    if s.served() && youtube_link(words).is_some() {
         let look = Some(more(More::SearchNow));
         let look = btn("Look at this YouTube link", Kind::Primary, look);
         let hint =
@@ -105,7 +105,7 @@ pub fn search(s: &Session) -> El<'_> {
             Some(more(More::SearchNow)),
         );
         let hint = t(
-            "This is an address. If it is a podcast feed, you can add it to your server from there.",
+            "This is an address. If it is a podcast feed, you can add it from there.",
             15,
             TEXT2,
         );
@@ -368,7 +368,7 @@ pub fn playlist(s: &Session, id: i64) -> El<'_> {
         let hint = if p.rules.is_none() {
             "Right-click an episode, or tick some, and choose Add to playlist."
         } else if s.index.busy {
-            "The list of all episodes is still being read from your server."
+            "The list of all episodes is still being read."
         } else {
             "No episode fits its rules right now."
         };
@@ -627,6 +627,9 @@ pub fn stats(s: &Session) -> El<'_> {
         ("Skipping", all.skipped),
     ];
     let sum: f64 = saved.iter().map(|x| x.1).sum();
+    let saved = saved
+        .into_iter()
+        .filter(|x| x.1 > 0.0 || s.served() || x.0 != saved[0].0);
     let rows = saved.map(|(name, time)| {
         row![
             t(name, 15, TEXT).width(Fill),
@@ -735,12 +738,20 @@ fn activity(all: &Stats) -> El<'_> {
 pub fn settings(app: &App) -> El<'_> {
     let head = column![
         b("Settings", 28),
-        app.session.as_ref().map(crate::server_view::sides)
+        app.session
+            .as_ref()
+            .filter(|s| s.served())
+            .map(crate::server_view::sides)
     ]
     .spacing(14);
-    if let Some(s) = app.session.as_ref().filter(|s| s.server.front) {
+    if let Some(s) = app
+        .session
+        .as_ref()
+        .filter(|s| s.server.front && s.served())
+    {
         return page(head, crate::server_view::entrance(s));
     }
+    let served = app.session.as_ref().is_some_and(Session::served);
     let p = app.prefs;
     let set = move |change: &dyn Fn(&mut Prefs)| {
         let mut p = p;
@@ -805,8 +816,11 @@ pub fn settings(app: &App) -> El<'_> {
             .style(theme::panel(BG, 10.0))
             .into()
     };
-    let archive_hint = "An archived episode stays on the server and in its podcast. \
-                        Only the lists leave it out.";
+    let archive_hint = if served {
+        "An archived episode stays on the server and in its podcast. Only the lists leave it out."
+    } else {
+        "An archived episode stays in its podcast. Only the lists leave it out."
+    };
     // Going by sounds needs some that were marked in the podcast before.
     let all = Mode::ALL.into_iter().filter(|m| *m != Mode::CueOnly);
     let new_mode = pick_list(all.collect::<Vec<_>>(), Some(p.new_mode), |mode| {
@@ -816,6 +830,7 @@ pub fn settings(app: &App) -> El<'_> {
     .text_size(14)
     .width(236);
     let groups = column![
+        app.session.as_ref().map(crate::source::group),
         group(
             "Appearance",
             vec![
@@ -901,14 +916,14 @@ pub fn settings(app: &App) -> El<'_> {
                 ),
             ]
         ),
-        group(
+        served.then(|| group(
             "Podcasts you add",
             vec![setting(
                 "What to do",
                 "What your server does with podcasts that you add in this app.",
                 new_mode
             )]
-        ),
+        )),
         group(
             "Import and export",
             vec![setting(
@@ -929,7 +944,7 @@ pub fn settings(app: &App) -> El<'_> {
                 .spacing(8)
             )]
         ),
-        group(
+        served.then(|| group(
             "Connection",
             vec![setting(
                 "Address, sign-in and sync",
@@ -940,7 +955,7 @@ pub fn settings(app: &App) -> El<'_> {
                 ]
                 .spacing(8)
             )]
-        ),
+        )),
         row![
             t(concat!("SubCast ", env!("CARGO_PKG_VERSION")), 13, TEXT3),
             btn("Licences", Kind::Secondary, Some(go(Page::Licences))),

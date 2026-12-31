@@ -1,4 +1,4 @@
-use std::{fmt, path::Path, time::Duration};
+use std::{fmt, path::Path, sync::Arc, time::Duration};
 
 use reqwest::{
     Method, RequestBuilder, Response, StatusCode,
@@ -11,10 +11,12 @@ use url::Url;
 
 use crate::{
     Admission, BulkResult, Directory, Episode, EpisodeKey, EpisodePage, EpisodeQuery, Error, Feed,
-    FeedType, Found, Mode, ProcessingStatus, Redo, Result, Show, Sort, Spoken, Version,
+    FeedType, Found, Mode, ProcessingStatus, Redo, Result, Show, Sort, Spoken, Store, Version,
     details::{Chapter, Details, Segment, ShowDetails, chapter_image, read_feed},
     minuspod_sync,
     model::{ImportReport, LatestEpisode},
+    preview::publisher,
+    publishers::{PUBLISHERS, Publishers},
     remote::Piece,
     work_done::{self, RunLog},
 };
@@ -58,12 +60,14 @@ impl fmt::Debug for Token {
     }
 }
 
-/// A connection to one MinusPod server. Cheap to clone.
+/// Where the podcasts come from: a MinusPod server, or their publishers. Cheap to clone.
 #[derive(Debug, Clone)]
 pub struct Client {
     pub(crate) http: reqwest::Client,
     base: Url,
     token: Option<Token>,
+    /// Set if there is no server.
+    own: Option<Publishers>,
 }
 
 impl Client {
@@ -73,11 +77,47 @@ impl Client {
             http,
             base: parse_address(address)?,
             token,
+            own: None,
         })
+    }
+
+    /// Without a server: the app reads the publishers' feeds itself and keeps them in `store`.
+    pub fn publishers(store: Arc<Store>) -> Result<Self> {
+        Ok(Self {
+            http: http().read_timeout(ANSWER_TIMEOUT).build()?,
+            // Nothing can listen there. What only a server can do ends in `Error::NoServer`.
+            base: parse_address("http://127.0.0.1:0")?,
+            token: None,
+            own: Some(Publishers::new(store)),
+        })
+    }
+
+    /// Whether there is a MinusPod server, which cuts ads and has settings of its own. Without one
+    /// everything about that is left out.
+    pub fn has_server(&self) -> bool {
+        self.own.is_none()
+    }
+
+    /// When the app last looked for new episodes, in milliseconds since 1970. None if it never did,
+    /// or if a server does that.
+    pub fn last_checked(&self) -> Option<i64> {
+        self.own.as_ref()?.last_checked()
+    }
+
+    pub(crate) fn own(&self) -> Option<&Publishers> {
+        self.own.as_ref()
+    }
+
+    /// A problem with an episode's audio, in words that fit where it comes from.
+    pub(crate) fn in_words(&self, e: Error) -> Error {
+        if self.own.is_some() { publisher(e) } else { e }
     }
 
     /// The address in one normal form. Also the key that local downloads are filed under.
     pub fn address(&self) -> &str {
+        if self.own.is_some() {
+            return PUBLISHERS;
+        }
         self.base.as_str().trim_end_matches('/')
     }
 
@@ -89,6 +129,7 @@ impl Client {
     pub(crate) fn fresh(&self) -> Result<Self> {
         Ok(Self {
             http: http().read_timeout(ANSWER_TIMEOUT).build()?,
+            own: self.own.as_ref().map(Publishers::fresh),
             ..self.clone()
         })
     }
@@ -102,6 +143,9 @@ impl Client {
     }
 
     pub async fn feeds(&self) -> Result<Vec<Feed>> {
+        if let Some(own) = &self.own {
+            return own.feeds();
+        }
         #[derive(Deserialize)]
         struct Body {
             feeds: Vec<Feed>,
@@ -113,6 +157,9 @@ impl Client {
     /// The newest episodes of every podcast in one list, at most `per_feed` (1 to 20) of each.
     /// Each has its `feed_slug` set.
     pub async fn new_releases(&self, per_feed: u32) -> Result<Vec<Episode>> {
+        if let Some(own) = &self.own {
+            return own.new_releases(per_feed);
+        }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Row {
@@ -146,12 +193,18 @@ impl Client {
 
     /// The raw image, or None when the server has no artwork for the feed.
     pub async fn artwork(&self, slug: &str) -> Result<Option<Vec<u8>>> {
+        if let Some(own) = &self.own {
+            return own.artwork(&self.http, slug, None).await;
+        }
         image(self.get(&["feeds", slug, "artwork"])).await
     }
 
     /// The episode's own cover as a small image. The server answers with the feed's cover when
     /// the episode has none.
     pub async fn episode_artwork(&self, slug: &str, episode_id: &str) -> Result<Option<Vec<u8>>> {
+        if let Some(own) = &self.own {
+            return own.artwork(&self.http, slug, Some(episode_id)).await;
+        }
         let req = self.get(&["feeds", slug, "episodes", episode_id, "artwork"]);
         image(req.query(&[("size", "thumb")])).await
     }
@@ -187,6 +240,9 @@ impl Client {
         offset: u64,
         limit: u32,
     ) -> Result<EpisodePage> {
+        if let Some(own) = &self.own {
+            return own.episodes(query, offset, limit);
+        }
         let (by, dir) = match query.sort {
             Sort::Newest => ("published_at", "desc"),
             Sort::Oldest => ("published_at", "asc"),
@@ -206,6 +262,9 @@ impl Client {
 
     /// All that is known about a show and the episodes in its feed.
     pub async fn show_details(&self, feed: &Feed) -> Result<ShowDetails> {
+        if let Some(own) = &self.own {
+            return own.show_details(&feed.slug);
+        }
         let api = json::<Value>(self.get(&["feeds", &feed.slug])).await?;
         // Older servers do not know where ads fall.
         let places = json::<Value>(self.get(&["feeds", &feed.slug, "ad-distribution"])).await;
@@ -220,6 +279,13 @@ impl Client {
 
     /// One episode with its show notes, chapters and transcript.
     pub async fn episode_details(&self, feed: &Feed, id: &str) -> Result<(Episode, Details)> {
+        if let Some(own) = &self.own {
+            let key = EpisodeKey {
+                slug: feed.slug.clone(),
+                episode_id: id.to_owned(),
+            };
+            return own.episode_details(&self.http, &key).await;
+        }
         let api = json::<Value>(self.get(&["feeds", &feed.slug, "episodes", id])).await?;
         let mut details = Details::from_api(&api);
         details.server = work_done::episode(&api);
@@ -262,6 +328,9 @@ impl Client {
     /// When the server finished an episode, if that is one of the last things it did for the podcast.
     /// This asks far less of the server than all about the episode.
     pub async fn just_finished(&self, key: &EpisodeKey) -> Result<Option<String>> {
+        if self.own.is_some() {
+            return Ok(None);
+        }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Run {
@@ -354,16 +423,25 @@ impl Client {
         req: &listening_protocol::Request,
         device: &str,
     ) -> Result<listening_protocol::Answer> {
+        if self.own.is_some() {
+            return Err(Error::NotFound(String::new()));
+        }
         let sent = self.request(Method::POST, listening_protocol::PATH);
         let sent = sent.json(&minuspod_sync::request(req, device));
         Ok(json::<minuspod_sync::Theirs>(sent).await?.into())
     }
 
     pub async fn status(&self) -> Result<ProcessingStatus> {
+        if self.own.is_some() {
+            return Ok(ProcessingStatus::default());
+        }
         json(self.get(&["status"])).await
     }
 
     pub async fn admission(&self) -> Result<Admission> {
+        if self.own.is_some() {
+            return Ok(Admission { paused: false });
+        }
         json(self.get(&["status", "processing-admission"])).await
     }
 
@@ -374,6 +452,9 @@ impl Client {
     }
 
     pub async fn search(&self, query: &str) -> Result<Vec<Show>> {
+        if self.own.is_some() {
+            return Directory::new()?.search(query).await;
+        }
         #[derive(Deserialize)]
         struct Body {
             results: Vec<Show>,
@@ -387,6 +468,10 @@ impl Client {
 
     /// Searches the podcasts and episodes on the server, including what is said in them.
     pub async fn find(&self, words: &str) -> Result<Found> {
+        // `Store::find` knows all there is.
+        if self.own.is_some() {
+            return Ok(Found::default());
+        }
         #[derive(Deserialize)]
         struct ShowRow {
             slug: String,
@@ -441,6 +526,9 @@ impl Client {
     }
 
     pub async fn add_feed(&self, source_url: &str, mode: Mode) -> Result<()> {
+        if let Some(own) = &self.own {
+            return own.add(&self.http, source_url).await.map(drop);
+        }
         let mut body = json!({ "sourceUrl": source_url });
         if mode != Mode::default() {
             body["processingMode"] = json!(mode);
@@ -456,12 +544,18 @@ impl Client {
 
     /// Takes a podcast off the server, with everything the server made from it.
     pub async fn remove_feed(&self, slug: &str) -> Result<()> {
+        if let Some(own) = &self.own {
+            return own.remove(slug);
+        }
         done(self.request(Method::DELETE, &["feeds", slug])).await
     }
 
     /// The podcasts on the server as an OPML file, which other podcast apps can read. It has the
     /// publishers' own feed addresses.
     pub async fn export_opml(&self) -> Result<Vec<u8>> {
+        if let Some(own) = &self.own {
+            return own.export_opml();
+        }
         let req = self.get(&["feeds", "export-opml"]);
         let res = send(req.query(&[("mode", "original")]).timeout(REQUEST_TIMEOUT)).await?;
         Ok(res.bytes().await?.to_vec())
@@ -469,6 +563,9 @@ impl Client {
 
     /// Adds every podcast in an OPML file. Those already on the server are skipped.
     pub async fn import_opml(&self, file: &[u8]) -> Result<ImportReport> {
+        if let Some(own) = &self.own {
+            return own.import_opml(&self.http, file).await;
+        }
         // Unlikely enough to appear in a list of podcasts.
         const BOUNDARY: &str = "subcast-opml-7d1f0c52e9b84a36";
         let mut body = format!(
@@ -509,8 +606,16 @@ impl Client {
         .await
     }
 
-    /// Where a player can stream the ad-free audio. It has to send the API token as a bearer token.
+    /// Where a player can stream the audio: ad-free from a server, else from the publisher, whose
+    /// address can hold a personal key. A server has to get the API token as a bearer token.
     pub fn stream_url(&self, slug: &str, episode_id: &str) -> String {
+        if let Some(own) = &self.own {
+            let key = EpisodeKey {
+                slug: slug.to_owned(),
+                episode_id: episode_id.to_owned(),
+            };
+            return own.audio(&key).ok().flatten().unwrap_or_default();
+        }
         self.url(&["feeds", slug, "episodes", episode_id, "processed.mp3"])
             .into()
     }
@@ -537,6 +642,13 @@ impl Client {
         dest: &Path,
         progress: impl FnMut(u64, Option<u64>),
     ) -> Result<u64> {
+        if let Some(own) = &self.own {
+            let key = EpisodeKey {
+                slug: slug.to_owned(),
+                episode_id: episode_id.to_owned(),
+            };
+            return own.download(&self.http, &key, dest, progress).await;
+        }
         let mut res =
             send(self.get(&["feeds", slug, "episodes", episode_id, "processed.mp3"])).await?;
         save(&mut res, dest, progress).await
@@ -551,31 +663,13 @@ impl Client {
         from: u64,
         size: u64,
     ) -> Result<Piece> {
+        if let Some(own) = &self.own {
+            return own.piece(&self.http, key, from, size).await;
+        }
         let req = self.get(&["feeds", &key.slug, "episodes", &key.episode_id, file]);
         let range = format!("bytes={from}-{}", from + size - 1);
         let res = send(req.header(RANGE, range).timeout(REQUEST_TIMEOUT)).await?;
-        let whole = res.status() != StatusCode::PARTIAL_CONTENT;
-        // bytes 0-524287/44900000
-        let range = res.headers().get(CONTENT_RANGE);
-        let total = range
-            .and_then(|v| v.to_str().ok()?.rsplit('/').next()?.parse().ok())
-            .or(res.content_length());
-        let bytes = res.bytes().await?.to_vec();
-        let got = bytes.len() as u64;
-        let total = total.unwrap_or(got);
-        let expected = if whole {
-            total
-        } else {
-            size.min(total - from.min(total))
-        };
-        if got != expected {
-            return Err(Error::Truncated { got, expected });
-        }
-        Ok(Piece {
-            whole,
-            total,
-            bytes,
-        })
+        read_piece(res, from, size).await
     }
 
     async fn bulk(&self, slug: &str, action: &str, episode_ids: &[&str]) -> Result<BulkResult> {
@@ -604,6 +698,32 @@ impl Client {
             None => req,
         }
     }
+}
+
+/// The answer to a request for `size` bytes, beginning at `from`.
+pub(crate) async fn read_piece(res: Response, from: u64, size: u64) -> Result<Piece> {
+    let whole = res.status() != StatusCode::PARTIAL_CONTENT;
+    // bytes 0-524287/44900000
+    let range = res.headers().get(CONTENT_RANGE);
+    let total = range
+        .and_then(|v| v.to_str().ok()?.rsplit('/').next()?.parse().ok())
+        .or(res.content_length());
+    let bytes = res.bytes().await?.to_vec();
+    let got = bytes.len() as u64;
+    let total = total.unwrap_or(got);
+    let expected = if whole {
+        total
+    } else {
+        size.min(total - from.min(total))
+    };
+    if got != expected {
+        return Err(Error::Truncated { got, expected });
+    }
+    Ok(Piece {
+        whole,
+        total,
+        bytes,
+    })
 }
 
 /// Removes an unfinished download, including when the user cancels it.
@@ -669,7 +789,7 @@ pub(crate) async fn save(
     let mut file = tokio::fs::File::create(&part.0).await?;
     let mut got = 0;
     progress(0, expected);
-    while let Some(chunk) = res.chunk().await? {
+    while let Some(chunk) = res.chunk().await.map_err(Error::broken_off)? {
         file.write_all(&chunk).await?;
         got += chunk.len() as u64;
         progress(got, expected);

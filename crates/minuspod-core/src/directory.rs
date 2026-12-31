@@ -106,6 +106,27 @@ impl Directory {
             .collect())
     }
 
+    /// Podcasts by name or author. Those without a public feed are left out.
+    pub async fn search(&self, words: &str) -> Result<Vec<Show>> {
+        let query: String = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("media", "podcast")
+            .append_pair("limit", &CHART_SIZE.to_string())
+            .append_pair("term", words)
+            .finish();
+        let found: Lookup = self.get(&format!("/search?{query}")).await?;
+        let shows = found.results.into_iter().filter_map(|r| {
+            Some(Show {
+                feed_url: r.feed_url?,
+                title: r.collection_name,
+                author: r.artist_name,
+                category: r.primary_genre_name,
+                description: String::new(),
+                artwork_url: r.artwork_url600,
+            })
+        });
+        Ok(shows.collect())
+    }
+
     /// What a podcast is about and its episodes, straight from the publisher. The MinusPod server
     /// does not hear of it.
     pub async fn preview(&self, feed_url: &str) -> Result<Preview> {
@@ -190,4 +211,12 @@ struct Lookup {
 struct Found {
     collection_id: Option<u64>,
     feed_url: Option<String>,
+    #[serde(default)]
+    collection_name: String,
+    #[serde(default)]
+    artist_name: String,
+    #[serde(default)]
+    primary_genre_name: String,
+    #[serde(default)]
+    artwork_url600: String,
 }

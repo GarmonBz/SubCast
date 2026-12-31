@@ -41,6 +41,7 @@ class NewsWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         model.start.await()
         // What was played elsewhere is not wanted here any more.
         model.syncNow().join()
+        model.askPublishers()
         try { model.checkNews() } catch (_: SubCastException) { }
         if (model.server != null && model.feeds == null) model.loadFeeds()
         if (model.playlists.any { it.playlist.autoDownload > 0u }) model.refreshIndex()?.join()

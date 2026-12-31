@@ -79,6 +79,7 @@ import app.subcast.ui.SubCastTheme
 import app.subcast.ui.SyncScreen
 import app.subcast.ui.Ticking
 import app.subcast.ui.UpNextScreen
+import app.subcast.ui.WelcomeScreen
 import app.subcast.ui.Painted
 import app.subcast.ui.colors
 import app.subcast.ui.fade
@@ -163,7 +164,7 @@ class MainActivity : ComponentActivity() {
                     if (m.leaving.isNotEmpty()) Snackbar(
                         Modifier.padding(12.dp), containerColor = colors.raised, contentColor = colors.text,
                         action = { TextButton({ m.keepFeeds() }) { Text("Undo") } },
-                    ) { Text("Removing ${podcasts(m.leaving.size)} from the server.") }
+                    ) { Text("Removing ${podcasts(m.leaving.size)}${if (m.served) " from the server" else ""}.") }
                     m.dropped?.let {
                         Snackbar(Modifier.padding(12.dp), containerColor = colors.raised, contentColor = colors.text, action = { TextButton({ m.bringBack() }) { Text("Undo") } }) { Text(it.text) }
                     }
@@ -194,10 +195,10 @@ class MainActivity : ComponentActivity() {
             }
             val behind = if (of != null && connected) Modifier.background(fade(of)) else Modifier
             Box(Modifier.fillMaxSize().then(behind).then(if (screen == Screen.Player && connected) Modifier else Modifier.padding(inside))) {
-                if (!connected) ConnectScreen()
+                if (!connected) WelcomeScreen()
                 // Scroll positions and searches survive going deeper and back.
                 else saved.SaveableStateProvider(screen.toString()) { Show(screen) }
-                if (connected) m.shared?.let { ShareSheet(it) { m.shared = null } }
+                if (connected && m.served) m.shared?.let { ShareSheet(it) { m.shared = null } }
             }
         }
     }

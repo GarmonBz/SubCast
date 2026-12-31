@@ -423,7 +423,7 @@ impl App {
                 return self.call(|_| async {
                     let files = rfd::AsyncFileDialog::new()
                         .set_title("Add audio files")
-                        .add_filter("MP3 audio", &["mp3"])
+                        .add_filter("Audio", &["mp3", "m4a", "m4b", "mp4", "aac"])
                         .pick_files()
                         .await;
                     let files = files.unwrap_or_default().into_iter();

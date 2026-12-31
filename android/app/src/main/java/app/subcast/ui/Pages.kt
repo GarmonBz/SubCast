@@ -98,7 +98,7 @@ import app.subcast.megabytes
 import java.util.Locale
 import kotlinx.coroutines.launch
 
-/** The first page, and the way back in when the server refuses the saved token. */
+/** Where a server is connected, and the way back in when the server refuses the saved token. */
 @Composable
 fun ConnectScreen() {
     val m = model
@@ -120,7 +120,7 @@ fun ConnectScreen() {
         }
     }
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(24.dp), Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
-        Title(if (m.server == null) "Connect your MinusPod" else "Sign in again")
+        Title(if (m.server == null || !m.served) "Connect your MinusPod" else "Sign in again")
         Text("Podcasts, episodes and ad cuts come straight from your own server.", color = colors.text2)
         AddressAndSecret(address, secret, if (byToken) "API token" else "Password", "192.168.1.20:8000", { address = it }, { secret = it }, ::connect)
         Text(
@@ -263,9 +263,9 @@ fun EpisodeScreen(e: Listed) {
                         Do(Icons.Next, "Play next", colors.place.upNext) { m.queue(now, true) }
                         if (here && busy) Do(Icons.Close, "Stop", colors.cut, "Stop processing") { m.cancel(e.key) }
                         else if (early && !busy) Do(Icons.Scissors, "Process", colors.cut, "Remove ads on the server") { m.process(episode) }
-                        if (ready && !busy) Do(Icons.Sync, "Redo cuts", colors.cut) { redoing = true }
+                        if (ready && !busy && m.served) Do(Icons.Sync, "Redo cuts", colors.cut) { redoing = true }
                         if (file != null) Do(Icons.Trash, "Off phone", colors.dangerText, "Delete from phone") { m.delete(listOf(e.key), fromServer = false) }
-                        if (ready) Do(Icons.TrashServer, if (file != null) "Off server" else "Delete", colors.dangerText, "Delete from server") { m.delete(listOf(e.key), fromServer = true) }
+                        if (ready && m.served) Do(Icons.TrashServer, if (file != null) "Off server" else "Delete", colors.dangerText, "Delete from server") { m.delete(listOf(e.key), fromServer = true) }
                     }
                     HorizontalDivider(color = colors.line)
                 }
@@ -491,7 +491,7 @@ class Adding(private val m: app.subcast.Model) {
     fun add(url: String, title: String) {
         now.add(url)
         m.ask {
-            try { it.addFeed(url); m.loadFeeds(); m.tell("$title is now on your MinusPod server") } finally { now.remove(url) }
+            try { it.addFeed(url); m.loadFeeds(); m.tell(if (m.served) "$title is now on your MinusPod server" else "You follow $title now") } finally { now.remove(url) }
         }
     }
 }
@@ -526,19 +526,21 @@ fun ProfileScreen() = Column(Modifier.verticalScroll(rememberScrollState())) {
     Top("Profile", back = false) { Press(Icons.Search, "Search") { m.open(Screen.Search) } }
     val saved = m.lists.downloads.filter { !it.key.isFile }
     val files = m.lists.downloads.size - saved.size
-    Way(Icons.Stats, c.stats, "Statistics", "Listening time and time saved") { m.open(Screen.Stats) }
+    Way(Icons.Stats, c.stats, "Statistics", if (m.served) "Listening time and time saved" else "Listening time") { m.open(Screen.Stats) }
     Way(Icons.History, c.history, "History", "What you have listened to") { m.open(Screen.History) }
     Way(Icons.Phone, colors.ok, "Downloads", "${episodes(saved.size)}, ${megabytes(saved.sumOf { it.bytes.toLong() })}") { m.open(Screen.Downloads) }
     Way(Icons.File, c.files, "My files", if (files == 0) "Audio files of your own" else if (files == 1) "1 file" else "$files files") { m.open(Screen.Files) }
-    val jobs = m.status
-    Way(Icons.Server, c.server, "MinusPod server", jobs?.let { "${it.running.size} processing, ${it.waiting.size} waiting" }) { m.open(Screen.ServerJobs) }
-    LaunchedEffect(m.server) { m.review.look() }
-    Way(Icons.Scissors, colors.cut, "Cut review", when (val n = m.review.waiting) {
-        null -> "What the server took for ads"
-        0 -> "Nothing waits for you"
-        1 -> "1 passage waits for your decision"
-        else -> "$n passages wait for your decision"
-    }) { m.open(Screen.Cuts) }
+    if (m.served) {
+        val jobs = m.status
+        Way(Icons.Server, c.server, "MinusPod server", jobs?.let { "${it.running.size} processing, ${it.waiting.size} waiting" }) { m.open(Screen.ServerJobs) }
+        LaunchedEffect(m.server) { m.review.look() }
+        Way(Icons.Scissors, colors.cut, "Cut review", when (val n = m.review.waiting) {
+            null -> "What the server took for ads"
+            0 -> "Nothing waits for you"
+            1 -> "1 passage waits for your decision"
+            else -> "$n passages wait for your decision"
+        }) { m.open(Screen.Cuts) }
+    }
     Way(Icons.Sync, c.sync, "Sync", when (m.sync) {
         SyncState.Done -> "In sync with your other devices"
         SyncState.Unavailable -> "Off"
@@ -643,7 +645,8 @@ fun SyncScreen() {
                 SyncState.Unknown -> Text("Checking…", color = colors.text2)
             }
             Text("Positions, played marks, Up next, statistics, stars, bookmarks, playlists, history, folders and the playback settings of podcasts follow you to every device that runs SubCast. So do archived and deleted episodes. Downloads stay on this phone. Everything keeps working offline.", color = colors.text3)
-            if (service.isNotEmpty() && !resting) {
+            if (service.isNotEmpty() && !resting && !m.served) Quiet("Stop using this service") { m.stopSyncService(); service = "" }
+            else if (service.isNotEmpty() && !resting) {
                 Text("Sync without this service", Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold)
                 Text("MinusPod 2.107.1 and newer can sync by itself, with the sign-in you already have. The first time, this phone sends it everything it knows. Switch all your devices: until then they do not see each other's changes. The service is kept, so that you can go back.", color = colors.text2)
                 problem?.let { Text(it, color = colors.dangerText) }
@@ -651,7 +654,7 @@ fun SyncScreen() {
                     scope.launch { busy = true; problem = m.switchToMinusPod(); resting = m.settings.syncResting; busy = false }
                 }
                 if (!busy) Quiet("Stop using this service") { m.stopSyncService(); service = "" }
-            } else if (service.isNotEmpty()) {
+            } else if (service.isNotEmpty() && m.served) {
                 Text("Your sync service", Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold)
                 Text("$service is no longer used on this phone. Let it run until all your devices have switched.", color = colors.text2)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -660,7 +663,8 @@ fun SyncScreen() {
                 }
             }
             else if (m.sync != SyncState.Done) {
-                Text("Your MinusPod does not keep progress itself. Update it to version 2.107.1 or newer, or run the SubCast sync service next to it and enter its address and token.", color = colors.text2)
+                Text(if (m.served) "Your MinusPod does not keep progress itself. Update it to version 2.107.1 or newer, or run the SubCast sync service next to it and enter its address and token."
+                    else "To sync without a MinusPod server, run the SubCast sync service somewhere and enter its address and token. The podcasts you follow do not sync yet, so follow them on each device.", color = colors.text2)
                 fun use() {
                     if (busy || address.isBlank()) return
                     scope.launch { busy = true; problem = m.useSyncService(address, token); service = m.settings.syncService; resting = false; busy = false }

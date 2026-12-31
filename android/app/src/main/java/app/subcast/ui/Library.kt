@@ -146,7 +146,7 @@ fun SearchScreen() {
             )
         }
         if (words.isEmpty()) return@Column LazyColumn {
-            if (before.isEmpty()) item { Problem("Finds your podcasts and episodes, what is said in them, and new podcasts.") }
+            if (before.isEmpty()) item { Problem(if (m.served) "Finds your podcasts and episodes, what is said in them, and new podcasts." else "Finds your podcasts and episodes, and new podcasts.") }
             else item {
                 Row(Modifier.padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Heading("Recent searches", Modifier.weight(1f))
@@ -159,10 +159,10 @@ fun SearchScreen() {
                 }
             }
         }
-        youtubeLink(words)?.let { return@Column LookUp(it) }
+        if (m.served) youtubeLink(words)?.let { return@Column LookUp(it) }
         if (isAddress(words)) return@Column LookAt(words)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
-            for (k in Kind.entries) {
+            for (k in Kind.entries) if (m.served || k != Kind.Spoken) {
                 val n = when (k) { Kind.Episodes -> found.size; Kind.Spoken -> spoken.size; else -> 0 }
                 Chip(if (n > 0) "${k.title} ($n)" else k.title, kind == k) { kind = k }
             }
@@ -207,7 +207,7 @@ fun SearchScreen() {
                     Kind.Episodes -> found.isEmpty()
                     Kind.Spoken -> spoken.isEmpty()
                 }
-                if (r?.busy == true) item { if (nothing) Waiting() else Text("Asking the server…", Modifier.padding(16.dp), color = colors.text3, fontSize = 13.sp) }
+                if (r?.busy == true) item { if (nothing) Waiting() else Text(if (m.served) "Asking the server…" else "Searching…", Modifier.padding(16.dp), color = colors.text3, fontSize = 13.sp) }
                 else if (nothing && r != null) item { Problem("Nothing found. Check the spelling, or try fewer words.") }
             }
         }
@@ -304,7 +304,7 @@ fun PlaylistScreen(id: Long) {
                     else if (shown.isEmpty()) item {
                         Problem(when {
                             p.rules == null -> "Hold an episode, or select several, and choose “Add to playlist”."
-                            m.indexing -> "The list of all episodes is still being read from your server."
+                            m.indexing -> "The list of all episodes is still being read${if (m.served) " from your server" else ""}."
                             else -> "No episode fits its rules right now."
                         })
                     }
@@ -343,13 +343,13 @@ fun EditPlaylistScreen(screen: Screen.EditPlaylist) {
                     for ((d, title) in listOf(null to "All", true to "On this phone", false to "Not on this phone")) Chip(title, r.downloaded == d) { rule(r.copy(downloaded = d)) }
                 }
                 Toggle("Only starred", null, r.starred) { rule(r.copy(starred = it)) }
-                Toggle("Only ready to play", "The ads are removed already", r.ready) { rule(r.copy(ready = it)) }
+                if (m.served) Toggle("Only ready to play", "The ads are removed already", r.ready) { rule(r.copy(ready = it)) }
                 Group("Podcasts") {
                     Chip("All podcasts", r.podcasts.isEmpty()) { rule(r.copy(podcasts = emptyList())) }
                     for (f in m.feeds.orEmpty()) Chip(f.name, f.slug in r.podcasts) { rule(r.copy(podcasts = if (f.slug in r.podcasts) r.podcasts - f.slug else r.podcasts + f.slug)) }
                 }
             }
-            Group("Download by itself", "Only episodes whose ads are removed already.") {
+            Group("Download by itself", "Only episodes whose ads are removed already.".takeIf { m.served }) {
                 for (n in listOf(0, 3, 5, 10, 25)) Chip(if (n == 0) "Off" else "First $n", p.autoDownload.toInt() == n) { p = p.copy(autoDownload = n.toUInt()) }
             }
             Toggle("Show archived episodes", null, p.showArchived) { p = p.copy(showArchived = it) }
@@ -424,7 +424,7 @@ fun StatsScreen() {
                     val weight = if (bold) FontWeight.SemiBold else FontWeight.Normal
                     Text(name, Modifier.weight(1f), fontWeight = weight); Text(long(time), color = if (bold) colors.text else colors.text2, fontWeight = weight)
                 }
-                line("Ads removed by your server", s.ads)
+                if (m.served || s.ads > 0) line("Ads removed by your server", s.ads)
                 line("Playing faster", s.faster)
                 line("Trimming silence", s.trimmed)
                 line("Skipping", s.skipped)

@@ -40,6 +40,9 @@ class Art(private val model: Model) {
 
     fun ready(cover: Cover): Picture? = memory.get(cover)
 
+    /** The podcasts come from somewhere else now. */
+    fun forget() { memory.evictAll(); missing.clear() }
+
     suspend fun load(cover: Cover): Picture? {
         ready(cover)?.let { return it }
         if (cover in missing) return null

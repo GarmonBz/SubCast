@@ -80,7 +80,7 @@ fun ShowSettingsScreen(slug: String) = Column {
         }
         Card("Folder") { FolderChips(listOf(slug)) }
         Card("New episodes") {
-            Toggle("Notifications", "When an episode is ready without ads", s.notify) { if (it) notify(); set { copy(notify = it) } }
+            Toggle("Notifications", if (m.served) "When an episode is ready without ads" else "When there is a new episode", s.notify) { if (it) notify(); set { copy(notify = it) } }
             Toggle("Add to Up next", "At the end", s.queue) { set { copy(queue = it) } }
             Group("Download automatically", "Keeps the newest episodes on this phone and clears older ones that came by themselves. Starred and started ones stay.") {
                 for ((n, name) in listOf(0 to "Off", 1 to "Newest", 2 to "Newest 2", 3 to "Newest 3", 5 to "Newest 5")) Chip(name, s.download == n) { set { copy(download = n) } }
@@ -111,7 +111,7 @@ fun ShowSettingsScreen(slug: String) = Column {
                 for ((h, name) in listOf(null to "As in the settings", Show.NEVER to "Never", 0 to "At once", 24 to "After 1 day", 48 to "After 2 days", 168 to "After 1 week")) Chip(name, s.archive == h) { set { copy(archive = h) } }
             }
         }
-        Quiet("Remove from server", Modifier.fillMaxWidth().padding(horizontal = 16.dp), Icons.TrashServer, tint = colors.dangerText) { m.removeFeeds(setOf(slug)) }
+        Quiet(if (m.served) "Remove from server" else "Unfollow", Modifier.fillMaxWidth().padding(horizontal = 16.dp), if (m.served) Icons.TrashServer else Icons.Trash, tint = colors.dangerText) { m.removeFeeds(setOf(slug)) }
     }
 }
 
@@ -128,7 +128,7 @@ fun EachScreen(what: Auto) = Column {
     val all = feeds.isNotEmpty() && feeds.all { what.of(m.show(it.slug)) }
     Top(what.title) { if (feeds.isNotEmpty()) TextButton({ set(feeds.map { it.slug }, !all) }) { Text(if (all) "All off" else "All on") } }
     LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
-        item { Text(what.about, Modifier.padding(16.dp, 4.dp, 16.dp, 8.dp), color = colors.text2, fontSize = 14.sp) }
+        item { Text(what.about(m.served), Modifier.padding(16.dp, 4.dp, 16.dp, 8.dp), color = colors.text2, fontSize = 14.sp) }
         items(feeds, { it.slug }) { f ->
             val s = m.show(f.slug)
             val on = what.of(s)

@@ -59,6 +59,8 @@ enum class Auto(val title: String, val about: String) {
     Download("Automatic downloads", "Keeps the newest episodes on this phone, also while the app is closed."),
     Queue("Add to Up next", "New episodes line up at the end of Up next.");
 
+    fun about(served: Boolean) = if (this == Notify && !served) "Tells you when there is a new episode." else about
+
     fun of(s: Show) = when (this) { Notify -> s.notify; Download -> s.download > 0; Queue -> s.queue }
     fun set(s: Show, on: Boolean) = when (this) {
         Notify -> s.copy(notify = on)
@@ -69,6 +71,9 @@ enum class Auto(val title: String, val about: String) {
 
 /** The order of the podcasts. */
 enum class Order(val title: String) { Server("As on the server"), Name("Name"), Newest("Newest episode"), Played("Recently played") }
+
+/** Without a server there is no order of it. */
+fun Order.here(served: Boolean) = if (this == Order.Server && !served) Order.Name else this
 
 private fun moment(iso: String?): Long? = iso?.let {
     runCatching { OffsetDateTime.parse(it).toEpochSecond() }

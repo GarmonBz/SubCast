@@ -45,7 +45,7 @@ import app.subcast.episodes
 import app.subcast.length
 import java.time.OffsetDateTime
 
-/** A podcast that is not on the server yet, as its publisher describes it. */
+/** A podcast that is not followed yet, as its publisher describes it. */
 @Composable
 fun PreviewScreen(show: Show) {
     val m = model
@@ -81,7 +81,7 @@ fun PreviewScreen(show: Show) {
                 val there = adding.slug(show.feedUrl)
                 val busy = show.feedUrl in adding.now
                 if (there != null) Quiet("Open podcast", Modifier.padding(vertical = 8.dp), Icons.Check) { m.open(Screen.Podcast(there)) }
-                else Main(if (busy) "Adding…" else "Add to server", Modifier.padding(vertical = 8.dp), Icons.Add, enabled = !busy) { adding.add(show.feedUrl, title) }
+                else Main(if (busy) "Adding…" else if (m.served) "Add to server" else "Follow", Modifier.padding(vertical = 8.dp), Icons.Add, enabled = !busy) { adding.add(show.feedUrl, title) }
             }
         }
         if (about.isNotBlank()) item {

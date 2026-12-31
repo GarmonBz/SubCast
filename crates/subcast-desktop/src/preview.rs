@@ -201,7 +201,7 @@ pub fn preview(s: &Session) -> El<'_> {
         None if s.adding.contains(&show.feed_url) => btn("Adding", Kind::Primary, None),
         None => {
             let add = Event::AddFeed(show.feed_url.clone());
-            btn("Add to server", Kind::Primary, Some(Message::Ui(add)))
+            btn(s.add_label(), Kind::Primary, Some(Message::Ui(add)))
         }
     };
     let category = found
@@ -215,7 +215,15 @@ pub fn preview(s: &Session) -> El<'_> {
         line(by.join("  ·  "), 14, TEXT2, FONT),
         b(name, 28),
         container(add).padding([8, 0]),
-        there.map(|_| t("On your server", 13, TEXT3)),
+        there.map(|_| t(
+            if s.served() {
+                "On your server"
+            } else {
+                "You follow this"
+            },
+            13,
+            TEXT3
+        )),
     ]
     .width(Fill)
     .spacing(6);

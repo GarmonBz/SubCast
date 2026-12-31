@@ -158,7 +158,17 @@ pub mod place {
     pub const FILES: Color = Color::from_rgb8(0x7D, 0xAF, 0x3E);
     pub const SETTINGS: Color = super::TEXT2;
     pub const PROCESSING: Color = Color::from_rgb8(0x6A, 0x80, 0xE6);
+    pub const PUBLISHERS: Color = IN_PROGRESS;
     pub const SYNC: Color = Color::from_rgb8(0x2F, 0xA8, 0x76);
+}
+
+/// A framed part of a page.
+pub fn card(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(look(BG).into()),
+        border: Border::default().rounded(10).width(1).color(look(LINE)),
+        ..container::Style::default()
+    }
 }
 
 /// A menu item, whose icon has the colour. It lies on grey while its page is open.

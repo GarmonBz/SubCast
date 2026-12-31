@@ -11,6 +11,9 @@ pub enum Error {
     Video(String),
     #[error("That is not a valid server address. Try something like http://192.168.1.20:8000")]
     InvalidAddress,
+    /// Asked for something that only a MinusPod server can do.
+    #[error("This needs a MinusPod server.")]
+    NoServer,
     #[error("The server needs a valid API token. {0}")]
     Unauthorized(String),
     #[error("The server did not accept that password.")]
@@ -85,6 +88,10 @@ impl Error {
 
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
+        // Where a client without a server sends what it cannot do itself. Nothing leaves the device.
+        if e.url().is_some_and(|u| u.port() == Some(0)) {
+            return Self::NoServer;
+        }
         if e.is_decode() {
             return Self::Decode(e.without_url().to_string());
         }

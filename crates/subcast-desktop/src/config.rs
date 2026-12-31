@@ -2,8 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use minuspod_core::{Mode, Sort, Token};
+use minuspod_core::{Mode, PUBLISHERS, Sort, Token};
 use serde::{Deserialize, Serialize};
+
+use crate::source::Source;
 
 const NAME: &str = "SubCast";
 /// What the app was called at first. Its data and token are taken over.
@@ -13,8 +15,14 @@ const OLD_NAME: &str = "MinusPlay";
 struct Settings {
     #[serde(default)]
     server: Option<String>,
+    /// None in files from before there was a choice.
+    #[serde(default)]
+    source: Option<Source>,
     #[serde(default)]
     sync: Option<SyncService>,
+    /// The one for podcasts that come straight from the publishers.
+    #[serde(default)]
+    own_sync: Option<SyncService>,
     #[serde(default)]
     prefs: Prefs,
 }
@@ -185,6 +193,27 @@ pub fn load_server(dir: &Path) -> Option<String> {
     load(dir).server
 }
 
+/// None until the listener has chosen.
+pub fn load_source(dir: &Path) -> Option<Source> {
+    let saved = load(dir);
+    let server = saved.server.map(|_| Source::Server);
+    // A server that was forgotten cannot be the source.
+    match saved.source {
+        Some(Source::Publishers) => Some(Source::Publishers),
+        _ => server,
+    }
+}
+
+pub fn save_source(dir: &Path, source: Option<Source>) -> Result<(), String> {
+    save(
+        dir,
+        &Settings {
+            source,
+            ..load(dir)
+        },
+    )
+}
+
 pub fn load_prefs(dir: &Path) -> Prefs {
     let mut prefs = load(dir).prefs;
     // The file can be edited by hand.
@@ -206,7 +235,13 @@ pub fn save_prefs(dir: &Path, prefs: Prefs) -> Result<(), String> {
 /// The sync service that the user set up for this MinusPod server, and whether MinusPod's own sync
 /// has taken its place.
 pub fn load_sync(dir: &Path, server: &str) -> Option<(String, bool)> {
-    let sync = load(dir).sync.filter(|s| s.server == server);
+    let saved = load(dir);
+    let sync = if server == PUBLISHERS {
+        saved.own_sync
+    } else {
+        saved.sync
+    };
+    let sync = sync.filter(|s| s.server == server);
     sync.map(|s| (s.address, s.resting))
 }
 
@@ -216,7 +251,16 @@ pub fn save_sync(dir: &Path, server: &str, service: Option<(&str, bool)>) -> Res
         address: address.to_owned(),
         resting,
     });
-    save(dir, &Settings { sync, ..load(dir) })
+    let saved = load(dir);
+    let settings = if server == PUBLISHERS {
+        Settings {
+            own_sync: sync,
+            ..saved
+        }
+    } else {
+        Settings { sync, ..saved }
+    };
+    save(dir, &settings)
 }
 
 fn load(dir: &Path) -> Settings {

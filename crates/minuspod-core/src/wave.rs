@@ -21,7 +21,7 @@ use symphonia::core::{
 };
 use tokio::sync::Semaphore;
 
-use crate::{Client, EpisodeKey, Error, FILES, Result, Store, work_done};
+use crate::{Client, EpisodeKey, Error, FILES, Result, Store, only_sound::only_sound, work_done};
 
 /// As many columns as a wide window has room for.
 const COLUMNS: usize = 2400;
@@ -256,7 +256,7 @@ pub(crate) fn listen(
     kind: &str,
     mut on: impl FnMut(f32),
 ) -> Option<f64> {
-    let source = MediaSourceStream::new(source, Default::default());
+    let source = MediaSourceStream::new(only_sound(source)?, Default::default());
     let mut hint = Hint::new();
     hint.with_extension(kind);
     let found = symphonia::default::get_probe()
@@ -305,6 +305,9 @@ pub(crate) fn listen(
 impl Client {
     /// The shape of an episode without its ads. None if the server cannot tell any more.
     async fn wave(&self, key: &EpisodeKey) -> Result<Option<Wave>> {
+        if !self.has_server() {
+            return Ok(None);
+        }
         let episode: Value = self.episode_json(key).await?;
         let length = |name: &str| episode[name].as_f64().filter(|d| *d > 0.0);
         let Some(before) = length("originalDuration") else {

@@ -173,7 +173,7 @@ fun ShareSheet(e: Listed, at: Double, close: () -> Unit) = ModalBottomSheet(clos
         Heading("Share", Modifier.padding(16.dp, 8.dp))
         Line(Icons.Link, "This episode") { close(); m.shareLink(e.key) }
         Line(Icons.Bookmark, "This episode at ${clock(here)}") { close(); m.shareLink(e.key, here) }
-        Text("Sends the publisher's own page, so it works for people without your server. The time is that of the version without ads.", Modifier.padding(16.dp, 8.dp), color = colors.text2, fontSize = 13.sp)
+        Text(if (m.served) "Sends the publisher's own page, so it works for people without your server. The time is that of the version without ads." else "Sends the publisher's own page.", Modifier.padding(16.dp, 8.dp), color = colors.text2, fontSize = 13.sp)
     }
 }
 

@@ -233,7 +233,11 @@ pub fn panel<'a>(s: &'a Session, slug: &'a str, usual: Effects) -> El<'a> {
         rule(),
         setting(
             "Notifications",
-            "When an episode is ready without ads",
+            if s.served() {
+                "When an episode is ready without ads"
+            } else {
+                "When there is a new episode"
+            },
             notify
         ),
         setting("Add to Up next", "At the end", queue),
