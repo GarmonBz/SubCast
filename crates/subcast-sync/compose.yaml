@@ -1,5 +1,6 @@
 services:
   subcast-sync:
+    image: subcast-sync
     build:
       context: ../..
       dockerfile: crates/subcast-sync/Dockerfile

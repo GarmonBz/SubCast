@@ -1901,6 +1901,33 @@ fn sync_explains_itself_and_asks_for_the_service_only_when_needed() {
 }
 
 #[test]
+fn without_a_server_personal_podcasts_are_shared_only_when_asked_for() {
+    use crate::sync::SyncEvent;
+    let (mut app, _dir) = own_app();
+    let service = Client::new("127.0.0.1:1", None).unwrap();
+    let _ = app.event(Event::Sync(SyncEvent::Tried(service, Ok(None))));
+    let _ = app.event(Event::Open(Page::Sync));
+    assert!(ui(&app).find("In sync").is_ok() && ui(&app).find("Share too").is_err());
+    app.session.as_mut().unwrap().sync.held_back = 2;
+    assert!(ui(&app).find("2 podcasts only on this PC").is_ok());
+    shot_sync(&app, "sync-held-back");
+    click(&mut app, "Share too");
+    let s = app.session.as_ref().unwrap();
+    assert!(s.sync.busy && s.sync.held_back == 0);
+
+    // A podcast that another device left goes here too.
+    let db = app.store.clone().unwrap();
+    let before = app.session.as_ref().unwrap().podcasts_version.clone();
+    let own = Client::publishers(db).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let slug = app.session.as_ref().unwrap().feeds[0].slug.clone();
+    rt.block_on(own.remove_feed(&slug)).unwrap();
+    let _ = app.event(Event::Sync(SyncEvent::Finished(Ok(Some(vec![])))));
+    let s = app.session.as_ref().unwrap();
+    assert!(s.podcasts_version != before && s.rechecking);
+}
+
+#[test]
 fn sync_moves_to_minuspod_and_back() {
     use crate::sync::{State as Syncing, SyncEvent};
     let (mut app, _dir) = app();

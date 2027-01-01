@@ -562,8 +562,7 @@ fn sync(s: &Session) -> El<'_> {
         (State::Unavailable, _) if !s.served() => (
             "Only on this PC",
             "To sync without a MinusPod server, run the SubCast sync service somewhere and enter its \
-             address and token below. The podcasts you follow do not sync yet, so follow them on \
-             each device."
+             address and token below."
                 .into(),
         ),
         (State::Unavailable, _) => (
@@ -594,6 +593,14 @@ fn sync(s: &Session) -> El<'_> {
     let status = column![
         b(title, 17).color(look(color)),
         t(text, 14, TEXT2),
+        (!s.served() && service.is_some()).then(|| {
+            let text = if f.held_back > 0 {
+                "The other podcasts you follow are the same on all devices."
+            } else {
+                "The podcasts you follow are the same on all devices."
+            };
+            t(text, 14, TEXT3)
+        }),
         t(
             "Positions, played marks, Up next, statistics, stars, bookmarks, playlists and history follow \
              you to every device that runs SubCast. So do archived and deleted episodes. Downloads stay on this PC. \
@@ -610,7 +617,26 @@ fn sync(s: &Session) -> El<'_> {
             Kind::Secondary,
             free(SyncEvent::TurnOff),
         );
-        return page(head, column![status, off].spacing(28).max_width(560));
+        let held = (f.held_back > 0).then(|| {
+            column![
+                b(
+                    format!(
+                        "{} only on this PC",
+                        format::count(f.held_back as usize, "podcast")
+                    ),
+                    15
+                ),
+                t(
+                    "The address seems to be for you alone, as with podcasts you pay for. Shared, it is \
+                     kept in your sync service, where its key can be read.",
+                    14,
+                    TEXT2
+                ),
+                btn("Share too", Kind::Secondary, free(SyncEvent::ShareAll)),
+            ]
+            .spacing(12)
+        });
+        return page(head, column![status, held, off].spacing(28).max_width(560));
     }
     if service.is_some() {
         let switch = column![

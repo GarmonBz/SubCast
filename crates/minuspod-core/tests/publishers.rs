@@ -284,6 +284,14 @@ async fn what_needs_a_server_says_so_and_no_key_shows() {
     assert!(client.trouble().await.unwrap().is_empty());
     assert_eq!(client.cuts(CutKind::Held, 1).await.unwrap().waiting, 0);
     assert!(!format!("{client:?}").contains("rss"));
+    // Nobody else hears of an address that is looked for.
+    let asked = server.received_requests().await.unwrap().len();
+    let with_server = Client::new(&server.uri(), None).unwrap();
+    for c in [&client, &with_server] {
+        let found = c.search("https://a.test/rss?auth=moon").await;
+        assert!(found.unwrap().is_empty());
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), asked);
 }
 
 #[tokio::test]

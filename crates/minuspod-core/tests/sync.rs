@@ -1,8 +1,8 @@
 //! Two devices share their progress through the real sync service.
 
 use minuspod_core::{
-    Client, EpisodeInfo, EpisodeKey, Error, FILES, ListSort, Listened, Mark, Playlist, Sound,
-    Store, Token, Version, sync,
+    Client, EpisodeInfo, EpisodeKey, Error, FILES, ListSort, Listened, Mark, Mode, PUBLISHERS,
+    Playlist, Sound, Store, Token, Version, sync,
 };
 use subcast_sync::{Library, router};
 use tempfile::TempDir;
@@ -519,4 +519,133 @@ async fn an_emptied_service_gets_the_things_again() {
     let phone = Device::new(&other);
     round(&[&moved, &phone]).await;
     assert_eq!(phone.store.marked(POD, Mark::Starred).unwrap(), [key("1")]);
+}
+
+/// A device that reads the publishers' feeds itself.
+struct Reader {
+    store: std::sync::Arc<Store>,
+    own: Client,
+    service: Client,
+}
+
+impl Reader {
+    fn new(address: &str) -> Self {
+        let store = std::sync::Arc::new(Store::in_memory().unwrap());
+        Self {
+            own: Client::publishers(store.clone()).unwrap(),
+            service: Client::new(address, Token::new(TOKEN)).unwrap(),
+            store,
+        }
+    }
+
+    async fn sync(&self) {
+        sync(&self.service, &self.store, PUBLISHERS).await.unwrap();
+    }
+
+    async fn add(&self, url: &str) {
+        self.own.add_feed(url, Mode::default()).await.unwrap();
+        // So that two changes never have the same time.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    async fn names(&self) -> Vec<String> {
+        let all = self.own.feeds().await.unwrap();
+        all.iter().map(|f| f.name().to_owned()).collect()
+    }
+}
+
+/// Feeds with one episode each, at any address that starts with their name.
+async fn publisher() -> wiremock::MockServer {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path_regex};
+    let server = MockServer::start().await;
+    for name in ["Yard", "Fog", "Salt"] {
+        let text = format!(
+            "<rss><channel><title>{name}</title><item><guid>1</guid><title>First of {name}</title>\
+             <enclosure url=\"https://a.test/1.mp3\"/></item></channel></rss>"
+        );
+        Mock::given(path_regex(format!("^/{name}")))
+            .respond_with(ResponseTemplate::new(200).set_body_string(text))
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+#[tokio::test]
+async fn podcasts_without_a_server_are_followed_on_all_devices() {
+    let ((address, _dir), web) = (service().await, publisher().await);
+    let (pc, phone) = (Reader::new(&address), Reader::new(&address));
+    let url = |name: &str| format!("{}/{name}", web.uri());
+    // Both had podcasts before, one of them the same.
+    pc.add(&url("Yard")).await;
+    pc.add(&url("Fog")).await;
+    phone.add(&url("Fog/")).await;
+    phone.add(&url("Salt")).await;
+    let before = phone.store.podcasts_version(PUBLISHERS).unwrap();
+    for d in [&pc, &phone, &pc] {
+        d.sync().await;
+    }
+    for d in [&pc, &phone] {
+        assert_eq!(d.names().await, ["Fog", "Salt", "Yard"]);
+        assert!(!d.store.has_unsynced(PUBLISHERS).unwrap());
+    }
+    assert_ne!(phone.store.podcasts_version(PUBLISHERS).unwrap(), before);
+
+    // The new one is read at the next look, although the others were read just now.
+    let hour = std::time::Duration::from_secs(3600);
+    let found = phone.own.check_when_due(hour).await.unwrap();
+    assert_eq!((found.new, found.failed), (1, 0));
+    let new = phone.own.new_releases(5).await.unwrap();
+    assert!(new.iter().any(|e| e.title == "First of Yard"));
+
+    // Leaving one is for all devices too, and it can come back.
+    let feeds = phone.own.feeds().await.unwrap();
+    let fog = &feeds.iter().find(|f| f.name() == "Fog").unwrap().slug;
+    phone.own.remove_feed(fog).await.unwrap();
+    assert!(phone.store.has_unsynced(PUBLISHERS).unwrap());
+    phone.sync().await;
+    pc.sync().await;
+    assert_eq!(pc.names().await, ["Salt", "Yard"]);
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    pc.add(&url("Fog")).await;
+    pc.sync().await;
+    phone.sync().await;
+    assert_eq!(phone.names().await, ["Fog", "Salt", "Yard"]);
+}
+
+#[tokio::test]
+async fn a_personal_address_is_shared_only_when_asked_for() {
+    let ((address, _dir), web) = (service().await, publisher().await);
+    let (pc, phone) = (Reader::new(&address), Reader::new(&address));
+    pc.add(&format!("{}/Yard?auth=moon", web.uri())).await;
+    pc.add(&format!("{}/Fog", web.uri())).await;
+    let all = async || {
+        pc.sync().await;
+        phone.sync().await;
+    };
+    all().await;
+    assert_eq!(phone.names().await, ["Fog"]);
+    assert_eq!(pc.store.held_back(PUBLISHERS).unwrap(), 1);
+    assert!(!pc.store.has_unsynced(PUBLISHERS).unwrap());
+
+    pc.store.share_held_back(PUBLISHERS).unwrap();
+    all().await;
+    all().await;
+    for d in [&pc, &phone] {
+        assert_eq!(d.names().await, ["Fog", "Yard"]);
+        assert_eq!(d.store.held_back(PUBLISHERS).unwrap(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_server_and_the_publishers_do_not_mix() {
+    let ((address, _dir), web) = (service().await, publisher().await);
+    let (own, with_server) = (Reader::new(&address), Reader::new(&address));
+    own.add(&format!("{}/Yard", web.uri())).await;
+    own.sync().await;
+    own.sync().await;
+    sync(&with_server.service, &with_server.store, POD)
+        .await
+        .unwrap();
+    assert!(with_server.names().await.is_empty());
 }

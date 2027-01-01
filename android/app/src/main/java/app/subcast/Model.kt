@@ -685,6 +685,7 @@ class Model(val app: Application) {
             loadFeeds()
             changes++
             putInFolder(gone, null)
+            syncSoon()
             problem?.let { throw it }
             val kept = if (lists.downloads.any { it.key.slug in gone }) " Episodes you downloaded stay on this phone." else ""
             tell("Removed ${podcasts(gone.size)}${if (s.hasServer()) " from the server" else ""}.$kept")
@@ -1250,6 +1251,16 @@ class Model(val app: Application) {
         syncNow()
     }
 
+    /** Podcasts that stay on this phone, because their address seems to hold a personal key. */
+    var heldBack by mutableStateOf(0)
+        private set
+
+    fun shareHeldBack() = ask { s ->
+        withContext(database) { s.shareHeldBack() }
+        heldBack = 0
+        syncNow()
+    }
+
     fun stopSyncService() {
         settings.saveToken(settings.syncService, "")
         settings.syncService = ""
@@ -1258,6 +1269,9 @@ class Model(val app: Application) {
         sync = SyncState.Unknown
         syncNow()
     }
+
+    /** For changes that the other devices should see soon. */
+    fun syncSoon() { syncWanted.trySend(Unit) }
 
     fun syncNow(): Job {
         syncing?.takeIf { it.isActive }?.let { return it }
@@ -1285,6 +1299,7 @@ class Model(val app: Application) {
     }
 
     private suspend fun follow(changed: List<EpisodeKey>?) {
+        heldBack = server?.let { s -> withContext(database) { runCatching { s.heldBack() }.getOrNull() } }?.toInt() ?: 0
         if (changed == null) return
         exchanged++
         val before = lists.archived.toSet()
@@ -1292,7 +1307,7 @@ class Model(val app: Application) {
         reload()
         if (lists.archived.any { it !in before }) removals++
         val version = server?.let { s -> withContext(database) { runCatching { s.podcastsVersion() }.getOrNull() } }
-        if (version != podcastsVersion) { podcastsVersion = version; loadFeeds() }
+        if (version != podcastsVersion) { podcastsVersion = version; loadFeeds(); changes++; scope.launch { askPublishers() } }
         archiveOld()
         reload()
         // What plays here right now is never moved.

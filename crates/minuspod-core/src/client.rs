@@ -451,7 +451,12 @@ impl Client {
         json(req.json(&json!({ "paused": paused }))).await
     }
 
+    /// Podcasts in a public directory. An address finds nothing there, and it can hold a personal key,
+    /// so it is not sent.
     pub async fn search(&self, query: &str) -> Result<Vec<Show>> {
+        if query.contains("://") {
+            return Ok(Vec::new());
+        }
         if self.own.is_some() {
             return Directory::new()?.search(query).await;
         }

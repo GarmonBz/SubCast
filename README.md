@@ -77,14 +77,14 @@ They also say what happens to your corrections when an episode is processed agai
 - `crates/subcast-desktop`: the iced app.
 - `crates/subcast-mobile`: `minuspod-core` for Kotlin, through UniFFI.
 - `android`: the Android app, in Kotlin with Compose and Media3.
-- `crates/subcast-sync`: optional service that syncs progress between devices, for Docker. Only for a
-  MinusPod older than 2.107.1, as newer ones sync by themselves. Its
+- `crates/subcast-sync`: optional service that syncs progress between devices, for Docker. For a
+  MinusPod older than 2.107.1, as newer ones sync by themselves, and for apps without a server. Its
   [README](crates/subcast-sync/README.md) says how to run it.
 - `crates/listening-protocol`: what the app and the service say to each other
   ([description](docs/listening-sync.md)).
 - `install-sync.cmd`: builds and starts that service on Windows with Docker Desktop, then shows its token.
 
-Version 0.2.2 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
+Version 0.2.3 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
 
     cargo run
     cargo test
@@ -144,7 +144,8 @@ along" copies the podcasts of the server, with stars and progress where the epis
   do is left out, and the ads stay in.
 - Publishers see the address of each device. The address of a private feed can hold a personal key, so the
   apps never show or log it.
-- The podcasts followed this way do not sync between devices. Progress does with the SubCast sync service.
+- The SubCast sync service keeps the followed podcasts, progress and everything else the same on all devices. A
+  podcast whose address seems to hold a personal key stays on its device until "Share too" on the Sync page is pressed.
 - Both apps play MP3, AAC and M4A. On Windows, HE-AAC (a kind for very low bit rates) sounds duller than it should,
   and xHE-AAC, Opus and surround sound do not play.
 
@@ -253,7 +254,7 @@ if it has the size and SHA-256 that GitHub lists.
 - Android: hands the APK to Android, which asks before it installs. The first time it also wants SubCast to be
   allowed to install apps. The APK must be signed with the same key as the installed one.
 
-A release therefore needs a tag like `v0.2.2` and files named `SubCast-Setup.exe`, `SubCast.exe` and
+A release therefore needs a tag like `v0.2.3` and files named `SubCast-Setup.exe`, `SubCast.exe` and
 `SubCast.apk`. For tests, build with `SUBCAST_TEST_UPDATES=http://127.0.0.1:18097` to ask another address, and
 never publish such a build. Version 0.1.2 and older do not have this button.
 
@@ -263,7 +264,7 @@ never publish such a build. Version 0.1.2 and older do not have this button.
 
 ```
 cargo build --release -p subcast-desktop
-ISCC /DVersion=0.2.2 installer\subcast.iss
+ISCC /DVersion=0.2.3 installer\subcast.iss
 ```
 
 `/DExe=` names the program file if it is not in `target\release`. The result is in `installer\Output`.

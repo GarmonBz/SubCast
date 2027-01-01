@@ -1300,6 +1300,16 @@ impl Server {
         Ok(self.store.podcasts_version(self.client.address())?)
     }
 
+    /// How many podcasts stay on this phone, because their address seems to hold a personal key.
+    pub fn held_back(&self) -> Result<u32> {
+        Ok(self.store.held_back(self.client.address())?)
+    }
+
+    /// Shares those with the other devices too.
+    pub fn share_held_back(&self) -> Result<()> {
+        Ok(self.store.share_held_back(self.client.address())?)
+    }
+
     pub fn has_unsynced(&self) -> Result<bool> {
         Ok(self.store.has_unsynced(self.client.address())?)
     }

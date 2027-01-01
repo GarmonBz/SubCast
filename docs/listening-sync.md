@@ -65,5 +65,7 @@ changed on it and gets what changed elsewhere.
   where there is nothing yet. `things` is optional like `heard`.
 - The thing `playing` with the id `now` is the episode that was started last on any device: `slug`, `episodeId`,
   `title`, `podcast` and `duration`. The others put it in their player, paused, if nothing plays there.
+- The thing `follow` is a podcast that is followed without a server. Its `id` is the slug, which is made from
+  the address, and `value` is `{"url": "...", "title": "..."}`. Null means that it was left on a device.
 - Errors have a JSON body with `error`: 400 for bad values, 401 for a bad token, 404 if the server does
   not have this feature, 429 with `Retry-After` when limited.

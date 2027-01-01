@@ -491,7 +491,7 @@ class Adding(private val m: app.subcast.Model) {
     fun add(url: String, title: String) {
         now.add(url)
         m.ask {
-            try { it.addFeed(url); m.loadFeeds(); m.tell(if (m.served) "$title is now on your MinusPod server" else "You follow $title now") } finally { now.remove(url) }
+            try { it.addFeed(url); m.syncSoon(); m.loadFeeds(); m.tell(if (m.served) "$title is now on your MinusPod server" else "You follow $title now") } finally { now.remove(url) }
         }
     }
 }
@@ -645,7 +645,15 @@ fun SyncScreen() {
                 SyncState.Unknown -> Text("Checking…", color = colors.text2)
             }
             Text("Positions, played marks, Up next, statistics, stars, bookmarks, playlists, history, folders and the playback settings of podcasts follow you to every device that runs SubCast. So do archived and deleted episodes. Downloads stay on this phone. Everything keeps working offline.", color = colors.text3)
-            if (service.isNotEmpty() && !resting && !m.served) Quiet("Stop using this service") { m.stopSyncService(); service = "" }
+            if (!m.served && service.isNotEmpty()) Text(if (m.heldBack > 0) "The other podcasts you follow are the same on all devices." else "The podcasts you follow are the same on all devices.", color = colors.text3)
+            if (service.isNotEmpty() && !resting && !m.served) {
+                if (m.heldBack > 0) {
+                    Text(if (m.heldBack == 1) "1 podcast only on this phone" else "${m.heldBack} podcasts only on this phone", Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold)
+                    Text("The address seems to be for you alone, as with podcasts you pay for. Shared, it is kept in your sync service, where its key can be read.", color = colors.text2)
+                    Quiet("Share too") { m.shareHeldBack() }
+                }
+                Quiet("Stop using this service") { m.stopSyncService(); service = "" }
+            }
             else if (service.isNotEmpty() && !resting) {
                 Text("Sync without this service", Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold)
                 Text("MinusPod 2.107.1 and newer can sync by itself, with the sign-in you already have. The first time, this phone sends it everything it knows. Switch all your devices: until then they do not see each other's changes. The service is kept, so that you can go back.", color = colors.text2)
@@ -664,7 +672,7 @@ fun SyncScreen() {
             }
             else if (m.sync != SyncState.Done) {
                 Text(if (m.served) "Your MinusPod does not keep progress itself. Update it to version 2.107.1 or newer, or run the SubCast sync service next to it and enter its address and token."
-                    else "To sync without a MinusPod server, run the SubCast sync service somewhere and enter its address and token. The podcasts you follow do not sync yet, so follow them on each device.", color = colors.text2)
+                    else "To sync without a MinusPod server, run the SubCast sync service somewhere and enter its address and token.", color = colors.text2)
                 fun use() {
                     if (busy || address.isBlank()) return
                     scope.launch { busy = true; problem = m.useSyncService(address, token); service = m.settings.syncService; resting = false; busy = false }

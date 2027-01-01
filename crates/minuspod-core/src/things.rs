@@ -11,11 +11,14 @@ use serde_json::{Value, json};
 use crate::{
     EpisodeKey, FILES, Playlist, Result, Store,
     library::{MOST, first_playlists, from_json, to_json},
+    publishers::{self, PUBLISHERS},
     store::now_ms,
     sync::{remember, to_julian, to_ms},
 };
 
 const STAR: &str = "star";
+/// A podcast that is followed without a server, with its address and title.
+const FOLLOW: &str = "follow";
 /// Done with. The value says whether the audio was also deleted from the server.
 const ARCHIVED: &str = "archived";
 /// Changes when a device adds or removes a podcast on the server.
@@ -93,13 +96,44 @@ impl Store {
 
     /// Tells the other devices to look at the server's podcasts again.
     pub fn podcasts_changed(&self, server: &str) -> Result<()> {
+        // Without a server the podcasts themselves are shared.
+        if server == PUBLISHERS {
+            return Ok(());
+        }
         let now = now_ms().to_string();
         self.save_setting(server, PODCASTS, "changed", Some(&now))
     }
 
     /// Another value means that a device has added or removed a podcast.
     pub fn podcasts_version(&self, server: &str) -> Result<Option<String>> {
+        if server == PUBLISHERS {
+            let sql = "SELECT group_concat(slug) FROM (SELECT slug FROM follows ORDER BY slug)";
+            return Ok(self.conn().query_row(sql, [], |r| r.get(0))?);
+        }
         Ok(self.settings(server, PODCASTS)?.remove("changed"))
+    }
+
+    /// How many podcasts other devices do not get, because their address seems to hold a personal key.
+    pub fn held_back(&self, server: &str) -> Result<u32> {
+        if server != PUBLISHERS {
+            return Ok(0);
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        Ok(held_back(&tx)?.len() as u32)
+    }
+
+    /// Shares those podcasts too. The listener has to have asked for it.
+    pub fn share_held_back(&self, server: &str) -> Result<()> {
+        if server != PUBLISHERS {
+            return Ok(());
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        for (slug, value) in held_back(&tx)? {
+            put(&tx, server, FOLLOW, &slug, Some(&value), now_ms())?;
+        }
+        Ok(tx.commit()?)
     }
 
     /// The episode that was started last, here or on another device.
@@ -253,6 +287,19 @@ pub(crate) fn compare(tx: &Transaction, server: &str) -> Result<()> {
     }
     deleted(tx, server, ARCHIVED, &there, since)?;
 
+    if server == PUBLISHERS {
+        let known: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM things WHERE server = ?1 AND kind = 'follow')",
+            [server],
+            |r| r.get(0),
+        )?;
+        let since = if known { now_ms() } else { 2 };
+        let held: HashSet<_> = held_back(tx)?.into_iter().map(|(slug, _)| slug).collect();
+        let mut all = follows(tx)?;
+        all.retain(|(slug, _)| !held.contains(slug));
+        present(tx, server, FOLLOW, all, since)?;
+    }
+
     let playlists = playlists(tx, server)?;
     let there: HashSet<_> = playlists.iter().map(|(uid, _)| uid.clone()).collect();
     for (uid, value) in playlists {
@@ -301,6 +348,27 @@ pub(crate) fn compare(tx: &Transaction, server: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn follows(tx: &Transaction) -> Result<Vec<(String, Value)>> {
+    let mut stmt = tx.prepare("SELECT slug, url, title FROM follows ORDER BY rowid")?;
+    let all = stmt.query_map([], |r| {
+        let (url, title): (String, String) = (r.get(1)?, r.get(2)?);
+        Ok((r.get(0)?, json!({ "url": url, "title": title })))
+    })?;
+    Ok(all.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The podcasts with a personal address that the listener has not agreed to share.
+fn held_back(tx: &Transaction) -> Result<Vec<(String, Value)>> {
+    let mut held = Vec::new();
+    for (slug, value) in follows(tx)? {
+        let personal = value["url"].as_str().is_some_and(publishers::is_personal);
+        if personal && current(tx, PUBLISHERS, FOLLOW, &slug)?.flatten().is_none() {
+            held.push((slug, value));
+        }
+    }
+    Ok(held)
 }
 
 /// Gives a name to whatever has none yet.
@@ -543,6 +611,15 @@ fn apply(tx: &Transaction, server: &str, t: &Thing) -> Result<()> {
                 )?;
             }
         }
+        (FOLLOW, value) if server == PUBLISHERS => match value {
+            Some(v) => publishers::follow(
+                tx,
+                &t.id,
+                v["url"].as_str().unwrap_or_default(),
+                v["title"].as_str().unwrap_or_default(),
+            )?,
+            None => publishers::leave(tx, &t.id)?,
+        },
         (BOOKMARK, None) => {
             let sql = "DELETE FROM bookmarks WHERE server = ?1 AND uid = ?2";
             tx.execute(sql, [server, &t.id])?;

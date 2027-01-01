@@ -114,6 +114,67 @@ fn web_address(text: &str) -> Option<Url> {
     (matches!(url.scheme(), "http" | "https") && url.has_host()).then_some(url)
 }
 
+/// Whether an address seems to be for one listener only, as with podcasts that are paid for. This is a
+/// guess: it knows the usual forms.
+pub(crate) fn is_personal(address: &str) -> bool {
+    const WORDS: [&str; 7] = [
+        "private",
+        "premium",
+        "subscriber",
+        "subscribers",
+        "member",
+        "members",
+        "patreon",
+    ];
+    const KEYS: [&str; 9] = [
+        "auth", "token", "key", "secret", "sig", "pass", "user", "email", "access",
+    ];
+    // Not ids with hyphens, which many public feeds have.
+    let random = |text: &str| {
+        let mut runs = text.split(|c: char| !c.is_ascii_alphanumeric());
+        runs.any(|r| {
+            r.len() >= 20
+                && r.bytes().any(|b| b.is_ascii_digit())
+                && r.bytes().any(|b| b.is_ascii_alphabetic())
+        })
+    };
+    let Ok(url) = Url::parse(address) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or_default().to_lowercase();
+    let path = url.path().to_lowercase();
+    let mut words = host.split('.').chain(path.split('/'));
+    !url.username().is_empty()
+        || url.password().is_some()
+        || words.any(|w| WORDS.contains(&w))
+        || random(url.path())
+        || url.query_pairs().any(|(name, value)| {
+            let name = name.to_lowercase();
+            KEYS.iter().any(|k| name.contains(k)) || random(&value)
+        })
+}
+
+/// Follows a podcast that another device follows. What is in it comes with the next check.
+pub(crate) fn follow(tx: &rusqlite::Transaction, slug: &str, url: &str, title: &str) -> Result<()> {
+    // Whatever does not fit together did not come from this app.
+    let Some(url) = web_address(url).filter(|u| slug_of(u) == slug) else {
+        return Ok(());
+    };
+    tx.execute(
+        "INSERT OR IGNORE INTO follows
+         (slug, url, title, artwork, details, etag, modified, checked_at)
+         VALUES (?1, ?2, ?3, '', '{}', '', '', 0)",
+        [slug, url.as_str(), title],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn leave(tx: &rusqlite::Transaction, slug: &str) -> Result<()> {
+    tx.execute("DELETE FROM published WHERE slug = ?1", [slug])?;
+    tx.execute("DELETE FROM follows WHERE slug = ?1", [slug])?;
+    Ok(())
+}
+
 fn read_json<T: Default + for<'de> Deserialize<'de>>(json: &str) -> T {
     // Text from another version that no longer fits is as good as none.
     serde_json::from_str(json).unwrap_or_default()
@@ -444,8 +505,7 @@ impl Publishers {
     pub(crate) fn remove(&self, slug: &str) -> Result<()> {
         let mut conn = self.store.conn();
         let tx = conn.transaction()?;
-        tx.execute("DELETE FROM published WHERE slug = ?1", [slug])?;
-        tx.execute("DELETE FROM follows WHERE slug = ?1", [slug])?;
+        leave(&tx, slug)?;
         Ok(tx.commit()?)
     }
 
@@ -675,4 +735,32 @@ fn escape(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_personal;
+
+    #[test]
+    fn addresses_for_one_listener_are_told_from_public_ones() {
+        for personal in [
+            "https://www.patreon.com/rss/show?auth=abc",
+            "https://ona:moon@a.test/rss",
+            "https://a.test/feed/podcast/12/private/0b7c.rss",
+            "https://subscribers.a.test/0b7c",
+            "https://a.test/feeds/h3k9vTq27XbLmPz84RwYc1",
+            "https://a.test/rss?id=h3k9vTq27XbLmPz84RwYc1",
+        ] {
+            assert!(is_personal(personal), "{personal}");
+        }
+        for public in [
+            "https://feeds.a.test/ABC1234567890",
+            "https://a.test/shows/the-history-of-the-1920s-in-america/rss",
+            "https://a.test/d/playlist/e73c998e-6e60-432f-8610-ae210140c5b1/podcast.rss",
+            "https://a.test/rss?format=mp3&page=1",
+            "not an address",
+        ] {
+            assert!(!is_personal(public), "{public}");
+        }
+    }
 }

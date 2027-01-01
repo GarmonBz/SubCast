@@ -39,6 +39,8 @@ pub struct Sync {
     pub form_error: Option<String>,
     /// Something changed here that other devices should know soon.
     pub wanted: bool,
+    /// Podcasts that stay on this PC, because their address seems to hold a personal key.
+    pub held_back: u32,
     quiet_until: Option<Instant>,
 }
 
@@ -65,6 +67,8 @@ pub enum SyncEvent {
     Switch,
     Switched(Outcome),
     GoBack,
+    /// Shares the podcasts with a personal address too.
+    ShareAll,
 }
 
 impl Sync {
@@ -105,6 +109,17 @@ impl App {
             return Task::none();
         };
         match event {
+            SyncEvent::ShareAll => {
+                let Some(db) = &self.store else {
+                    return Task::none();
+                };
+                if let Err(e) = db.share_held_back(s.client.address()) {
+                    self.problem(e);
+                    return Task::none();
+                }
+                s.sync.held_back = 0;
+                return self.sync_event(SyncEvent::Due);
+            }
             SyncEvent::Address(v) => s.sync.address = v,
             SyncEvent::Token(v) => s.sync.token = v,
             SyncEvent::Due => {
@@ -247,6 +262,9 @@ impl App {
             return Task::none();
         };
         s.sync.busy = false;
+        if let Some(db) = &self.store {
+            s.sync.held_back = db.held_back(s.client.address()).unwrap_or(0);
+        }
         let changed = match outcome {
             Ok(changed) => {
                 s.sync.state = State::Done;
@@ -310,7 +328,9 @@ impl App {
         s.lost_audio(&gone);
         self.show_released();
         if podcasts {
-            return self.call(|c| async move { Event::Feeds(c.feeds().await) });
+            let feeds = self.call(|c| async move { Event::Feeds(c.feeds().await) });
+            // Without a server, this app has to read the new ones itself.
+            return Task::batch([feeds, self.refresh_episodes(), self.check_when_due()]);
         }
         Task::none()
     }
