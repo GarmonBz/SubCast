@@ -259,6 +259,8 @@ class Model(val app: Application) {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 visible = true
+                // What the server does may have changed since.
+                statusWanted.trySend(Unit)
                 scope.launch { start.await(); updater.look(); syncNow().join(); askPublishers(); if (SystemClock.elapsedRealtime() - lookedForNews > FRESH || lookedForNews == 0L) lookForNews() }
             }
             override fun onStop(owner: LifecycleOwner) {
@@ -741,10 +743,8 @@ class Model(val app: Application) {
     suspend fun refreshStatus() {
         val s = server ?: return
         val before = status?.running?.map { it.key }.orEmpty()
-        // Only asked for where the whole line matters, as it asks more of the server.
-        val waits = following?.let { it !in before } ?: false
         val new = try {
-            s.status(watchingServer || waits)
+            s.status()
         } catch (e: SubCastException) {
             if (s === server) statusProblem = e.text()
             throw e

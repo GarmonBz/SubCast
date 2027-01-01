@@ -532,7 +532,7 @@ fun ProfileScreen() = Column(Modifier.verticalScroll(rememberScrollState())) {
     Way(Icons.File, c.files, "My files", if (files == 0) "Audio files of your own" else if (files == 1) "1 file" else "$files files") { m.open(Screen.Files) }
     if (m.served) {
         val jobs = m.status
-        Way(Icons.Server, c.server, "MinusPod server", jobs?.let { "${it.running.size} processing, ${it.waiting.size} waiting" }) { m.open(Screen.ServerJobs) }
+        Way(Icons.Server, c.server, "MinusPod server", if (m.statusProblem != null) "Cannot say what it does right now" else jobs?.let { "${it.running.size} processing, ${it.waiting.size} waiting" }) { m.open(Screen.ServerJobs) }
         LaunchedEffect(m.server) { m.review.look() }
         Way(Icons.Scissors, colors.cut, "Cut review", when (val n = m.review.waiting) {
             null -> "What the server took for ads"

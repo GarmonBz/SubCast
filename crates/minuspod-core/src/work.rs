@@ -1,7 +1,10 @@
 //! What the server can be told to do: cut an episode again, look for new episodes, change the order
 //! of what waits, and take note of an ad that it missed.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use reqwest::Method;
 use serde::Deserialize;
@@ -130,13 +133,18 @@ impl Client {
     }
 
     /// What the server does, with all that waits in the order it is taken. Plain `status` names
-    /// only some of those, but asks less of the server. It can also miss an episode that is being
-    /// processed, which the server's own list still has.
+    /// only some of those, and it can miss an episode that is being processed, which the server's own
+    /// list still has. So whatever shows the work uses this.
     pub async fn status_in_order(&self) -> Result<ProcessingStatus> {
         if !self.has_server() {
             return self.status().await;
         }
-        let mut status = self.status().await?;
+        let mut status = match self.rested_status().await {
+            Err(e @ Error::RateLimited { .. }) => {
+                return self.status_from_line().await.map_err(|_| e);
+            }
+            status => status?,
+        };
         if let Ok((running, waiting)) = self.at_work().await {
             for job in running {
                 if status.job(&job.key()).is_none() {
@@ -148,6 +156,49 @@ impl Client {
             }
         }
         Ok(status)
+    }
+
+    /// Does not ask again while the server refuses. It allows 1000 questions an hour for all at one
+    /// address, and its own web page alone asks every two seconds.
+    async fn rested_status(&self) -> Result<ProcessingStatus> {
+        let now = Instant::now();
+        let until = *self.status_rests.lock().unwrap();
+        if let Some(left) = until.and_then(|t| t.checked_duration_since(now)) {
+            let retry_after_secs = Some(left.as_secs().max(1));
+            return Err(Error::RateLimited { retry_after_secs });
+        }
+        let status = self.status().await;
+        if let Err(Error::RateLimited { retry_after_secs }) = &status {
+            let wait = Duration::from_secs(retry_after_secs.unwrap_or(60).min(3600));
+            *self.status_rests.lock().unwrap() = Some(now + wait);
+        }
+        status
+    }
+
+    /// The same from the list of jobs, which the server counts apart. It lacks the facts about the
+    /// server, and how far each job is has to be asked one by one.
+    async fn status_from_line(&self) -> Result<ProcessingStatus> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Far {
+            progress: Option<f32>,
+            stage_detail: Option<crate::model::StageDetail>,
+        }
+        let (mut jobs, queued_episodes) = self.at_work().await?;
+        for job in jobs.iter_mut().take(4) {
+            let path = ["feeds", &job.slug, "episodes", &job.episode_id, "progress"];
+            // Servers before 2.107 do not know this.
+            if let Ok(far) = ask::<Far>(self.request(Method::GET, &path)).await {
+                job.progress = far.progress.unwrap_or_default();
+                job.stage_detail = far.stage_detail;
+            }
+        }
+        Ok(ProcessingStatus {
+            queue_length: queued_episodes.len() as u64,
+            jobs,
+            queued_episodes,
+            ..Default::default()
+        })
     }
 
     async fn line(&self) -> Result<Vec<Job>> {

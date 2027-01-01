@@ -1278,6 +1278,44 @@ async fn the_log_of_a_run_is_asked_for_by_its_id_if_known() {
 }
 
 #[tokio::test]
+async fn work_is_shown_while_the_status_is_refused() {
+    let server = MockServer::start().await;
+    let ok = |body| ResponseTemplate::new(200).set_body_json(body);
+    let refused = ResponseTemplate::new(429).insert_header("retry-after", "1190");
+    mount(&server, "GET", "/api/v1/status", refused).await;
+    let client = client(&server);
+    // With no list either, the reason is the first one.
+    let e = client.status_in_order().await.unwrap_err();
+    assert!(matches!(e, Error::RateLimited { .. }));
+
+    let rows = json!([
+        { "episodeId": "1", "slug": "a", "title": "One", "podcast": "A", "stage": "pass1:transcribing",
+          "startedAt": "2026-12-31T00:00:00Z", "lane": "main" },
+        { "episodeId": "2", "slug": "a", "title": "Two", "podcast": "A", "stage": "queued", "priority": 5 },
+    ]);
+    mount(&server, "GET", "/api/v1/episodes/processing", ok(rows)).await;
+    let far = json!({ "state": "processing", "stage": "pass1:transcribing", "progress": 31.5,
+        "startedAt": "2026-12-31T00:00:00Z",
+        "stageDetail": { "processed": 894.2, "total": 2706, "unit": "seconds" } });
+    mount(
+        &server,
+        "GET",
+        "/api/v1/feeds/a/episodes/1/progress",
+        ok(far),
+    )
+    .await;
+    let status = client.status_in_order().await.unwrap();
+    assert_eq!((status.jobs.len(), status.queue_length), (1, 1));
+    assert_eq!(status.jobs[0].progress, 31.5);
+    assert!(status.jobs[0].stage_detail.is_some());
+    assert_eq!(status.queued_episodes[0].title, "Two");
+    // It was told to wait, so it did not ask for the status again.
+    let all = server.received_requests().await.unwrap();
+    let asked = all.iter().filter(|r| r.url.path() == "/api/v1/status");
+    assert_eq!(asked.count(), 1);
+}
+
+#[tokio::test]
 async fn the_line_is_read_and_changed() {
     let server = MockServer::start().await;
     let ok = |body| ResponseTemplate::new(200).set_body_json(body);

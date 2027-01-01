@@ -1,4 +1,9 @@
-use std::{fmt, path::Path, sync::Arc, time::Duration};
+use std::{
+    fmt,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use reqwest::{
     Method, RequestBuilder, Response, StatusCode,
@@ -68,6 +73,8 @@ pub struct Client {
     token: Option<Token>,
     /// Set if there is no server.
     own: Option<Publishers>,
+    /// Until when the server wants no more questions about its status.
+    pub(crate) status_rests: Arc<Mutex<Option<Instant>>>,
 }
 
 impl Client {
@@ -78,6 +85,7 @@ impl Client {
             base: parse_address(address)?,
             token,
             own: None,
+            status_rests: Arc::default(),
         })
     }
 
@@ -89,6 +97,7 @@ impl Client {
             base: parse_address("http://127.0.0.1:0")?,
             token: None,
             own: Some(Publishers::new(store)),
+            status_rests: Arc::default(),
         })
     }
 

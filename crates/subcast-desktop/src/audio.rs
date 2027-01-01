@@ -54,6 +54,8 @@ pub enum Media {
 }
 
 #[derive(Debug, Clone)]
+// One is sent per episode, so its size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum Order {
     Load {
         media: Media,

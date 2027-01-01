@@ -1458,17 +1458,8 @@ impl App {
                 if s.quiet_until.is_some_and(|t| t > Instant::now()) {
                     return Task::none();
                 }
-                // Only where the whole line matters, as it asks more of the server.
-                let waits = |k| s.status.job(k).is_none();
-                let whole = s.page == Page::Processing || s.followed_work().is_some_and(waits);
                 let due = self.check_when_due();
-                let status = self.call(move |c| async move {
-                    Event::Status(if whole {
-                        c.status_in_order().await
-                    } else {
-                        c.status().await
-                    })
-                });
+                let status = self.call(|c| async move { Event::Status(c.status_in_order().await) });
                 return Task::batch([due, status]);
             }
             Event::Status(Ok(status)) => {

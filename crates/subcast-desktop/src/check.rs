@@ -42,7 +42,7 @@ pub async fn run() {
             started.elapsed()
         )
     });
-    show("Processing", client.status().await, |s| {
+    show("Processing", client.status_in_order().await, |s| {
         let stages: Vec<_> = s.jobs.iter().map(|j| &j.stage).collect();
         format!(
             "{} running {stages:?}, {} queued",

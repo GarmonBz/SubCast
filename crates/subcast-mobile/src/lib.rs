@@ -880,14 +880,9 @@ impl Server {
         Ok(self.client.mark_ad(&key.into(), ends, &sponsor).await?)
     }
 
-    /// With `in_order`, all that waits is there in the order it is taken, which asks more of the
-    /// server.
-    pub async fn status(&self, in_order: bool) -> Result<ServerStatus> {
-        let s = if in_order {
-            self.client.status_in_order().await?
-        } else {
-            self.client.status().await?
-        };
+    /// What runs, and all that waits in the order it is taken.
+    pub async fn status(&self) -> Result<ServerStatus> {
+        let s = self.client.status_in_order().await?;
         let facts = s.facts().into_iter().map(Into::into).collect();
         let running = s.jobs.iter().map(|j| ServerJob {
             steps: j.steps().into_iter().map(Into::into).collect(),
