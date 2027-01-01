@@ -7,6 +7,10 @@ It also works without one, straight from the publishers.
 
 <img src="docs/screenshots/windows-podcast.webp" width="840" alt="SubCast on Windows: the episodes of a podcast, with the player below">
 
+New releases lists the newest episodes of all podcasts, each with the time that was cut out of it:
+
+<img src="docs/screenshots/windows-new-releases.webp" width="840" alt="SubCast on Windows: the newest episodes of all podcasts, with their length and the time cut">
+
 Podcasts can be kept in folders:
 
 <img src="docs/screenshots/windows-folders.webp" width="840" alt="SubCast on Windows: the podcasts, some of them in folders with their own color">
@@ -57,7 +61,7 @@ The server's settings are in the app too, here those for YouTube podcasts:
 
 ### Android
 
-<img src="docs/screenshots/android-podcast.png" width="270" alt="SubCast on Android: a podcast and its episodes"> <img src="docs/screenshots/android-player.webp" width="270" alt="SubCast on Android: the player with the pictures of the chapters"> <img src="docs/screenshots/android-choose-chapters.webp" width="270" alt="SubCast on Android: choosing which chapters play"> <img src="docs/screenshots/android-missed-ads.webp" width="270" alt="SubCast on Android: marking missed ads on the waveform"> <img src="docs/screenshots/android-spectrum.webp" width="270" alt="SubCast on Android: the player with the spectrum in place of the waveform"> <img src="docs/screenshots/android-steps.webp" width="270" alt="SubCast on Android: the steps the server takes to remove the ads from an episode"> <img src="docs/screenshots/android-youtube.webp" width="270" alt="SubCast on Android: saving a video shared from the YouTube app">
+<img src="docs/screenshots/android-podcast.png" width="270" alt="SubCast on Android: a podcast and its episodes"> <img src="docs/screenshots/android-new-releases.webp" width="270" alt="SubCast on Android: new releases, with the time cut from each episode"> <img src="docs/screenshots/android-player.webp" width="270" alt="SubCast on Android: the player with the pictures of the chapters"> <img src="docs/screenshots/android-choose-chapters.webp" width="270" alt="SubCast on Android: choosing which chapters play"> <img src="docs/screenshots/android-missed-ads.webp" width="270" alt="SubCast on Android: marking missed ads on the waveform"> <img src="docs/screenshots/android-spectrum.webp" width="270" alt="SubCast on Android: the player with the spectrum in place of the waveform"> <img src="docs/screenshots/android-steps.webp" width="270" alt="SubCast on Android: the steps the server takes to remove the ads from an episode"> <img src="docs/screenshots/android-youtube.webp" width="270" alt="SubCast on Android: saving a video shared from the YouTube app">
 
 ### Parts of this project
 
