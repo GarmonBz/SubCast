@@ -3821,7 +3821,6 @@
        {
         "key": "verificationMissHoldMinConfidence",
         "label": "Hold what only it found, from",
-        "about": "0 to 1.",
         "kind": "number",
         "min": 0,
         "max": 1
@@ -3869,7 +3868,6 @@
        {
         "key": "learningMinConfidence",
         "label": "How sure before it learns a short ad",
-        "about": "0.5 to 1.",
         "kind": "number",
         "min": 0.5,
         "max": 1
@@ -3877,7 +3875,6 @@
        {
         "key": "learningMinConfidenceLong",
         "label": "How sure before it learns a long ad",
-        "about": "0.5 to 1.",
         "kind": "number",
         "min": 0.5,
         "max": 1
@@ -3905,6 +3902,27 @@
         "key": "positionalPriorEnabled",
         "label": "Learn where ads usually are",
         "kind": "switch"
+       },
+       {
+        "key": "reprocessCorrectionsPolicy",
+        "label": "My corrections when I process an episode again",
+        "about": "Ads that I confirmed, rejected, trimmed or marked. Cutting again always keeps them.",
+        "kind": "choice",
+        "options": [
+         [
+          "keep",
+          "Keep them"
+         ],
+         [
+          "delete",
+          "Delete them"
+         ],
+         [
+          "auto",
+          "Delete if the original audio is there"
+         ]
+        ],
+        "newer": true
        }
       ]
      },
@@ -4087,7 +4105,6 @@
        {
         "key": "differentialMeasuredCorrMax",
         "label": "How different it must sound",
-        "about": "0 to 1.",
         "kind": "number",
         "min": 0,
         "max": 1
@@ -6708,7 +6725,6 @@
        {
         "key": "adChapterMinConfidence",
         "label": "How sure it must be",
-        "about": "0 to 1.",
         "kind": "number",
         "min": 0,
         "max": 1

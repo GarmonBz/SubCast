@@ -170,6 +170,13 @@ fn a_new_setting_is_left_out_for_an_older_server() {
     let f = all.find(|f| f.key == "earlyPatternPass").unwrap();
     assert!(!f.is_known(&json!({ "sbRecheckEnabled": true })));
     assert!(f.is_known(&json!({ "earlyPatternPass": false })));
+    // This one comes with a note on whether it was ever changed.
+    let mut all = parts().flat_map(|p| &p.fields);
+    let f = all.find(|f| f.key == "reprocessCorrectionsPolicy").unwrap();
+    assert!(!f.is_known(&json!({ "queueOrder": { "value": "queued", "isDefault": true } })));
+    let new = json!({ "reprocessCorrectionsPolicy": { "value": "keep", "isDefault": true } });
+    assert!(f.is_known(&new));
+    assert_eq!(f.value(&new), Some(&json!("keep")));
 }
 
 /// Another value that is allowed.
