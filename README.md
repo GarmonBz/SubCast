@@ -59,6 +59,10 @@ The server's settings are in the app too, here those for YouTube podcasts:
 
 <img src="docs/screenshots/windows-server-settings.webp" width="840" alt="SubCast on Windows: the SponsorBlock settings of the server, with the switch to cut known ads while waiting">
 
+They also say what happens to your corrections when an episode is processed again:
+
+<img src="docs/screenshots/windows-corrections.webp" width="840" alt="SubCast on Windows: the settings for learning ads, with the choice to keep or delete corrections when an episode is processed again">
+
 "Where podcasts come from" in the settings chooses between a MinusPod server and the publishers:
 
 <img src="docs/screenshots/windows-source.webp" width="840" alt="SubCast on Windows: the setting for where podcasts come from, a MinusPod server or the publishers, with a button to bring the podcasts along">
