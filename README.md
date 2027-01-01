@@ -80,7 +80,7 @@ The server's settings are in the app too, here those for YouTube podcasts:
   ([description](docs/listening-sync.md)).
 - `install-sync.cmd`: builds and starts that service on Windows with Docker Desktop, then shows its token.
 
-Version 0.2.1 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
+Version 0.2.2 is on the [releases page](https://github.com/GarmonBz/SubCast/releases).
 
     cargo run
     cargo test
@@ -249,7 +249,7 @@ if it has the size and SHA-256 that GitHub lists.
 - Android: hands the APK to Android, which asks before it installs. The first time it also wants SubCast to be
   allowed to install apps. The APK must be signed with the same key as the installed one.
 
-A release therefore needs a tag like `v0.2.1` and files named `SubCast-Setup.exe`, `SubCast.exe` and
+A release therefore needs a tag like `v0.2.2` and files named `SubCast-Setup.exe`, `SubCast.exe` and
 `SubCast.apk`. For tests, build with `SUBCAST_TEST_UPDATES=http://127.0.0.1:18097` to ask another address, and
 never publish such a build. Version 0.1.2 and older do not have this button.
 
@@ -259,7 +259,7 @@ never publish such a build. Version 0.1.2 and older do not have this button.
 
 ```
 cargo build --release -p subcast-desktop
-ISCC /DVersion=0.2.1 installer\subcast.iss
+ISCC /DVersion=0.2.2 installer\subcast.iss
 ```
 
 `/DExe=` names the program file if it is not in `target\release`. The result is in `installer\Output`.
