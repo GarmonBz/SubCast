@@ -1649,17 +1649,35 @@ fn tick<'a>(s: &Session, key: &EpisodeKey) -> El<'a> {
         .into()
 }
 
+fn cut_text(seconds: f64) -> String {
+    format!("{} cut", format::duration(seconds))
+}
+
 /// A row of a list kept on this PC.
 pub fn known_row<'a>(s: &'a Session, key: &EpisodeKey, buttons: Vec<El<'a>>) -> Option<El<'a>> {
     let info = s.known.get(key)?;
     let current = s.now.as_ref().is_some_and(|n| n.key == *key);
+    let cut = s.cuts.get(key).copied().map_or(String::new(), cut_text);
+    let details = responsive(move |size| {
+        // The time must be seen whole, so the podcast's name makes room.
+        let room = match wide(&cut) {
+            0.0 => size.width,
+            taken => size.width - taken - 14.0,
+        };
+        let word = |text, color| t(text, 13, color).wrapping(Wrapping::None);
+        let cut = (!cut.is_empty()).then(|| word(cut.clone(), CUT));
+        let name = shorten(&info.podcast, room);
+        let name = (!name.is_empty()).then(|| word(name, TEXT2));
+        row![name, cut].spacing(14).into()
+    })
+    .height(18);
     let names = column![
         title(
             &info.title,
             key,
             if current { s.paint(key).ink } else { TEXT }
         ),
-        line(&info.podcast, 13, TEXT2, FONT)
+        container(details).width(Fill).clip(true)
     ]
     .spacing(2);
     let state = if let Some(a) = s.active.get(key) {
@@ -1672,7 +1690,7 @@ pub fn known_row<'a>(s: &'a Session, key: &EpisodeKey, buttons: Vec<El<'a>>) -> 
         episode_cover(s, key, &info.podcast, 44.0),
         names,
         star_btn(s, key),
-        state.width(210).align_y(Center),
+        state.width(180).align_y(Center),
         row(buttons)
             .push(archive_btn(s, key))
             .push(more_btn(key))
@@ -1840,10 +1858,11 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
         _ if e.audio_removed => ("Deleted from server".into(), TEXT3),
         _ => ("Not processed".into(), TEXT3),
     };
-    let cut = if e.time_saved >= 1.0 {
-        format!("{} cut", format::duration(e.time_saved))
-    } else {
-        String::new()
+    let cut = match e.time_saved {
+        known if known >= 1.0 => cut_text(known),
+        // The list of new releases leaves it out.
+        _ if e.is_ready() => s.cuts.get(&key).copied().map_or(String::new(), cut_text),
+        _ => String::new(),
     };
     let playable = saved || (e.is_ready() && active.is_none());
     let early = !playable && active.is_none() && s.allows_early(&key, e);
@@ -1968,6 +1987,14 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
             let rest: f32 = parts.iter().map(|p| wide(p)).sum::<f32>() + used * 14.0;
             let name = wide(&from).min(NAME_ROOM);
             let tight = room < rest + name;
+            // In a narrow window the date goes first and then the length, not the time cut.
+            let over = rest - room;
+            let length = if over > wide(&date) + 14.0 {
+                ""
+            } else {
+                &length
+            };
+            let date = if over > 0.0 { "" } else { &date };
             let bar = started && room >= rest + name + BAR_ROOM;
             let left = room - rest - if bar { BAR_ROOM } else { 0.0 };
             let from = shorten(&from, left);
@@ -1979,9 +2006,9 @@ pub fn episode_row<'a>(s: &'a Session, slug: &'a str, e: &'a Episode) -> El<'a> 
             row![
                 word(state, color),
                 word(from, TEXT2),
-                word(date.clone(), TEXT2),
+                word(date.to_owned(), TEXT2),
                 // The time that is left has its bar beside it.
-                row![bar, word(length.clone(), TEXT2)].spacing(8),
+                (!length.is_empty()).then(|| row![bar, word(length.to_owned(), TEXT2)].spacing(8)),
                 word(cut.clone(), CUT),
                 // The button to take it out again says so too.
                 (!tight).then(|| word(archived.into(), TEXT3)).flatten(),

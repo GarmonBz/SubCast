@@ -493,6 +493,70 @@ async fn the_index_reads_only_podcasts_that_changed() {
     store.save_catalog(client.address(), None, &[]).unwrap();
 }
 
+#[test]
+fn the_time_cut_is_known_for_the_newest_episodes_too() {
+    let store = store();
+    let one = |status: &str, saved: Option<f64>| -> Vec<Episode> {
+        let e = json!([{ "episodeId": "9", "feedSlug": "cut", "title": "T", "status": status,
+            "originalDuration": 600.0, "newDuration": saved.map(|s| 600.0 - s),
+            "timeSaved": saved.unwrap_or(0.0) }]);
+        serde_json::from_value(e).unwrap()
+    };
+    let feed: Feed =
+        serde_json::from_value(json!({ "slug": "cut", "episodeCount": 1, "processedCount": 1 }))
+            .unwrap();
+    let cut = || store.cuts(S).unwrap().get(&key("cut", "9")).copied();
+    store
+        .save_catalog(S, Some(&feed), &one("completed", Some(90.0)))
+        .unwrap();
+    assert_eq!(cut(), Some(90.0));
+    // The list of the newest does not say it, and takes nothing away.
+    store
+        .save_catalog(S, None, &one("completed", None))
+        .unwrap();
+    assert_eq!(cut(), Some(90.0));
+    // While it is cut again nothing is known.
+    store
+        .save_catalog(S, None, &one("processing", None))
+        .unwrap();
+    assert_eq!(cut(), None);
+}
+
+#[tokio::test]
+async fn an_episode_that_was_cut_again_is_read_again() {
+    let server = MockServer::start().await;
+    let newest = |status: &str| {
+        json!({ "feeds": [{ "slug": "a", "latestEpisodes": [
+            { "id": "1", "title": "T", "status": status, "duration": 600 }] }] })
+    };
+    for status in ["completed", "processing", "completed"] {
+        Mock::given(path("/api/v1/feeds"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(newest(status)))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+    }
+    for saved in [60.0, 90.0] {
+        let page = json!({ "total": 1, "episodes": [{ "episodeId": "1", "title": "T",
+            "status": "completed", "newDuration": 600.0 - saved, "timeSaved": saved }] });
+        Mock::given(path("/api/v1/feeds/a/episodes"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(page))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+    }
+    let client = Client::new(&server.uri(), None).unwrap();
+    let store = Store::in_memory().unwrap();
+    let feeds: Vec<Feed> =
+        serde_json::from_value(json!([{ "slug": "a", "episodeCount": 1, "processedCount": 1 }]))
+            .unwrap();
+    for expected in [Some(60.0), None, Some(90.0)] {
+        assert!(refresh_catalog(&client, &store, &feeds).await.unwrap());
+        let cuts = store.cuts(client.address()).unwrap();
+        assert_eq!(cuts.get(&key("a", "1")).copied(), expected);
+    }
+}
+
 #[tokio::test]
 async fn the_server_search_covers_what_was_said() {
     let server = MockServer::start().await;

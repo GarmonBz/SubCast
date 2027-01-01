@@ -140,6 +140,9 @@ class Model(val app: Application) {
         private set
     var lists by mutableStateOf(Lists(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyMap(), emptyMap(), emptyMap(), emptyMap(), emptyMap(), emptyMap()))
         private set
+    /** The seconds that were cut out of each episode. */
+    var cuts by mutableStateOf<Map<EpisodeKey, Double>>(emptyMap())
+        private set
     var playlists by mutableStateOf<List<CountedPlaylist>>(emptyList())
         private set
     var folders by mutableStateOf<List<Folder>>(emptyList())
@@ -238,7 +241,7 @@ class Model(val app: Application) {
         served = last?.hasServer() != false
         shows = settings.shows(address)
         expected = settings.expected(address).associateBy { it.episode.key }
-        if (last != null) { archiveOld(); reload() }
+        if (last != null) { archiveOld(); reload(); loadCuts(last) }
         ready = true
     }
 
@@ -453,6 +456,8 @@ class Model(val app: Application) {
         waves.forget()
         indexed = 0
         playingFrom = emptyList()
+        cuts = emptyMap()
+        scope.launch { loadCuts(new) }
     }
 
     /** Ends what goes on with the podcasts so far. Their place is saved before others take over. */
@@ -789,6 +794,11 @@ class Model(val app: Application) {
 
     // Lists on the phone
 
+    private suspend fun loadCuts(s: Server) {
+        val all = try { withContext(database) { s.timeCut() } } catch (_: SubCastException) { return }
+        if (s === server) cuts = all
+    }
+
     private suspend fun reload() {
         val s = server ?: return
         try {
@@ -864,6 +874,7 @@ class Model(val app: Application) {
                 if (!s.refreshIndex() && s === server) indexed = SystemClock.elapsedRealtime() - FRESH_ENOUGH + 60_000
                 if (s !== server) return@launch
                 reload()
+                loadCuts(s)
                 changes++
                 downloadWanted()
             } catch (_: SubCastException) {

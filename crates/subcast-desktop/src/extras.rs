@@ -253,6 +253,7 @@ impl App {
                         s.index.read_at = Instant::now().checked_sub(age);
                         self.reload_playlists();
                         self.count_unplayed();
+                        self.load_time_cut();
                         let covers = match &self.session {
                             Some(s) if matches!(s.page, Page::Playlist(_)) => self.show_playlist(),
                             _ => Task::none(),

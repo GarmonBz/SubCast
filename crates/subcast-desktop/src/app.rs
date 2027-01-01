@@ -266,6 +266,8 @@ pub struct Session {
     /// What was started last on any device, as far as the player here has dealt with it.
     pub handed: Option<EpisodeKey>,
     pub known: HashMap<EpisodeKey, EpisodeInfo>,
+    /// The seconds that were cut out of each episode. Not all lists of the server say so.
+    pub cuts: HashMap<EpisodeKey, f64>,
     pub now: Option<Now>,
     /// The preview that is in the player.
     pub early: Option<(EpisodeKey, Arc<Early>)>,
@@ -403,6 +405,7 @@ impl Session {
             up_next: Vec::new(),
             handed: None,
             known: HashMap::new(),
+            cuts: HashMap::new(),
             now: None,
             side: Side::default(),
             reading: None,

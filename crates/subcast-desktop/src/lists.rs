@@ -88,6 +88,7 @@ impl App {
         let server = s.client.address().to_owned();
         let mut read = || {
             s.known = db.known(&server)?;
+            s.cuts = db.cuts(&server)?;
             s.listened = db.listened(&server)?;
             s.unfinished = db.unfinished(&server)?;
             s.up_next = db.up_next(&server)?;
@@ -104,6 +105,13 @@ impl App {
         self.count_unplayed();
         if self.prefs.order == Order::Played {
             self.reload_history();
+        }
+    }
+
+    pub(crate) fn load_time_cut(&mut self) {
+        let all = self.try_store(|db, server| db.cuts(server));
+        if let (Some(s), Some(all)) = (&mut self.session, all) {
+            s.cuts = all;
         }
     }
 

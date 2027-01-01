@@ -1137,6 +1137,12 @@ impl Server {
         })
     }
 
+    /// The seconds that were cut out of each episode. Not all lists of the server say so.
+    pub fn time_cut(&self) -> Result<std::collections::HashMap<EpisodeKey, f64>> {
+        let all = self.store.cuts(self.client.address())?;
+        Ok(all.into_iter().map(|(k, cut)| (k.into(), cut)).collect())
+    }
+
     /// Puts an episode at the start or the end of Up next.
     pub fn queue(&self, episode: Listed, first: bool) -> Result<()> {
         self.remember(&episode)?;

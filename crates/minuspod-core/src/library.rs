@@ -339,6 +339,7 @@ impl Store {
         let mut before = tx.prepare(
             "SELECT json FROM catalog WHERE server = ?1 AND slug = ?2 AND episode_id = ?3",
         )?;
+        let mut again = tx.prepare("DELETE FROM catalog_read WHERE server = ?1 AND slug = ?2")?;
         for e in episodes {
             let mut e = e.clone();
             let key = e.key(whole.map_or("", |f| &f.slug));
@@ -351,6 +352,11 @@ impl Store {
                 let of = params![server, key.slug, key.episode_id];
                 let old = before.query_row(of, |r| r.get::<_, String>(0)).optional()?;
                 if let Some(old) = old.and_then(|json| from_json::<Episode>(&json).ok()) {
+                    if !old.is_ready() {
+                        // It was cut since. Only the podcast's own list says how much, and its
+                        // counts are the same as before if this was not the first time.
+                        again.execute([server, &key.slug])?;
+                    }
                     e.new_duration = old.new_duration;
                     (e.time_saved, e.ads_removed) = (old.time_saved, old.ads_removed);
                 }
@@ -367,8 +373,24 @@ impl Store {
                 to_json(&e)?
             ])?;
         }
-        drop((add, before));
+        drop((add, before, again));
         Ok(tx.commit()?)
+    }
+
+    /// How many seconds were cut out of each episode that can be played, as far as that is known.
+    pub fn cuts(&self, server: &str) -> Result<HashMap<EpisodeKey, f64>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT slug, episode_id, cut FROM catalog WHERE server = ?1 AND ready AND cut >= 1",
+        )?;
+        let rows = stmt.query_map([server], |r| {
+            let key = EpisodeKey {
+                slug: r.get(0)?,
+                episode_id: r.get(1)?,
+            };
+            Ok((key, r.get(2)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The playlists in the listener's order. The first time there are three to start with.

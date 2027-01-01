@@ -2050,6 +2050,10 @@ fn a_star_is_one_click_away_and_leads_to_the_starred_page() {
     assert_eq!(starred(&app).len(), 3);
     let _ = app.event(Event::Open(Page::Saved));
     assert!(ui(&app).find("Bonus: scanner tape").is_ok());
+    // These lists say how much was cut, too.
+    let s = app.session.as_mut().unwrap();
+    s.cuts.insert(key("2"), 754.0);
+    assert!(ui(&app).find("12:34 cut").is_ok());
     // They are still there after a restart.
     app.session.as_mut().unwrap().starred.clear();
     app.load_lists();

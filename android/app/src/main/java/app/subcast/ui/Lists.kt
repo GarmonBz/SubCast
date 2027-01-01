@@ -340,7 +340,8 @@ fun EpisodeRow(e: Episode, picks: EpisodePicks, inPodcast: Boolean = false) {
     // Its preview is in the player.
     val here = early && m.early?.key == e.key
     Row(e.listed(), if (inPodcast) day(e.published) else "${day(e.published)}, ${e.podcast}", line, episode = e, picks = picks,
-        cut = e.timeSaved.takeIf { it > 0 && !busy }, bad = e.state is EpisodeState.Failed, file = file,
+        // The list of new releases leaves it out.
+        cut = (e.timeSaved.takeIf { it > 0 } ?: m.cuts[e.key]?.takeIf { ready }).takeIf { !busy }, bad = e.state is EpisodeState.Failed, file = file,
         cover = art, done = heard?.finished == true,
         tools = {
             if (download != null) Tool(Icons.Close, "Stop the download") { m.cancelDownload(e.key) }
@@ -460,7 +461,7 @@ fun ListedRow(e: Listed, picks: EpisodePicks? = null, away: Swipe? = null, butto
         heard != null && heard.position > 0 -> "${length(heard.duration - heard.position)} left"
         else -> e.duration?.let(::length).orEmpty()
     }
-    Row(e, e.podcast, left, Cover.OfEpisode(e.key), picks = picks, file = file, done = heard?.finished == true, away = away, star = away == null, tools = {
+    Row(e, e.podcast, left, Cover.OfEpisode(e.key), picks = picks, file = file, done = heard?.finished == true, cut = m.cuts[e.key], away = away, star = away == null, tools = {
         // Up next has other buttons. The menu has these too.
         if (file && away == null) Tool(Icons.Trash, "Delete from this phone") { m.delete(listOf(e.key), fromServer = false) }
     }, buttons = buttons)
