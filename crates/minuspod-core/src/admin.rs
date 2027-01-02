@@ -233,6 +233,8 @@ pub enum FieldKind {
     Lines,
     /// The same with numbers.
     Numbers,
+    /// Names with values, of which the server only gives back the names.
+    Headers,
     /// Any number of the options.
     Many,
     Json,
@@ -502,12 +504,23 @@ impl Field {
             (FieldKind::Secret, _) | (_, None | Some(Value::Null)) => String::new(),
             (FieldKind::Json, Some(Value::Object(o))) if o.is_empty() => String::new(),
             (FieldKind::Json, Some(v)) => serde_json::to_string_pretty(v).unwrap_or_default(),
-            (FieldKind::Lines | FieldKind::Numbers, Some(Value::Array(list))) => {
+            (
+                FieldKind::Lines | FieldKind::Numbers | FieldKind::Headers,
+                Some(Value::Array(list)),
+            ) => {
                 let lines: Vec<_> = list.iter().map(plain).collect();
                 lines.join("\n")
             }
             (_, Some(v)) => plain(v),
         }
+    }
+
+    /// What the user typed as a change of what the server has.
+    pub fn change(&self, typed: &str, now: Option<&Value>) -> std::result::Result<Value, String> {
+        if self.kind == FieldKind::Headers {
+            return headers(typed, now).map_err(|why| format!("{}: {why}", self.label));
+        }
+        self.read(typed)
     }
 
     /// What the user typed as the server wants it, or what is wrong with it.
@@ -546,6 +559,7 @@ impl Field {
                     _ => wrong("enter one number per line."),
                 }
             }
+            FieldKind::Headers => headers(typed, None).or_else(|why| wrong(&why)),
             FieldKind::Json if empty => Ok(json!({})),
             FieldKind::Json => match serde_json::from_str(text) {
                 Ok(value) => Ok(value),
@@ -556,6 +570,55 @@ impl Field {
             _ => Ok(text.into()),
         }
     }
+}
+
+/// Headers that are new, and `null` for those that were taken out. Values never go into a message.
+fn headers(typed: &str, now: Option<&Value>) -> std::result::Result<Value, String> {
+    const MOST: usize = 10;
+    let wrong = |why: &str| Err(why.to_owned());
+    let saved = now.and_then(Value::as_array);
+    let saved = saved.into_iter().flatten().filter_map(Value::as_str);
+    let saved: Vec<_> = saved.collect();
+    let mut kept: Vec<String> = Vec::new();
+    let mut new = Map::new();
+    for line in lines(typed) {
+        let (name, value) = match line.split_once(':') {
+            Some((name, value)) => (name.trim(), Some(value.trim())),
+            None => (line, None),
+        };
+        let fits = |c: u8| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c);
+        if name.is_empty() || name.len() > 64 || !name.bytes().all(fits) {
+            return wrong("write each line as “Name: value”, with no spaces in the name.");
+        }
+        let low = name.to_lowercase();
+        let own = ["host", "content-length", "transfer-encoding", "connection"];
+        if own.contains(&low.as_str()) {
+            return Err(format!("MinusPod sets {name} itself."));
+        }
+        if kept.contains(&low) {
+            return Err(format!("{name} is there twice."));
+        }
+        match value {
+            Some(v) if v.is_empty() || v.chars().count() > 4096 || v.contains(char::is_control) => {
+                return Err(format!("{name} needs a value of up to 4096 characters."));
+            }
+            Some(v) => {
+                new.insert(name.to_owned(), v.into());
+            }
+            None if saved.iter().any(|s| s.eq_ignore_ascii_case(name)) => {}
+            None => return wrong("write each new line as “Name: value”."),
+        }
+        kept.push(low);
+    }
+    if kept.len() > MOST {
+        return Err(format!("there can be at most {MOST}."));
+    }
+    for name in saved {
+        if !kept.contains(&name.to_lowercase()) {
+            new.insert(name.to_owned(), Value::Null);
+        }
+    }
+    Ok(new.into())
 }
 
 fn lines(text: &str) -> impl Iterator<Item = &str> {

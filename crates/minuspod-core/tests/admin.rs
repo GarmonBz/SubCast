@@ -179,6 +179,59 @@ fn a_new_setting_is_left_out_for_an_older_server() {
     assert_eq!(f.value(&new), Some(&json!("keep")));
 }
 
+#[test]
+fn headers_are_sent_as_changes_and_only_known_by_name() {
+    let p = parts().find(|p| p.write == "PUT settings/providers/openai");
+    let p = p.unwrap();
+    let f = p.fields.iter().find(|f| f.key == "headers").unwrap();
+    let answer = json!({ "openai": { "headerNames": ["X-One", "X-Two"] } });
+    let now = f.value(&answer);
+    assert_eq!(f.show(now), "X-One\nX-Two");
+    let new = f.change("x-one\nX-Three: a:b \n", now).unwrap();
+    assert_eq!(new, json!({ "X-Three": "a:b", "X-Two": null }));
+    let body = p.changes(&answer, &HashMap::from([("headers".to_owned(), new)]));
+    assert_eq!(
+        body,
+        json!({ "headers": { "X-Three": "a:b", "X-Two": null } })
+    );
+    // Everything else leaves them alone.
+    let body = p.changes(&answer, &HashMap::from([("apiKey".to_owned(), json!("k"))]));
+    assert_eq!(body, json!({ "apiKey": "k" }));
+    let many: String = (0..11).map(|i| format!("X-{i}: v\n")).collect();
+    for bad in [
+        "secret",
+        "X-Three:",
+        "Host: a",
+        "A b: c",
+        ": c",
+        "X-One: a\nx-one: b",
+        &many,
+    ] {
+        assert!(f.change(bad, now).is_err(), "{bad}");
+    }
+    assert!(!f.change("secret", now).unwrap_err().contains("secret"));
+    assert!(!f.is_known(&json!({ "openai": { "configured": true } })));
+}
+
+#[test]
+fn every_list_of_events_has_those_about_podcasts() {
+    let all = parts().flat_map(|p| {
+        let add = p.add.iter().flat_map(|a| &a.fields);
+        let edit = p.edit.iter().flat_map(|e| &e.fields);
+        p.fields.iter().chain(add).chain(edit)
+    });
+    let lists: Vec<_> = all.filter(|f| f.key == "events").collect();
+    assert_eq!(lists.len(), 3);
+    for name in [
+        "Feed Added",
+        "Feed Updated",
+        "Feed Removed",
+        "Feeds Imported",
+    ] {
+        assert!(lists.iter().all(|f| f.options.iter().any(|o| o.0 == name)));
+    }
+}
+
 /// Another value that is allowed.
 fn other(f: &Field, now: &Value) -> Option<Value> {
     match f.kind {

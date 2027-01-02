@@ -179,7 +179,7 @@ pub fn key(ask: &Ask) -> String {
 /// Fields with a box of several lines.
 pub fn is_long(f: &Field) -> bool {
     use FieldKind::*;
-    matches!(f.kind, Long | Lines | Numbers | Json)
+    matches!(f.kind, Long | Lines | Numbers | Headers | Json)
 }
 
 /// What was entered and differs from what the server has.
@@ -203,7 +203,7 @@ pub fn changed(
             Some(Input::Long(text)) => text.text(),
         };
         if text.trim() != f.show(now).trim() {
-            all.insert(f.key.clone(), f.read(&text)?);
+            all.insert(f.key.clone(), f.change(&text, now)?);
         }
     }
     Ok(all)

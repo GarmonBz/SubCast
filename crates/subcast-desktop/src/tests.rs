@@ -3090,7 +3090,7 @@ fn the_server_is_told_what_to_do_next() {
     assert!(s.popup.is_none() && s.episodes[0].is_busy());
 }
 
-use crate::server::{Place as In, ServerEvent as SE, What, area_of, key as address};
+use crate::server::{Input, Place as In, ServerEvent as SE, What, area_of, key as address};
 use minuspod_core::admin::{self, FieldKind, PartKind};
 use serde_json::Value;
 
@@ -3274,6 +3274,35 @@ fn server_settings_are_found_from_the_settings_page() {
     click(&mut app, &spot.name);
     let page = &app.session.as_ref().unwrap().page;
     assert_eq!(*page, Page::Server(spot.area, spot.tab));
+}
+
+#[test]
+fn request_headers_are_shown_by_name_and_only_if_the_server_has_them() {
+    let (mut app, _dir) = app();
+    let at = find_part(|p| p.write == "PUT settings/providers/ollama");
+    open_server(&mut app, at.0, at.1);
+    let ask = app.session.as_ref().unwrap().server.ask(at).unwrap();
+    let told = |app: &mut App, answer: Value| {
+        let s = app.session.as_mut().unwrap();
+        s.server.forms.clear();
+        s.server.answers.insert(address(&ask), Ok(answer));
+        app.prepare_forms();
+    };
+    let old = json!({ "openai": { "configured": true }, "ollama": { "configured": false } });
+    told(&mut app, old);
+    assert!(ui(&app).find("Request headers").is_err() && ui(&app).find("Ollama").is_err());
+    let names = json!({ "headerNames": ["X-Gateway-Id", "X-Gateway-Key"] });
+    told(
+        &mut app,
+        json!({ "anthropic": { "configured": true, "headerNames": [] }, "ollama": names }),
+    );
+    assert!(ui(&app).find("Ollama").is_ok());
+    shot_sync(&app, "headers");
+    let s = app.session.as_ref().unwrap();
+    let Some(Input::Long(text)) = s.server.forms[&at].get("headers") else {
+        panic!("no box for them");
+    };
+    assert_eq!(text.text().trim(), "X-Gateway-Id\nX-Gateway-Key");
 }
 
 #[test]

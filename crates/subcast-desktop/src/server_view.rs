@@ -156,7 +156,12 @@ pub fn server_page(s: &Session, a: usize, tab_at: usize) -> El<'_> {
     let mut parts = column![].spacing(16);
     if s.server.is_ready(needs) {
         for (i, p) in tab.parts.iter().enumerate() {
-            parts = parts.push(part_box(s, (a, tab_at, i), p));
+            let at = (a, tab_at, i);
+            // An older server has none of it.
+            let unknown = |v| p.kind == PartKind::Form && !p.fields.iter().any(|f| f.is_known(v));
+            if !matches!(s.server.answer(at), Some(Ok(v)) if unknown(v)) {
+                parts = parts.push(part_box(s, at, p));
+            }
         }
     }
     let details = details(s, (a, tab_at), &tab.parts);

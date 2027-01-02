@@ -4444,6 +4444,14 @@
         "label": "API key",
         "kind": "secret",
         "read": "anthropic.configured"
+       },
+       {
+        "key": "headers",
+        "label": "Request headers",
+        "about": "One on each line, as “Name: value”. Saved ones show only their name. Take out a line to remove it. Removing the key removes them too.",
+        "kind": "headers",
+        "read": "anthropic.headerNames",
+        "newer": true
        }
       ],
       "actions": [
@@ -4477,6 +4485,14 @@
         "label": "Address",
         "kind": "text",
         "read": "openai.baseUrl"
+       },
+       {
+        "key": "headers",
+        "label": "Request headers",
+        "about": "One on each line, as “Name: value”. Saved ones show only their name. Take out a line to remove it. Removing the key removes them too.",
+        "kind": "headers",
+        "read": "openai.headerNames",
+        "newer": true
        }
       ],
       "actions": [
@@ -4504,6 +4520,14 @@
         "label": "API key",
         "kind": "secret",
         "read": "openrouter.configured"
+       },
+       {
+        "key": "headers",
+        "label": "Request headers",
+        "about": "One on each line, as “Name: value”. Saved ones show only their name. Take out a line to remove it. Removing the key removes them too.",
+        "kind": "headers",
+        "read": "openrouter.headerNames",
+        "newer": true
        }
       ],
       "actions": [
@@ -4550,6 +4574,54 @@
         "kind": "whole",
         "blank": "null",
         "read": "stageTunables.ollamaNumCtx"
+       }
+      ]
+     },
+     {
+      "kind": "form",
+      "title": "Ollama",
+      "read": "settings/providers",
+      "write": "PUT settings/providers/ollama",
+      "fields": [
+       {
+        "key": "headers",
+        "label": "Request headers",
+        "about": "One on each line, as “Name: value”. Saved ones show only their name. Take out a line to remove it.",
+        "kind": "headers",
+        "read": "ollama.headerNames",
+        "newer": true
+       }
+      ]
+     },
+     {
+      "kind": "form",
+      "title": "TypeSafe",
+      "read": "settings/providers",
+      "write": "PUT settings/providers/typesafe",
+      "fields": [
+       {
+        "key": "headers",
+        "label": "Request headers",
+        "about": "One on each line, as “Name: value”. Saved ones show only their name. Take out a line to remove it.",
+        "kind": "headers",
+        "read": "typesafe.headerNames",
+        "newer": true
+       }
+      ]
+     },
+     {
+      "kind": "form",
+      "title": "System One",
+      "read": "settings/providers",
+      "write": "PUT settings/providers/systemone-compatible",
+      "fields": [
+       {
+        "key": "headers",
+        "label": "Request headers",
+        "about": "One on each line, as “Name: value”. Saved ones show only their name. Take out a line to remove it.",
+        "kind": "headers",
+        "read": "systemone-compatible.headerNames",
+        "newer": true
        }
       ]
      }
@@ -4614,6 +4686,14 @@
         "label": "API key",
         "kind": "secret",
         "read": "secondaryProviderApiKeyConfigured"
+       },
+       {
+        "key": "secondaryProviderHeaders",
+        "label": "Request headers",
+        "about": "One on each line, as “Name: value”. Saved ones show only their name. Take out a line to remove it.",
+        "kind": "headers",
+        "read": "secondaryProviderHeaderNames",
+        "newer": true
        }
       ],
       "actions": [
@@ -4764,6 +4844,14 @@
         "read": "failoverLlmApiKeyConfigured"
        },
        {
+        "key": "failoverLlmHeaders",
+        "label": "Request headers",
+        "about": "One on each line, as “Name: value”. Saved ones show only their name. Take out a line to remove it.",
+        "kind": "headers",
+        "read": "failoverLlmHeaderNames",
+        "newer": true
+       },
+       {
         "key": "failoverLlmDetectionModel",
         "label": "Model for finding ads",
         "kind": "text",
@@ -4892,6 +4980,14 @@
         "label": "API key",
         "kind": "secret",
         "read": "failoverWhisperApiKeyConfigured"
+       },
+       {
+        "key": "failoverWhisperHeaders",
+        "label": "Request headers",
+        "about": "One on each line, as “Name: value”. Saved ones show only their name. Take out a line to remove it.",
+        "kind": "headers",
+        "read": "failoverWhisperHeaderNames",
+        "newer": true
        },
        {
         "key": "failoverWhisperApiModel",
@@ -5691,6 +5787,14 @@
         "label": "API key",
         "kind": "secret",
         "read": "whisperApiKeyConfigured"
+       },
+       {
+        "key": "whisperHeaders",
+        "label": "Request headers",
+        "about": "One on each line, as “Name: value”. Saved ones show only their name. Take out a line to remove it.",
+        "kind": "headers",
+        "read": "whisperHeaderNames",
+        "newer": true
        },
        {
         "key": "whisperApiModel",
@@ -9490,6 +9594,22 @@
           "Feed Refresh Recovered"
          ],
          [
+          "Feed Added",
+          "Feed Added"
+         ],
+         [
+          "Feed Updated",
+          "Feed Updated"
+         ],
+         [
+          "Feed Removed",
+          "Feed Removed"
+         ],
+         [
+          "Feeds Imported",
+          "Feeds Imported"
+         ],
+         [
           "Update Available",
           "Update Available"
          ],
@@ -9521,7 +9641,8 @@
           "Failover Cancelled",
           "Failover Cancelled"
          ]
-        ]
+        ],
+        "about": "Feed Added, Updated, Removed and Feeds Imported need MinusPod 2.107.7."
        },
        {
         "key": "recipients",
@@ -9662,6 +9783,22 @@
            "Feed Refresh Recovered"
           ],
           [
+           "Feed Added",
+           "Feed Added"
+          ],
+          [
+           "Feed Updated",
+           "Feed Updated"
+          ],
+          [
+           "Feed Removed",
+           "Feed Removed"
+          ],
+          [
+           "Feeds Imported",
+           "Feeds Imported"
+          ],
+          [
            "Update Available",
            "Update Available"
           ],
@@ -9693,7 +9830,8 @@
            "Failover Cancelled",
            "Failover Cancelled"
           ]
-         ]
+         ],
+         "about": "Feed Added, Updated, Removed and Feeds Imported need MinusPod 2.107.7."
         },
         {
          "key": "enabled",
@@ -9773,6 +9911,22 @@
            "Feed Refresh Recovered"
           ],
           [
+           "Feed Added",
+           "Feed Added"
+          ],
+          [
+           "Feed Updated",
+           "Feed Updated"
+          ],
+          [
+           "Feed Removed",
+           "Feed Removed"
+          ],
+          [
+           "Feeds Imported",
+           "Feeds Imported"
+          ],
+          [
            "Update Available",
            "Update Available"
           ],
@@ -9804,7 +9958,8 @@
            "Failover Cancelled",
            "Failover Cancelled"
           ]
-         ]
+         ],
+         "about": "Feed Added, Updated, Removed and Feeds Imported need MinusPod 2.107.7."
         },
         {
          "key": "enabled",
